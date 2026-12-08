@@ -6,7 +6,7 @@
 //   1. reel fold: what ingested @bashi_fuirkashi reels say beyond their captions (transcripts,
 //      on-screen text, text in images) is folded into that account's source note, a bounded
 //      batch per run, and anything that moves the consensus is promoted to the roadmap;
-//   2. source sweep: weekly, what the other sources published since the last sweep is read and
+//   2. source sweep: every third night, what the other sources published since the last sweep is read and
 //      promoted to the roadmap the same way;
 //   3. mapping: a generated note mapping the roadmap onto our repos (loom, fugue, reclaw,
 //      chatbot, cortex) as they stand on their default branch.
@@ -46,8 +46,17 @@ export type RelateFacts = Readonly<{
 export const FOLD_BATCH = 40;
 /** Repos move daily; remapping for repo movement alone waits this long. */
 const REMAP_AFTER_DAYS = 7;
-/** The other sources publish weekly at most; sweeping them more often finds nothing. */
-const SWEEP_AFTER_DAYS = 7;
+/**
+ * The sources publish about five items a day between them (measured 2026-12-08), and a weekly
+ * window truncated the prolific feeds at the per-feed cap, so the sweep runs every third night.
+ */
+export const SWEEP_AFTER_DAYS = 3;
+/**
+ * The scheduler fires a little before or after the same minute each day, so "three days later"
+ * is reached some seconds early about half the time and the sweep would slip a whole night.
+ * A run within this much of the interval counts as due.
+ */
+export const SWEEP_TOLERANCE_MS = 60 * 60 * 1000;
 /** The first sweep looks back this far; the roadmap was synthesised from earlier posts. */
 const FIRST_SWEEP_LOOKBACK_DAYS = 14;
 
@@ -83,12 +92,14 @@ export type RelatePlan =
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The sweep due now, or null: weekly, each one reading from where the last one was planned. */
+/** The sweep due now, or null: every {@link SWEEP_AFTER_DAYS} days, each one reading from where the last one was planned. */
 function sweepWindow(swept: string | null, now: string): SweepWindow | null {
   const nowMs = Date.parse(now);
   if (swept === null)
     return { since: new Date(nowMs - FIRST_SWEEP_LOOKBACK_DAYS * DAY_MS).toISOString() };
-  return nowMs - Date.parse(swept) >= SWEEP_AFTER_DAYS * DAY_MS ? { since: swept } : null;
+  return nowMs - Date.parse(swept) >= SWEEP_AFTER_DAYS * DAY_MS - SWEEP_TOLERANCE_MS
+    ? { since: swept }
+    : null;
 }
 
 /** Reels not yet folded, oldest first (ties broken by shortcode, so the order is total). */
@@ -133,7 +144,7 @@ function remapReason(
  * Plan a run. Folding comes first, then the sweep. A roadmap that was never mapped is mapped at
  * once; after that, while a fold backlog remains after this batch the sweep and the mapping wait
  * (signals are still arriving, a backlog night is already a full turn, and remapping on every
- * backlog day wastes runs). Otherwise the sweep runs weekly, and the mapping is redone when the
+ * backlog day wastes runs). Otherwise the sweep runs every third night, and the mapping is redone when the
  * roadmap text changed or, weekly, when the repos moved.
  */
 export function planRelate(state: RelateState, facts: RelateFacts): RelatePlan {
@@ -233,4 +244,52 @@ export function parseRelateFacts(raw: unknown): Result<RelateFacts, string> {
   return parsed.success
     ? ok(parsed.data)
     : err(`roadmap-relate plan file is invalid: ${parsed.error.issues[0]?.message ?? '?'}`);
+}
+
+// ─── Feed health and overlap (pure) ───────────────────────────────────────────
+
+/** A feed that serves nothing recent is dead or abandoned; the sweep says so instead of staying quiet. */
+export const STALE_FEED_DAYS = 60;
+
+/** A feed whose newest dated item is older than {@link STALE_FEED_DAYS}, or that serves none. */
+export type StaleFeed = Readonly<{
+  source: string;
+  newest: string | null;
+  daysSince: number | null;
+}>;
+
+/**
+ * Which feeds have gone quiet. `newest` is the newest dated item each feed served (ISO), null when
+ * it served none. A feed that failed to fetch is reported as an error elsewhere, not as stale.
+ */
+export function staleFeeds(
+  feeds: readonly Readonly<{ source: string; newest: string | null }>[],
+  now: string,
+  afterDays: number = STALE_FEED_DAYS,
+): readonly StaleFeed[] {
+  const nowMs = Date.parse(now);
+  return feeds.flatMap(({ source, newest }): readonly StaleFeed[] => {
+    if (newest === null) return [{ source, newest, daysSince: null }];
+    const days = Math.floor((nowMs - Date.parse(newest)) / DAY_MS);
+    return days >= afterDays ? [{ source, newest, daysSince: days }] : [];
+  });
+}
+
+/** Links already shown to the user in the daily tech digest, canonicalised for comparison. */
+const canonical = (link: string) =>
+  link
+    .replace(/[#?].*$/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+
+/**
+ * Flag items the daily digest already featured. The sweep still lists them (they may bear on the
+ * roadmap) but the agent reads the unfeatured ones first.
+ */
+export function flagFeatured<T extends Readonly<{ link: string }>>(
+  items: readonly T[],
+  featuredLinks: Iterable<string>,
+): readonly (T & Readonly<{ inDigest: boolean }>)[] {
+  const featured = new Set([...featuredLinks].map(canonical));
+  return items.map((item) => ({ ...item, inDigest: featured.has(canonical(item.link)) }));
 }

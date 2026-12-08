@@ -1,7 +1,7 @@
 name: Roadmap Relate
 # Nightly. Most nights the plan says nothing-to-do and the run ends at once (ALL_CLEAR).
 # Work happens when new @bashi_fuirkashi reels were ingested (folded 40 per night, oldest first),
-# weekly when the other roadmap sources are swept, when the roadmap note changed, or when a repo
+# every third night when the other sources are swept (roadmap, EKG build plan, inference), when the roadmap note changed, or when a repo
 # moved and the last mapping is a week old. What a run reads is also tagged to curriculum topics
 # (Step 4b, `learn.ts signal`) so the curriculum builder researches with it.
 schedule: "0 22 * * *"
@@ -24,11 +24,17 @@ promptTemplate: |
   voice defines it. Stages 0–7 are the core role; stages 8–11 (harness engineering, agent
   memory, self-improving systems, AI R&D automation / recursive self-improvement) are where the
   field is moving. Its body is
-  hand-curated; you own exactly two marked sections:
+  hand-curated; you own exactly four marked sections, in three notes:
   - `<!-- roadmap-relate:signals:start -->` … `:end -->` in the roadmap: **new signals** from
     any source since the body was last curated;
   - `<!-- roadmap-relate:reels:start -->` … `:end -->` in the @bashi_fuirkashi source note
-    (`reelNote`): what that account's reels say beyond their captions.
+    (`reelNote`): what that account's reels say beyond their captions;
+  - `<!-- roadmap-relate:ekg:start -->` … `:end -->` in the event-knowledge-graph build plan
+    (`ekgNote`): new signals on retrieval, knowledge graphs, agent memory, privacy and access
+    control and the Microsoft agent platform;
+  - `<!-- roadmap-relate:inference:start -->` … `:end -->` in the AI workstation's inference
+    sources index (`inferenceNote`): new releases and papers for the engines, kernels and drivers
+    we run.
   Never change anything outside those markers; install them only with `set-section`.
 
   A helper does all bookkeeping — which reels are new, when the sources were last swept, whether
@@ -91,26 +97,45 @@ promptTemplate: |
   bun {{scriptsDir}}/roadmap-relate.ts sources <plan.sweep.since>
   ```
 
-  Output JSON: `items` (`source, title, link, date, summary`) the source feeds published since
-  then, and feed `errors`. Most items are news or off-topic (model launches, funding, tool
-  releases, product announcements): skip them. Open with WebFetch only items whose title or
-  summary suggests a **practice, pattern, skill, eval method, architecture, measurement, project
-  idea or hiring evidence** an AI engineer should learn — at most 10, spread across stages rather
-  than all from one prolific feed. Then use WebSearch for evidence the feeds can't carry, at
-  most 4 searches:
+  Output JSON: `items` (`source, title, link, date, summary, scopes, inDigest`) the source feeds
+  published since then; `errors` (feeds that failed to fetch) and `stale` (feeds that fetched but
+  have published nothing for 60+ days, or nothing at all: dead or abandoned. Name them in Step 6).
+
+  An item's `scopes` say which note it can feed: `roadmap` (the AI-engineering roadmap, Step 4),
+  `ekg` (the event-knowledge-graph build plan, Step 4c) or `inference` (the AI workstation's
+  inference sources index, Step 4d); an item can have several. Items with `inDigest: true` were
+  already shown to the user in the daily tech digest: open them only when nothing unfeatured fits.
+
+  Most items are news or off-topic (model launches, funding, tool releases, product
+  announcements, version bumps, CI and docs commits): skip them. Open with WebFetch, per scope:
+  - `roadmap`: only items whose title or summary suggests a **practice, pattern, skill, eval
+    method, architecture, measurement, project idea or hiring evidence** an AI engineer should
+    learn — at most 10, spread across stages rather than all from one prolific feed;
+  - `ekg`: at most 5 items on **retrieval and knowledge graphs, agent memory, entity
+    resolution, privacy filtering and PII, permission-aware retrieval and access control,
+    prompt-injection defences for ingested documents, synthetic-data evaluation, or the Microsoft
+    agent platform** (Graph, Teams, Entra Agent ID, Foundry, the Agents SDK);
+  - `inference`: at most 5 items: a release or commit that changes serving behaviour, kernels,
+    quantisation, speculative decoding, MoE offload, drivers or a model we serve.
+  An item that is in two scopes counts once. Then use WebSearch for evidence the feeds can't
+  carry, at most 6 searches:
   - new **AI-engineer job-posting analyses** (skill frequencies with sample size);
   - changes to the roadmap.sh AI-engineer roadmap;
   - **one frontier topic**: whichever of stages 8–11 has the fewest signals in the signals
     section (ties: the lowest stage number) — new papers, benchmarks or serious practitioner
     write-ups on it (e.g. harness ablations, memory benchmarks, self-improvement results,
-    METR/Epoch measurements).
+    METR/Epoch measurements);
+  - **the Microsoft agent platform**: changes to Entra Agent ID, Microsoft Graph or Teams
+    agent/bot surfaces and the 365 Agents SDK since `plan.sweep.since` (no feed carries these);
+  - **inference**: new releases of vLLM, SGLang, Hyperflare or ds4 and new open-weight model
+    releases that fit two 96 GB GPUs, since `plan.sweep.since`.
   Only sources dated after `plan.sweep.since` count. Prefer primary sources (the paper, the
   lab's post, the spec) over coverage of them.
 
   A sweep finding needs a URL you actually read. A job-posting statistic needs its sample (N,
   region, date); a benchmark result needs its benchmark and baseline. Opinion from one
   practitioner is a signal, not a consensus; say whose it is. Vendor claims about their own
-  product (Zep, Temporal, LangChain…) are marked `(vendor)`.
+  product (Zep, Temporal, LangChain, Weaviate, Neo4j…) are marked `(vendor)`.
 
   ## Step 4 — Update the roadmap's signals (if Step 2 or 3 found anything new to the roadmap)
 
@@ -130,8 +155,50 @@ promptTemplate: |
   independent sources now agree on something the body marks as single-source, say so. Keep the
   section under ~60 lines: drop the oldest, weakest signals first.
 
-  If nothing was new, leave the section alone. Then, if `plan.sweep` was not null, record the
-  sweep — also when it found nothing, but not if `sources` itself failed:
+  If nothing was new, leave the section alone.
+
+  ## Step 4c — Update the event-knowledge-graph build plan's signals (if Step 2 or 3 found anything for `ekg`)
+
+  Read the note (`ekgNote`) in full first; a finding is new only if neither its body nor its
+  signals section already says it. Reel findings that bear on retrieval, graphs, access control
+  or privacy count too. Write the **whole new section** (existing signals plus this run's,
+  deduplicated) and install it:
+
+  ```
+  bun {{scriptsDir}}/roadmap-relate.ts set-section ekg /tmp/roadmap-ekg-section.md
+  ```
+
+  Format: `## New signals since the last curation` and one line
+  `_Maintained by the roadmap-relate skill; last updated {{date}}. Fold these into the body when
+  curating, then delete them here._`. Group under: **Store and graph** · **Retrieval** ·
+  **Extraction and injection safety** · **Privacy and access control** · **Microsoft platform** ·
+  **Evaluation and synthetic data**. One line per signal: the claim with its number or method,
+  the source in brackets (a URL, or a reel link), `(vendor)` for a vendor's claim about its own
+  product, and `↑` / `↓` / `new` against the note's body. When a finding changes one of the
+  note's recommendations (§2) or open decisions (§7), say which. Under ~40 lines: drop the oldest,
+  weakest first. If nothing was new for this scope, leave the section alone.
+
+  ## Step 4d — Update the inference sources index's signals (if Step 2 or 3 found anything for `inference`)
+
+  Read the index (`inferenceNote`) first, especially what it says is pinned. Write the **whole new
+  section** (existing signals plus this run's, deduplicated) and install it:
+
+  ```
+  bun {{scriptsDir}}/roadmap-relate.ts set-section inference /tmp/roadmap-inference-section.md
+  ```
+
+  Format: `## New upstream signals since the last sweep` and one line
+  `_Maintained by the roadmap-relate skill; last updated {{date}}. Fold these into the index when
+  acting on them, then delete them here._`. Group under: **Engines** (vLLM, SGLang, Hyperflare,
+  ds4, Maya) · **Kernels and libraries** · **Drivers and system** · **Models** · **Papers**. One
+  line per signal: what changed (version or commit, in a clause), the source URL, and one clause
+  on which of our launchers, pins or runbooks it could touch. Under ~40 lines. If nothing was new
+  for this scope, leave the section alone.
+
+  ## Step 4e — Record the sweep
+
+  If `plan.sweep` was not null, record it — also when it found nothing, but not if `sources`
+  itself failed:
 
   ```
   bun {{scriptsDir}}/roadmap-relate.ts mark-swept
@@ -181,7 +248,7 @@ promptTemplate: |
   The reply counts `recorded`, `duplicates` (already on record, harmless) and `rejected` (by
   index, with the reason). Fix a rejected item once if the reason is plain (a mistyped slug) and
   resubmit only that item; otherwise leave it. This step never blocks the others: if the command
-  fails, say so in the final message and carry on to Step 5 (the `mark-*` commands of Steps 2–4
+  fails, say so in the final message and carry on to Step 5 (the `mark-*` commands of Steps 2–4e
   have already run and do not depend on this step).
 
   **Material that fits no topic.** The same `topics` output lists `domains` and their
@@ -293,7 +360,9 @@ promptTemplate: |
   Short, self-contained, no preamble:
   - folded: N reels read (M with something new), `pendingAfter` still queued;
   - swept (if it ran): sources read, the 2–4 most useful new signals in one line each with
-    their source;
+    their source; EKG-plan and inference-index signals added (counts, and the one most worth
+    acting on in each); and every `stale` feed by name with days since its last post, so the
+    list gets fixed;
   - tagged (if Step 4b ran): items tagged to curriculum topics — recorded / duplicates /
     rejected, and which topics gained the most; new-topic proposals recorded, if any;
   - mapped (if it ran): why (first mapping / roadmap changed / which repos moved), the status

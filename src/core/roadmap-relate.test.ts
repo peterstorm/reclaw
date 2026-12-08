@@ -7,6 +7,9 @@ import {
   type Reel,
   type RelateFacts,
   type RelateState,
+  SWEEP_AFTER_DAYS,
+  SWEEP_TOLERANCE_MS,
+  flagFeatured,
   markFolded,
   markMapped,
   markSwept,
@@ -14,6 +17,7 @@ import {
   pendingReels,
   planRelate,
   replaceSection,
+  staleFeeds,
 } from './roadmap-relate.js';
 
 const reel = (shortCode: string, day = 1): Reel => ({
@@ -150,21 +154,35 @@ describe('planRelate', () => {
     });
   });
 
-  it('sweeps weekly, each window starting where the last one was planned', () => {
+  it('sweeps every third night, each window starting where the last one was planned', () => {
     const sweptOn = (at: string) =>
       markSwept(mappedOn('2026-11-19T00:00:00.000Z'), facts({ now: at }));
-    expect(planRelate(sweptOn('2026-11-14T05:30:00.001Z'), facts())).toEqual({
+    // 2 days 22 h 59 min since the last sweep: not yet
+    expect(planRelate(sweptOn('2026-11-17T06:31:00.000Z'), facts())).toEqual({
       kind: 'nothing-to-do',
     });
-    expect(planRelate(sweptOn('2026-11-13T05:30:00.000Z'), facts())).toMatchObject({
+    // exactly three days minus the tolerance: due
+    expect(planRelate(sweptOn('2026-11-17T06:30:00.000Z'), facts())).toMatchObject({
       kind: 'work',
-      sweep: { since: '2026-11-13T05:30:00.000Z' },
+      sweep: { since: '2026-11-17T06:30:00.000Z' },
     });
   });
 
-  it('sweeps once a week has passed, each window starting where the last ended (property)', () => {
+  it('does not slip a night when the scheduler fires seconds early (regression, 2026-12-07)', () => {
+    // swept at 21:00:23, the next run is planned at 21:00:09 three days later
+    const swept = markSwept(
+      mappedOn('2026-12-01T00:00:00.000Z'),
+      facts({ now: '2026-12-01T21:00:23.488Z' }),
+    );
+    expect(planRelate(swept, facts({ now: '2026-12-04T21:00:09.663Z' }))).toMatchObject({
+      kind: 'work',
+      sweep: { since: '2026-12-01T21:00:23.488Z' },
+    });
+  });
+
+  it('sweeps once the interval has passed, each window starting where the last ended (property)', () => {
     const start = Date.parse('2026-01-01T00:00:00.000Z');
-    const week = 7 * 24 * 60 * 60_000;
+    const interval = SWEEP_AFTER_DAYS * 24 * 60 * 60_000 - SWEEP_TOLERANCE_MS;
     fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 1, max: 9 * 24 * 60 }), { minLength: 1, maxLength: 40 }),
@@ -177,7 +195,7 @@ describe('planRelate', () => {
             const now = facts({ now: new Date(at).toISOString() });
             const plan = planRelate(state, now);
             const sweep = plan.kind === 'work' ? plan.sweep : null;
-            expect(sweep !== null).toBe(at - covered >= week);
+            expect(sweep !== null).toBe(at - covered >= interval);
             if (sweep !== null) {
               expect(Date.parse(sweep.since)).toBe(covered);
               covered = at;
@@ -274,5 +292,62 @@ describe('parseRelateState', () => {
     [{ foldedReels: [], mapped: { at: '2026-11-19T00:00:00Z', roadmapHash: '', repos: [] } }],
   ])('rejects %j', (raw) => {
     expect(parseRelateState(raw).ok).toBe(false);
+  });
+});
+
+describe('staleFeeds', () => {
+  const now = '2026-12-08T21:00:00.000Z';
+  it('reports feeds quiet for 60 days and feeds that serve nothing, and only those', () => {
+    expect(
+      staleFeeds(
+        [
+          { source: 'fresh', newest: '2026-12-05T00:00:00.000Z' },
+          { source: 'edge-59', newest: '2026-10-10T21:00:00.001Z' },
+          { source: 'edge-60', newest: '2026-10-09T21:00:00.000Z' },
+          { source: 'abandoned', newest: '2025-10-13T00:00:00.000Z' },
+          { source: 'empty', newest: null },
+        ],
+        now,
+      ),
+    ).toEqual([
+      { source: 'edge-60', newest: '2026-10-09T21:00:00.000Z', daysSince: 60 },
+      { source: 'abandoned', newest: '2025-10-13T00:00:00.000Z', daysSince: 421 },
+      { source: 'empty', newest: null, daysSince: null },
+    ]);
+  });
+
+  it('never reports a feed with a recent item, whatever the threshold (property)', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 59 }), (ageDays) => {
+        const newest = new Date(Date.parse(now) - ageDays * 86_400_000).toISOString();
+        expect(staleFeeds([{ source: 's', newest }], now)).toEqual([]);
+      }),
+    );
+  });
+});
+
+describe('flagFeatured', () => {
+  it('flags items the digest already showed, ignoring tracking params, fragments and trailing slashes', () => {
+    const items = [
+      { link: 'https://Example.com/post/?utm_source=x#top', title: 'a' },
+      { link: 'https://example.com/other', title: 'b' },
+    ];
+    expect(flagFeatured(items, ['https://example.com/post'])).toEqual([
+      { link: 'https://Example.com/post/?utm_source=x#top', title: 'a', inDigest: true },
+      { link: 'https://example.com/other', title: 'b', inDigest: false },
+    ]);
+  });
+
+  it('keeps every item and its order, and flags nothing for an empty digest (property)', () => {
+    fc.assert(
+      fc.property(fc.array(fc.webUrl(), { maxLength: 20 }), (links) => {
+        const out = flagFeatured(
+          links.map((link) => ({ link })),
+          [],
+        );
+        expect(out.map((i) => i.link)).toEqual(links);
+        expect(out.every((i) => !i.inDigest)).toBe(true);
+      }),
+    );
   });
 });

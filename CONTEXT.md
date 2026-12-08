@@ -117,9 +117,12 @@ note and the @bashi_fuirkashi source note.
 | **Source** | One input to the roadmap: a curriculum, a job-posting analysis, a practitioner, or a social account. Has a key (CH, AG, BF, …) in the roadmap's Sources table. | A feed (one way some sources are read) |
 | **Source note** | A note extracting one source in depth. Today only the @bashi_fuirkashi extract, which reels are folded into. | The roadmap |
 | **Consensus** | How many *kinds* of source back an item: ●●● three or more, ●● two, ● one kind, ○ a single source. | Popularity or posting share |
-| **Marked section** | The span between `<!-- roadmap-relate:<name>:start -->` and `:end -->` that the skill owns; everything outside is by hand. `reels` lives in the source note, `signals` in the roadmap. | A heading |
+| **Marked section** | The span between `<!-- roadmap-relate:<name>:start -->` and `:end -->` that the skill owns; everything outside is by hand. `reels` lives in the source note, `signals` in the roadmap, `ekg` in the event-knowledge-graph build plan, `inference` in the inference sources index. | A heading |
 | **Signal** | A finding new to the roadmap, from a reel or a sweep, waiting in the `signals` section until a curator folds it into the body. | A reel finding (new to the source note only) |
 | **Reel fold** | Reading up to 40 unfolded reels' transcripts and on-screen text into the source note's `reels` section. Recorded by `mark-folded`. | Ingest (which writes the reel notes) |
-| **Source sweep** | Weekly: reading what the source feeds published in the sweep window, plus targeted searches, into signals. Recorded by `mark-swept`. | The tech digest (the same feed fetcher, a different purpose) |
+| **Source sweep** | Every third night (`SWEEP_AFTER_DAYS`, with a one-hour `SWEEP_TOLERANCE_MS`): reading what the source feeds published in the sweep window, plus targeted searches, into the owned sections. Recorded by `mark-swept`. | The tech digest (the same feed fetcher, a different purpose) |
+| **Scope** | Which owned section a feed's items can feed: `roadmap`, `ekg` or `inference`. A feed can have several; the agent routes by scope and has a separate open budget for each. | A topic of the study curriculum |
+| **Stale feed** | A feed that fetched fine but published nothing for 60 days (or ever). Reported in the sweep output so a dead feed does not thin the list silently. | A failed fetch (`errors`) |
+| **Featured item** | A sweep item the daily tech digest already showed (`inDigest`); read last. | — |
 | **Sweep window** | `[since, plan time)`: `since` is the last sweep's plan time, or 14 days back for the first. Consecutive windows leave no gap. | — |
 | **Mapping** | The generated have / partial / missing note relating the roadmap to the repos at their default branch. Recorded by `mark-mapped` with the roadmap hash and repo heads. | The hand-written gap analysis |
