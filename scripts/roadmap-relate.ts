@@ -8,12 +8,15 @@
  *   bun scripts/roadmap-relate.ts plan                fetch repos, decide this run's work (JSON)
  *   bun scripts/roadmap-relate.ts digest CODE...      what those reels add beyond their captions
  *   bun scripts/roadmap-relate.ts mark-folded CODE... record reels as folded
- *   bun scripts/roadmap-relate.ts sources SINCE       what the source feeds published since SINCE
+ *   bun scripts/roadmap-relate.ts sources SINCE       what the source feeds published since SINCE, with each
+ *        item's scopes (roadmap|ekg|inference) and whether the daily digest already showed it, plus
+ *        the feeds that have gone quiet (`stale`) and the ones that failed (`errors`)
  *   bun scripts/roadmap-relate.ts mark-swept          record the sweep (as of the last plan)
  *   bun scripts/roadmap-relate.ts mark-mapped         record the mapping (heads from the last plan)
- *   bun scripts/roadmap-relate.ts set-section reels|signals FILE
+ *   bun scripts/roadmap-relate.ts set-section reels|signals|ekg|inference FILE
  *        replace a skill-owned section (between its markers) with FILE's contents:
- *        `reels` in the bashi_fuirkashi source note, `signals` in the roadmap
+ *        `reels` in the bashi_fuirkashi source note, `signals` in the roadmap, `ekg` in the
+ *        event-knowledge-graph build plan, `inference` in the inference sources index
  *
  * Repos are read at their default branch (`origin/HEAD`) after a best-effort `git fetch`; the
  * script never checks out, stashes or resets — other sessions work in those checkouts.
@@ -36,6 +39,7 @@ import {
   type RelateFacts,
   type RelateState,
   type RepoHead,
+  flagFeatured,
   markFolded,
   markMapped,
   markSwept,
@@ -43,6 +47,7 @@ import {
   parseRelateState,
   planRelate,
   replaceSection,
+  staleFeeds,
 } from '../src/core/roadmap-relate.js';
 import { type Feed, fetchFeeds } from '../src/infra/feed-fetcher.js';
 
@@ -59,9 +64,15 @@ const ROADMAP_NOTE = 'programming/ai/roadmap/ai-engineering-roadmap.md';
 const REEL_NOTE = 'programming/ai/roadmap/bashi-fuirkashi-ai-engineering-roadmap.md';
 const MAPPING_NOTE = 'programming/ai/roadmap/ai-engineering-roadmap-vs-our-repos.md';
 const REELS_DIR = 'media/instagram/bashi_fuirkashi';
+/** The event-knowledge-graph build plan and the inference sources index also own a signals section each. */
+const EKG_NOTE = 'reclaw/architecture/event-knowledge-graph-build-plan-clipper-reference.md';
+const INFERENCE_NOTE = 'homelab/ai-workstation/sources/inference-sources-index.md';
+/** Links the daily tech digest already showed the user (written by scripts/fetch-feeds.ts --mark). */
+const DIGEST_SEEN_FILE = join(homedir(), '.cache/reclaw/tech-digest-seen.txt');
 
 /** The sections this skill owns; everything outside their markers is hand-curated. */
-const SECTIONS: Readonly<Record<'reels' | 'signals', MarkedSection & { note: string }>> = {
+type SectionName = 'reels' | 'signals' | 'ekg' | 'inference';
+const SECTIONS: Readonly<Record<SectionName, MarkedSection & { note: string }>> = {
   reels: {
     note: REEL_NOTE,
     start: '<!-- roadmap-relate:reels:start -->',
@@ -72,85 +83,202 @@ const SECTIONS: Readonly<Record<'reels' | 'signals', MarkedSection & { note: str
     start: '<!-- roadmap-relate:signals:start -->',
     end: '<!-- roadmap-relate:signals:end -->',
   },
+  ekg: {
+    note: EKG_NOTE,
+    start: '<!-- roadmap-relate:ekg:start -->',
+    end: '<!-- roadmap-relate:ekg:end -->',
+  },
+  inference: {
+    note: INFERENCE_NOTE,
+    start: '<!-- roadmap-relate:inference:start -->',
+    end: '<!-- roadmap-relate:inference:end -->',
+  },
 };
+const isSectionName = (name: string | undefined): name is SectionName =>
+  name !== undefined && Object.hasOwn(SECTIONS, name);
+
+/**
+ * Which note a feed's findings can land in. `roadmap` is the generic AI-engineering roadmap;
+ * `ekg` is the event-knowledge-graph build plan (retrieval, graphs, memory, the Microsoft agent
+ * platform, privacy and access control); `inference` is the AI workstation's sources index
+ * (engines, kernels, drivers, serving papers). A feed can serve several.
+ */
+type Scope = 'roadmap' | 'ekg' | 'inference';
+type SourceFeed = Feed & Readonly<{ scopes: readonly Scope[] }>;
+const R: readonly Scope[] = ['roadmap'];
+const RE: readonly Scope[] = ['roadmap', 'ekg'];
+const I: readonly Scope[] = ['inference'];
 
 /** The roadmap's sources that publish feeds (each verified to serve one; the later groups on 2026-12-08). */
-const SOURCE_FEEDS: readonly Feed[] = [
+const SOURCE_FEEDS: readonly SourceFeed[] = [
   // Core role: evals, RAG, production, the market.
-  { source: 'Hamel Husain', url: 'https://hamel.dev/index.xml' },
-  { source: 'Eugene Yan', url: 'https://eugeneyan.com/rss/' },
-  { source: 'Chip Huyen', url: 'https://huyenchip.com/feed.xml' },
-  { source: 'Alexey Grigorev (AI Shipping)', url: 'https://aishippingblog.com/feed' },
-  { source: 'DataTalks.Club', url: 'https://datatalks.club/feed.xml' },
-  { source: 'Jason Liu', url: 'https://jxnl.co/feed_rss_created.xml' },
-  { source: 'Latent Space', url: 'https://www.latent.space/feed' },
-  { source: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/' },
-  // Harness engineering and agentic coding. Anthropic publishes no feed; this is a public
-  // third-party mirror of anthropic.com/engineering.
+  { source: 'Hamel Husain', url: 'https://hamel.dev/index.xml', scopes: R },
+  { source: 'Eugene Yan', url: 'https://eugeneyan.com/rss/', scopes: R },
+  { source: 'Chip Huyen', url: 'https://huyenchip.com/feed.xml', scopes: R },
+  { source: 'Alexey Grigorev (AI Shipping)', url: 'https://aishippingblog.com/feed', scopes: R },
+  { source: 'DataTalks.Club', url: 'https://datatalks.club/feed.xml', scopes: R },
+  { source: 'Jason Liu', url: 'https://jxnl.co/feed_rss_created.xml', scopes: RE },
+  { source: 'Latent Space', url: 'https://www.latent.space/feed', scopes: R },
+  { source: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/', scopes: RE },
+  // Harness engineering and agentic coding. Anthropic publishes no feeds; these are a public
+  // third-party mirror (Olshansk/rss-feeds). Three feeds hang on that one repo: the sweep's
+  // `stale` list is what notices if it stops updating.
   {
     source: 'Anthropic Engineering (mirror)',
     url: 'https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_engineering.xml',
+    scopes: R,
   },
-  { source: 'Martin Fowler', url: 'https://martinfowler.com/feed.atom' },
+  { source: 'Martin Fowler', url: 'https://martinfowler.com/feed.atom', scopes: R },
   // Memory (Letta and Mem0 publish no feed; Zep is a vendor).
-  { source: 'Zep', url: 'https://www.getzep.com/blog/rss.xml' },
-  { source: 'Lilian Weng', url: 'https://lilianweng.github.io/index.xml' },
+  { source: 'Zep', url: 'https://www.getzep.com/blog/rss.xml', scopes: RE },
+  { source: 'Lilian Weng', url: 'https://lilianweng.github.io/index.xml', scopes: R },
   // Self-improvement, AI R&D automation, measurement.
-  { source: 'METR', url: 'https://metr.org/feed.xml' },
-  { source: 'Epoch AI', url: 'https://epoch.ai/atom.xml' },
-  { source: 'AI Futures Project', url: 'https://blog.aifutures.org/feed' },
+  { source: 'METR', url: 'https://metr.org/feed.xml', scopes: R },
+  { source: 'Epoch AI', url: 'https://epoch.ai/atom.xml', scopes: R },
+  { source: 'AI Futures Project', url: 'https://blog.aifutures.org/feed', scopes: R },
   // Reasoning and post-training.
-  { source: 'Interconnects (Nathan Lambert)', url: 'https://www.interconnects.ai/feed' },
-  { source: 'Sebastian Raschka', url: 'https://magazine.sebastianraschka.com/feed' },
+  { source: 'Interconnects (Nathan Lambert)', url: 'https://www.interconnects.ai/feed', scopes: R },
+  { source: 'Sebastian Raschka', url: 'https://magazine.sebastianraschka.com/feed', scopes: R },
   // Security and protocols.
-  { source: 'OWASP GenAI', url: 'https://genai.owasp.org/feed/' },
-  { source: 'MCP blog', url: 'https://blog.modelcontextprotocol.io/index.xml' },
-  { source: 'Trail of Bits', url: 'https://blog.trailofbits.com/feed/' },
+  { source: 'OWASP GenAI', url: 'https://genai.owasp.org/feed/', scopes: RE },
+  { source: 'MCP blog', url: 'https://blog.modelcontextprotocol.io/index.xml', scopes: RE },
+  { source: 'Trail of Bits', url: 'https://blog.trailofbits.com/feed/', scopes: R },
   // Retrieval, knowledge graphs and agent memory (the EKG / GraphRAG line of work). GitHub
   // release feeds are reliable and carry version-level changes the blogs miss.
-  { source: 'Graphiti releases', url: 'https://github.com/getzep/graphiti/releases.atom' },
-  { source: 'LightRAG releases', url: 'https://github.com/HKUDS/LightRAG/releases.atom' },
-  { source: 'Microsoft Research', url: 'https://www.microsoft.com/en-us/research/feed/' },
-  { source: 'Weaviate blog', url: 'https://weaviate.io/blog/rss.xml' },
+  {
+    source: 'Graphiti releases',
+    url: 'https://github.com/getzep/graphiti/releases.atom',
+    scopes: RE,
+  },
+  {
+    source: 'LightRAG releases',
+    url: 'https://github.com/HKUDS/LightRAG/releases.atom',
+    scopes: RE,
+  },
+  {
+    source: 'Microsoft Research',
+    url: 'https://www.microsoft.com/en-us/research/feed/',
+    scopes: RE,
+  },
+  { source: 'Weaviate blog', url: 'https://weaviate.io/blog/rss.xml', scopes: RE },
   // The Microsoft agent platform: Graph and Teams surface, Foundry, the Agents SDK (enterprise reclaw).
-  { source: 'Microsoft 365 Dev blog', url: 'https://devblogs.microsoft.com/microsoft365dev/feed/' },
-  { source: 'Foundry devblog', url: 'https://devblogs.microsoft.com/foundry/feed/' },
+  {
+    source: 'Microsoft 365 Dev blog',
+    url: 'https://devblogs.microsoft.com/microsoft365dev/feed/',
+    scopes: ['ekg'],
+  },
+  {
+    source: 'Foundry devblog',
+    url: 'https://devblogs.microsoft.com/foundry/feed/',
+    scopes: ['ekg'],
+  },
   {
     source: 'M365 Agents SDK releases',
     url: 'https://github.com/microsoft/Agents-for-js/releases.atom',
+    scopes: ['ekg'],
   },
-  // Frontier labs. Anthropic publishes no feeds; these are the same third-party mirror as above.
+  // Frontier labs (Anthropic: the mirror above).
   {
     source: 'Anthropic news (mirror)',
     url: 'https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml',
+    scopes: R,
   },
   {
     source: 'Anthropic research (mirror)',
     url: 'https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_research.xml',
+    scopes: R,
   },
-  { source: 'Google DeepMind', url: 'https://deepmind.google/blog/rss.xml' },
-  { source: 'Hugging Face blog', url: 'https://huggingface.co/blog/feed.xml' },
-  { source: 'Import AI', url: 'https://importai.substack.com/feed' },
-  // Papers: newest arXiv submissions for the topics the roadmap tracks, as Atom queries. Keep
-  // each query narrow: one broad category is hundreds of papers a day.
+  { source: 'Google DeepMind', url: 'https://deepmind.google/blog/rss.xml', scopes: R },
+  { source: 'Hugging Face blog', url: 'https://huggingface.co/blog/feed.xml', scopes: R },
+  { source: 'Import AI', url: 'https://importai.substack.com/feed', scopes: R },
+  // Papers: newest arXiv submissions for the topics the notes track, as Atom queries. Keep each
+  // query narrow: one broad category is hundreds of papers a day.
   {
     source: 'arXiv: knowledge graphs, RAG, agent memory',
     url: 'https://export.arxiv.org/api/query?search_query=all:%22knowledge+graph%22+AND+(all:agent+OR+all:RAG+OR+all:memory)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+    scopes: RE,
   },
   {
     source: 'arXiv: LLM judges and agent evaluation',
     url: 'https://export.arxiv.org/api/query?search_query=(all:%22LLM+judge%22+OR+all:%22agent+evaluation%22+OR+all:%22RAG+evaluation%22)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+    scopes: RE,
   },
   {
     source: 'arXiv: prompt injection defenses',
     url: 'https://export.arxiv.org/api/query?search_query=all:%22prompt+injection%22+AND+(all:agent+OR+all:defense)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+    scopes: RE,
   },
   {
     source: 'arXiv: agent harnesses and long-horizon agents',
     url: 'https://export.arxiv.org/api/query?search_query=(all:%22coding+agent%22+OR+all:%22agent+harness%22+OR+all:%22long-horizon+agent%22)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+    scopes: R,
+  },
+  // Inference upstreams the AI workstation pins or watches (the sources index, 2026-11-28).
+  // Release feeds where the project tags releases; commit feeds for the repos that do not.
+  { source: 'vLLM releases', url: 'https://github.com/vllm-project/vllm/releases.atom', scopes: I },
+  {
+    source: 'SGLang releases',
+    url: 'https://github.com/sgl-project/sglang/releases.atom',
+    scopes: I,
+  },
+  {
+    source: 'NVIDIA hyperflare-inference releases',
+    url: 'https://github.com/NVIDIA/hyperflare-inference/releases.atom',
+    scopes: I,
+  },
+  {
+    source: 'hyperflare-recipes commits',
+    url: 'https://github.com/local-inference-lab/hyperflare-recipes/commits/main.atom',
+    scopes: I,
+  },
+  {
+    source: 'local-inference-lab flashinfer commits',
+    url: 'https://github.com/local-inference-lab/flashinfer/commits/main.atom',
+    scopes: I,
+  },
+  {
+    source: 'FlashInfer releases',
+    url: 'https://github.com/flashinfer-ai/flashinfer/releases.atom',
+    scopes: I,
+  },
+  {
+    source: 'antirez/ds4 commits',
+    url: 'https://github.com/antirez/ds4/commits/main.atom',
+    scopes: I,
+  },
+  {
+    source: 'project-maya commits',
+    url: 'https://github.com/mw00/project-maya/commits/main.atom',
+    scopes: I,
+  },
+  {
+    source: 'vLLM recipes commits',
+    url: 'https://github.com/vllm-project/recipes/commits/main.atom',
+    scopes: I,
+  },
+  {
+    source: 'xgrammar releases',
+    url: 'https://github.com/mlc-ai/xgrammar/releases.atom',
+    scopes: I,
+  },
+  {
+    source: 'NVIDIA open-gpu-kernel-modules releases',
+    url: 'https://github.com/NVIDIA/open-gpu-kernel-modules/releases.atom',
+    scopes: I,
+  },
+  {
+    source: 'arXiv: speculative decoding and MoE serving',
+    url: 'https://export.arxiv.org/api/query?search_query=(all:%22speculative+decoding%22+OR+all:%22MoE+inference%22+OR+all:%22KV+cache%22)+AND+(all:serving+OR+all:throughput)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+    scopes: I,
   },
 ];
 const SOURCE_ITEMS_PER_FEED = 12;
+/** Commit feeds of busy repos are mostly noise at 12; six keeps the sweep's output readable. */
+const INFERENCE_ITEMS_PER_FEED = 6;
+const itemsPerFeed = (source: string): number =>
+  SOURCE_FEEDS.find((f) => f.source === source)?.scopes.every((s) => s === 'inference')
+    ? INFERENCE_ITEMS_PER_FEED
+    : SOURCE_ITEMS_PER_FEED;
 
 /** The repos the roadmap is related to. */
 const REPOS: readonly Readonly<{ name: string; path: string; what: string }>[] = [
@@ -324,6 +452,8 @@ if (command === 'plan') {
     roadmapNote: join(VAULT, ROADMAP_NOTE),
     reelNote: join(VAULT, REEL_NOTE),
     mappingNote: join(VAULT, MAPPING_NOTE),
+    ekgNote: join(VAULT, EKG_NOTE),
+    inferenceNote: join(VAULT, INFERENCE_NOTE),
     reelsDir: join(VAULT, REELS_DIR),
     reelsTotal: found.length,
     foldedTotal: state.foldedReels.length,
@@ -354,20 +484,44 @@ if (command === 'plan') {
     timeoutMs: 25_000,
     userAgent: 'reclaw-roadmap-relate/1.0',
   });
-  // An undated item would come back every week; a sweep reads dated posts only.
-  const items = results.flatMap(({ items: fetched }) =>
-    selectRecentUnseen(
-      fetched.filter((i) => i.date !== null),
-      { cutoffMs, seen: new Set(), maxPerFeed: SOURCE_ITEMS_PER_FEED },
+  // An undated item would come back every sweep; a sweep reads dated posts only.
+  const selected = sortNewestFirst(
+    results.flatMap(({ feed, items: fetched }) =>
+      selectRecentUnseen(
+        fetched.filter((i) => i.date !== null),
+        { cutoffMs, seen: new Set(), maxPerFeed: itemsPerFeed(feed.source) },
+      ),
     ),
   );
+  const scopesOf = new Map(SOURCE_FEEDS.map((f) => [f.source, f.scopes]));
+  const featured = (await fs.readFile(DIGEST_SEEN_FILE, 'utf8').catch(() => ''))
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const items = flagFeatured(
+    selected.map((i) => ({ ...i, scopes: scopesOf.get(i.source) ?? [] })),
+    featured,
+  );
+  const newest = (fetched: readonly { date: string | null }[]) =>
+    fetched.reduce<string | null>(
+      (best, { date }) => (date !== null && (best === null || date > best) ? date : best),
+      null,
+    );
   say({
     since,
     count: items.length,
     errors: results.flatMap(({ feed, error }) =>
       error === null ? [] : [{ source: feed.source, error }],
     ),
-    items: sortNewestFirst(items),
+    // A feed that fetched fine but has gone quiet (or serves nothing) is dead or abandoned; the
+    // agent names it in its report so the list gets fixed instead of silently thinning.
+    stale: staleFeeds(
+      results
+        .filter(({ error }) => error === null)
+        .map(({ feed, items: fetched }) => ({ source: feed.source, newest: newest(fetched) })),
+      new Date().toISOString(),
+    ),
+    items,
   });
 } else if (command === 'mark-swept') {
   const next = markSwept(await loadState(), await plannedFacts());
@@ -382,7 +536,7 @@ if (command === 'plan') {
   say({ mapped: next.mapped });
 } else if (command === 'set-section') {
   const [name, file] = rest;
-  if (name !== 'reels' && name !== 'signals') fail('set-section needs reels|signals FILE');
+  if (!isSectionName(name)) fail('set-section needs reels|signals|ekg|inference FILE');
   if (file === undefined) fail('set-section needs a file');
   const section = SECTIONS[name];
   const path = join(VAULT, section.note);
@@ -396,6 +550,6 @@ if (command === 'plan') {
   say({ section: name, note: section.note });
 } else {
   fail(
-    'usage: roadmap-relate.ts plan | digest CODE... | mark-folded CODE... | sources SINCE | mark-swept | mark-mapped | set-section reels|signals FILE',
+    'usage: roadmap-relate.ts plan | digest CODE... | mark-folded CODE... | sources SINCE | mark-swept | mark-mapped | set-section reels|signals|ekg|inference FILE',
   );
 }

@@ -1,0 +1,10 @@
+name: IG Ingest Weekly
+# Keeps the @bashi_fuirkashi reel notes current (see ig-ingest-weekly.ts). Sunday 20:00, two
+# hours before roadmap-relate (22:00), which folds whatever was saved into the roadmap.
+# Silent when nothing new came in; a message when posts were saved or failed.
+# Manually triggerable via /run ig-ingest-weekly. To pause: `schedule: null`.
+schedule: "0 20 * * 0"
+permissionProfile: scheduled
+script: ig-ingest-weekly.ts
+validityWindowMinutes: 120
+timeout: 2700
