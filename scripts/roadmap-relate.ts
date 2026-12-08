@@ -74,7 +74,7 @@ const SECTIONS: Readonly<Record<'reels' | 'signals', MarkedSection & { note: str
   },
 };
 
-/** The roadmap's sources that publish feeds (each verified to serve one, 2026-11-17). */
+/** The roadmap's sources that publish feeds (each verified to serve one; the later groups on 2026-12-08). */
 const SOURCE_FEEDS: readonly Feed[] = [
   // Core role: evals, RAG, production, the market.
   { source: 'Hamel Husain', url: 'https://hamel.dev/index.xml' },
@@ -105,6 +105,50 @@ const SOURCE_FEEDS: readonly Feed[] = [
   // Security and protocols.
   { source: 'OWASP GenAI', url: 'https://genai.owasp.org/feed/' },
   { source: 'MCP blog', url: 'https://blog.modelcontextprotocol.io/index.xml' },
+  { source: 'Trail of Bits', url: 'https://blog.trailofbits.com/feed/' },
+  // Retrieval, knowledge graphs and agent memory (the EKG / GraphRAG line of work). GitHub
+  // release feeds are reliable and carry version-level changes the blogs miss.
+  { source: 'Graphiti releases', url: 'https://github.com/getzep/graphiti/releases.atom' },
+  { source: 'LightRAG releases', url: 'https://github.com/HKUDS/LightRAG/releases.atom' },
+  { source: 'Microsoft Research', url: 'https://www.microsoft.com/en-us/research/feed/' },
+  { source: 'Weaviate blog', url: 'https://weaviate.io/blog/rss.xml' },
+  // The Microsoft agent platform: Graph and Teams surface, Foundry, the Agents SDK (enterprise reclaw).
+  { source: 'Microsoft 365 Dev blog', url: 'https://devblogs.microsoft.com/microsoft365dev/feed/' },
+  { source: 'Foundry devblog', url: 'https://devblogs.microsoft.com/foundry/feed/' },
+  {
+    source: 'M365 Agents SDK releases',
+    url: 'https://github.com/microsoft/Agents-for-js/releases.atom',
+  },
+  // Frontier labs. Anthropic publishes no feeds; these are the same third-party mirror as above.
+  {
+    source: 'Anthropic news (mirror)',
+    url: 'https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml',
+  },
+  {
+    source: 'Anthropic research (mirror)',
+    url: 'https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_research.xml',
+  },
+  { source: 'Google DeepMind', url: 'https://deepmind.google/blog/rss.xml' },
+  { source: 'Hugging Face blog', url: 'https://huggingface.co/blog/feed.xml' },
+  { source: 'Import AI', url: 'https://importai.substack.com/feed' },
+  // Papers: newest arXiv submissions for the topics the roadmap tracks, as Atom queries. Keep
+  // each query narrow: one broad category is hundreds of papers a day.
+  {
+    source: 'arXiv: knowledge graphs, RAG, agent memory',
+    url: 'https://export.arxiv.org/api/query?search_query=all:%22knowledge+graph%22+AND+(all:agent+OR+all:RAG+OR+all:memory)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+  },
+  {
+    source: 'arXiv: LLM judges and agent evaluation',
+    url: 'https://export.arxiv.org/api/query?search_query=(all:%22LLM+judge%22+OR+all:%22agent+evaluation%22+OR+all:%22RAG+evaluation%22)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+  },
+  {
+    source: 'arXiv: prompt injection defenses',
+    url: 'https://export.arxiv.org/api/query?search_query=all:%22prompt+injection%22+AND+(all:agent+OR+all:defense)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+  },
+  {
+    source: 'arXiv: agent harnesses and long-horizon agents',
+    url: 'https://export.arxiv.org/api/query?search_query=(all:%22coding+agent%22+OR+all:%22agent+harness%22+OR+all:%22long-horizon+agent%22)&sortBy=submittedDate&sortOrder=descending&max_results=15',
+  },
 ];
 const SOURCE_ITEMS_PER_FEED = 12;
 
