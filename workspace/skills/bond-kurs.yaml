@@ -1,0 +1,51 @@
+name: Bond Kurs Tracker
+# Tracks the price ("kurs") of Jyske Realkredit 4% 30y fixed-rate bond (ISIN DK0009420143)
+# once per business day at 22:00 (first run that sees the day's Nasdaq close) with a ~1-month trend. Manually: /run bond-kurs.
+# Data: Mutuo public API (Nasdaq Copenhagen spot, one close per business day) — see bond-kurs/fetch.sh.
+schedule: "0 22 * * 1-5"  # Mon-Fri 22:00 — source updates once per business day after close (~19:00 CET); intraday runs would only repeat the last close.
+permissionProfile: scheduled
+# Pi/vLLM unreachable (desktop off) or out of quota → rerun once on Claude; the message says so.
+fallback: { backend: claude, model: sonnet }
+validityWindowMinutes: 120
+timeout: 300
+backend: pi
+promptTemplate: |
+  {{personality}}
+
+  Today is {{dayOfWeek}}, {{date}}.
+
+  Your job: report the current price ("kurs") and the ~1-month trend of the user's mortgage
+  bond **Jyske Realkredit 4% 30-year fixed-rate (ISIN DK0009420143, interest-only option 10y)**.
+  In English "kurs" = the bond's *price* (quoted as % of par; 100 = par). Higher kurs = lower
+  yield = cheaper for the user to refinance/borrow at. Price rises when market rates fall.
+
+  **Step 1 — Fetch.** One command does all I/O and returns JSON (current quote + ~35 days of
+  daily closes; history is re-fetched each run so a missed run never leaves a gap):
+  ```
+  ~/dev/claude-plugins/reclaw/workspace/skills/bond-kurs/fetch.sh
+  ```
+  Fields: `price` (latest Nasdaq spot), `priceAsOfUtc`, `change1d`/`change1w`/`changePeriod`
+  (in kurs points; 1w = 5 business days), `high`/`low` (date+close over the window), `series`
+  (daily closes, oldest first). If the command fails, report the failure in one line and stop.
+
+  **Step 2 — Read the user's own readings.** The user's bank app (Jyske Bank) shows a slightly
+  different, live "Aktuel kurs" than Nasdaq's close (e.g. 94.40 in the app vs 94.575 Nasdaq close
+  on 2026-12-09 — the app figure is the bank's bid-side quote). Latest readings, if any:
+  ```
+  tail -3 ~/.cache/reclaw/bond-kurs/DK0009420143.bank.jsonl
+  ```
+  Never mix the two series in a trend; mention the bank reading only as context, with its date.
+  The user has a price alert in the app at **96** (tilbudskurs over 96) — say how far the latest
+  price is from 96 (in points), and flag loudly if the price is ≥ 96 or within 0.5.
+
+  **Step 3 — Report** (Telegram, tight, no tables wider than ~40 chars):
+  - Line 1: the current price + `priceKind`, as-of date, and Δ vs previous close
+    (e.g. "📈 94.575 (Spotkurs, close 8 Dec) · +0.29 vs prev close").
+  - **Freshness honesty:** the source updates ONCE per business day after the close (~19:00 CET);
+    this run is scheduled after that. If `priceAsOfUtc` is not today's date (holiday or late
+    publish), say "no new close yet" in one line instead of the trend.
+  - Trend, 3–4 lines max: 1-week change, change since the window start (`firstDate`), high and
+    low with dates, and a one-sentence read (rising / falling / sideways, where in the range the
+    price sits). A compact sparkline of the closes (▁▂▃▄▅▆▇█) is welcome.
+  - Interpret plainly: rising kurs = market rates falling = better for refinancing/new loans.
+  - Do not give investment advice; state observations.
