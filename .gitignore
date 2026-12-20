@@ -11,6 +11,8 @@ credentials.json
 credentials.json.bak
 credentials.json.*
 .pi/cortex-memory.local.md
+# impeccable hook cache, written at the repo root and under workspace/ (biome reads only .gitignore)
+.impeccable/
 
 # tech-digest: stray feed dumps (now fetched to memory by scripts/fetch-feeds.ts)
 workspace/feed_*.xml

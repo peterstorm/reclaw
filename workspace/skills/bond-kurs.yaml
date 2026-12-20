@@ -2,6 +2,7 @@ name: Bond Kurs Tracker
 # Tracks the price ("kurs") of Jyske Realkredit 4% 30y fixed-rate bond (ISIN DK0009420143)
 # once per business day at 22:00 (first run that sees the day's Nasdaq close) with a ~1-month trend. Manually: /run bond-kurs.
 # Data: Mutuo public API (Nasdaq Copenhagen spot, one close per business day) — see bond-kurs/fetch.sh.
+# Silent (ALL_CLEAR) on Nasdaq Copenhagen holidays: fetch.sh reports them via bond-kurs/exchange-calendar.jq.
 schedule: "0 22 * * 1-5"  # Mon-Fri 22:00 — source updates once per business day after close (~19:00 CET); intraday runs would only repeat the last close.
 permissionProfile: scheduled
 # Pi/vLLM unreachable (desktop off) or out of quota → rerun once on Claude; the message says so.
@@ -26,7 +27,13 @@ promptTemplate: |
   ```
   Fields: `price` (latest Nasdaq spot), `priceAsOfUtc`, `change1d`/`change1w`/`changePeriod`
   (in kurs points; 1w = 5 business days), `high`/`low` (date+close over the window), `series`
-  (daily closes, oldest first). If the command fails, report the failure in one line and stop.
+  (daily closes, oldest first), `today` (Copenhagen date), `closeIsToday` (the quote is from
+  `today`), `exchangeHoliday` (name of today's Nasdaq Copenhagen closure, or null).
+  If the command fails, report the failure in one line and stop.
+
+  **Exchange holiday → silent.** If `closeIsToday` is false and `exchangeHoliday` is not null,
+  the exchange is closed today and there is nothing new to report: respond with exactly
+  ALL_CLEAR — no backticks, no formatting, nothing else — and stop.
 
   **Step 2 — Read the user's own readings.** The user's bank app (Jyske Bank) shows a slightly
   different, live "Aktuel kurs" than Nasdaq's close (e.g. 94.40 in the app vs 94.575 Nasdaq close
@@ -42,8 +49,9 @@ promptTemplate: |
   - Line 1: the current price + `priceKind`, as-of date, and Δ vs previous close
     (e.g. "📈 94.575 (Spotkurs, close 8 Dec) · +0.29 vs prev close").
   - **Freshness honesty:** the source updates ONCE per business day after the close (~19:00 CET);
-    this run is scheduled after that. If `priceAsOfUtc` is not today's date (holiday or late
-    publish), say "no new close yet" in one line instead of the trend.
+    this run is scheduled after that. If `closeIsToday` is false on a trading day
+    (`exchangeHoliday` null, i.e. a late publish), say "no new close yet" with the latest
+    close's date in one line instead of the trend.
   - Trend, 3–4 lines max: 1-week change, change since the window start (`firstDate`), high and
     low with dates, and a one-sentence read (rising / falling / sideways, where in the range the
     price sits). A compact sparkline of the closes (▁▂▃▄▅▆▇█) is welcome.
