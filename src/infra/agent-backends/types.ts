@@ -59,7 +59,7 @@ export type AgentOptions = {
    */
   readonly containment?: AgentContainment;
   /**
-   * The caller's stop (the user pressed stop on the turn's draft). Streaming runs
+   * The caller's stop (the user pressed the stop button on the turn's status message). Streaming runs
    * only: an abort kills the run like a timeout does, and the run ends `ok` with
    * the text streamed so far — the caller asked for it, so it is not a failure
    * to retry. The caller owns the signal and knows the reply is partial.

@@ -586,14 +586,9 @@ function createJobWorkers(
 ): Workers {
   const { telegram, sessionStore, queues, skillWatcher, scheduler } = components;
   const { triggerCortexExtraction } = agents;
-  // The stop button on a chat turn's draft ends that turn (bot and worker share this process).
+  // The stop button on a chat turn's status message ends that turn (bot and worker share this process).
   const turnStops = createTurnStops();
-  telegram.onGenerationStopped((chatId, draftId) => {
-    const stopped = turnStops.stop(chatId, draftId);
-    console.info(
-      `[chat] Stop pressed for chatId=${chatId}: ${stopped ? 'stopping the turn' : 'turn already finished'}`,
-    );
-  });
+  telegram.onStopPressed(turnStops.stop);
   return jobs.createWorkersFn({
     redisConnection: { host: config.redisHost, port: config.redisPort },
     chatHandler: (job) =>

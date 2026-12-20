@@ -59,8 +59,7 @@ const makeTelegram = (): TelegramAdapter => ({
   editMessage: vi.fn().mockResolvedValue(undefined),
   sendChunkedMessage: vi.fn().mockResolvedValue([42]),
   onMessage: vi.fn(),
-  sendDraft: vi.fn().mockResolvedValue(undefined),
-  onGenerationStopped: vi.fn(),
+  onStopPressed: vi.fn(),
 });
 
 const makeSessionStore = (): SessionStore & {
@@ -344,7 +343,7 @@ describe('handleChatJob', () => {
 
     // The status message "…" should have been sent once, italic HTML
     expect(telegram.sendMessage).toHaveBeenCalledOnce();
-    expect(telegram.sendMessage).toHaveBeenCalledWith(789, '<i>…</i>', { html: true });
+    expect(telegram.sendMessage).toHaveBeenCalledWith(789, '<i>…</i>', { html: true, buttons: [] });
 
     // The response's first chunk edits the status message (messageId=42) via
     // the deferred completion operations — the delivery outbox executes them.
@@ -795,7 +794,7 @@ describe('handleChatJob', () => {
 
     // Exactly one status message, italic HTML
     expect(telegram.sendMessage).toHaveBeenCalledOnce();
-    expect(telegram.sendMessage).toHaveBeenCalledWith(789, '<i>…</i>', { html: true });
+    expect(telegram.sendMessage).toHaveBeenCalledWith(789, '<i>…</i>', { html: true, buttons: [] });
 
     // One status edit: the first thinking chunk spends the empty throttle
     // clock; the later chunks — including the writing phase change — arrive
@@ -806,7 +805,7 @@ describe('handleChatJob', () => {
     if (firstEdit === undefined) throw new Error('Expected a thinking status edit');
     expect(firstEdit[0]).toBe(789);
     expect(firstEdit[1]).toBe(42);
-    expect(firstEdit[3]).toEqual({ html: true });
+    expect(firstEdit[3]).toEqual({ html: true, buttons: [] });
     expect(firstEdit[2]).toContain('…thinking: ');
 
     // Completion operations: the response edits the status message; thinking
@@ -898,7 +897,7 @@ describe('handleChatJob', () => {
 
     // Only one sendMessage call (the status message)
     expect(telegram.sendMessage).toHaveBeenCalledOnce();
-    expect(telegram.sendMessage).toHaveBeenCalledWith(789, '<i>…</i>', { html: true });
+    expect(telegram.sendMessage).toHaveBeenCalledWith(789, '<i>…</i>', { html: true, buttons: [] });
 
     // The response's first chunk edits the status message via completion ops
     expect(result).toMatchObject({

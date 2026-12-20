@@ -210,7 +210,7 @@ describe('createTelegramAdapter', () => {
     const msgId = await adapter.sendMessage(999, 'hello **world**');
     // First call: HTML attempt (failed), second call: plain text fallback
     expect(mockSendMessage).toHaveBeenCalledTimes(2);
-    expect(mockSendMessage).toHaveBeenNthCalledWith(2, 999, 'hello **world**');
+    expect(mockSendMessage).toHaveBeenNthCalledWith(2, 999, 'hello **world**', {});
     expect(typeof msgId).toBe('number');
   });
 

@@ -1,21 +1,30 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:fs/promises', () => ({
   default: { readFile: vi.fn().mockResolvedValue(''), unlink: vi.fn() },
 }));
 
 import type { ConversationLineage } from '../core/session.js';
-import { STOPPED_BEFORE_REPLY, STOPPED_MARKER, parseDraftId } from '../core/turn-stop.js';
+import {
+  STOPPED_BEFORE_REPLY,
+  STOPPED_MARKER,
+  STOP_BUTTON_TEXT,
+  type TurnId,
+  parseStopCallback,
+} from '../core/turn-stop.js';
 import type { ChatJob, ConversationGeneration, ConversationRevision } from '../core/types.js';
 import { makeAppConfig } from '../infra/__fixtures__/app-config.js';
 import type { AgentOptions, AgentResult, OnStreamChunk } from '../infra/agent-backends/index.js';
 import type { SessionStore } from '../infra/session-store.js';
-import type { TelegramAdapter } from '../infra/telegram.js';
-import { DRAFT_REFRESH_MS, handleChatJob } from './chat-handler.js';
+import type { SendOptions, TelegramAdapter } from '../infra/telegram.js';
+import { handleChatJob } from './chat-handler.js';
 import { createTurnStops } from './turn-stops.js';
 
-// The stoppable chat turn: it streams into a Telegram draft with a stop button,
-// and the user's stop press ends it with the partial reply delivered.
+// The stoppable chat turn: its status message carries a "⏹ Stop" button whose
+// press ends the turn with the partial reply delivered. The reply's final edit
+// carries no keyboard, which is what takes the button away.
+
+const STATUS_ID = 42;
 
 const job: ChatJob = {
   kind: 'chat',
@@ -41,77 +50,89 @@ const lineage: ConversationLineage = {
   lastActivityAt: '2026-12-20T08:00:00Z',
 };
 
-const sessionStore = (): SessionStore =>
-  ({
-    getCurrent: vi.fn().mockResolvedValue(lineage),
-    advance: vi.fn().mockResolvedValue(lineage),
-    commitSession: vi.fn().mockResolvedValue({ kind: 'committed', lineage }),
-    saveMessageReference: vi.fn().mockResolvedValue(undefined),
-    getMessageReference: vi.fn().mockResolvedValue(null),
-  }) as unknown as SessionStore;
+const sessionStore = (): SessionStore => ({
+  getCurrent: vi.fn().mockResolvedValue(lineage),
+  advance: vi.fn().mockResolvedValue(lineage),
+  commitSession: vi.fn().mockResolvedValue({ kind: 'committed', lineage }),
+  saveMessageReference: vi.fn().mockResolvedValue(undefined),
+  getMessageReference: vi.fn().mockResolvedValue(null),
+});
 
-const telegram = (sendDraft = vi.fn().mockResolvedValue(undefined)) =>
+const telegram = () =>
   ({
     start: vi.fn(),
     stop: vi.fn(),
-    sendMessage: vi.fn().mockResolvedValue(42),
-    editMessage: vi.fn().mockResolvedValue(undefined),
-    sendChunkedMessage: vi.fn().mockResolvedValue([42]),
+    sendMessage: vi.fn<TelegramAdapter['sendMessage']>().mockResolvedValue(STATUS_ID),
+    editMessage: vi.fn<TelegramAdapter['editMessage']>().mockResolvedValue(undefined),
+    sendChunkedMessage: vi.fn().mockResolvedValue([STATUS_ID]),
     onMessage: vi.fn(),
-    sendDraft,
-    onGenerationStopped: vi.fn(),
+    onStopPressed: vi.fn(),
   }) satisfies TelegramAdapter;
 
-/** The draft id the handler streamed into (from its first sendDraft call). */
-const draftOf = (tg: ReturnType<typeof telegram>) => {
-  const id = parseDraftId(tg.sendDraft.mock.calls[0]?.[1]);
-  if (id === null) throw new Error('no draft was sent');
-  return id;
+type FakeTelegram = ReturnType<typeof telegram>;
+
+/** The turn the status message's stop button names (what a press would send back). */
+const turnOf = (tg: FakeTelegram): TurnId => {
+  const button = tg.sendMessage.mock.calls[0]?.[2]?.buttons?.[0];
+  const turnId = button === undefined ? null : parseStopCallback(button.callbackData);
+  if (turnId === null) throw new Error('the status message has no stop button');
+  return turnId;
 };
 
-describe('handleChatJob — stoppable draft streaming', () => {
-  beforeEach(() => vi.useRealTimers());
+const answered = (output: string, sessionId: string | null = null): AgentResult => ({
+  ok: true,
+  output,
+  sessionId,
+  durationMs: 1,
+});
 
-  it('streams into a stoppable draft, then delivers the reply as new messages', async () => {
+const depsFor = (
+  tg: FakeTelegram,
+  run: (o: AgentOptions, c: OnStreamChunk) => Promise<AgentResult>,
+) => ({
+  runAgentStreaming: vi.fn(run),
+  telegram: tg,
+  config: makeAppConfig(),
+  sessionStore: sessionStore(),
+  turnStops: createTurnStops(),
+});
+
+describe('handleChatJob — the stop button', () => {
+  it('sends the status message with a stop button and keeps it on every preview edit', async () => {
     const tg = telegram();
-    const run = vi.fn(async (_o: AgentOptions, onChunk: OnStreamChunk): Promise<AgentResult> => {
+    const deps = depsFor(tg, async (_o, onChunk) => {
       onChunk({ phase: 'text', text: 'the answer' });
-      return { ok: true, output: 'the answer', sessionId: null, durationMs: 1 };
+      return answered('the answer');
     });
 
-    const outcome = await handleChatJob(job, {
-      runAgentStreaming: run,
-      telegram: tg,
-      config: makeAppConfig(),
-      sessionStore: sessionStore(),
-      turnStops: createTurnStops(),
-    });
+    const outcome = await handleChatJob(job, deps);
 
-    expect(tg.sendDraft.mock.calls[0]?.[2]).toBe(''); // "Thinking…" placeholder first
-    expect(tg.sendDraft.mock.calls[1]?.[2]).toContain('the answer');
-    expect(tg.sendMessage).not.toHaveBeenCalled(); // no status message
+    const [chatId, text, options] = tg.sendMessage.mock.calls[0] ?? [];
+    expect([chatId, text, options?.html]).toEqual([job.chatId, '<i>…</i>', true]);
+    expect(options?.buttons).toEqual([
+      { text: STOP_BUTTON_TEXT, callbackData: `stop:${turnOf(tg)}` },
+    ]);
+    expect(tg.editMessage).toHaveBeenCalled();
+    for (const [, messageId, , editOptions] of tg.editMessage.mock.calls) {
+      expect(messageId).toBe(STATUS_ID);
+      expect(editOptions?.buttons).toEqual(options?.buttons);
+    }
+    // The reply replaces the status through a delivery edit, which carries no keyboard.
     expect(outcome.kind === 'completed' && outcome.telegramOperations).toEqual([
-      { kind: 'send', text: 'the answer', format: 'html' },
+      { kind: 'edit', messageId: STATUS_ID, text: 'the answer', format: 'html' },
     ]);
   });
 
-  it('a stop press kills the run and delivers what it wrote, marked stopped', async () => {
+  it('a press kills the run and delivers what it wrote, marked stopped', async () => {
     const tg = telegram();
-    const stops = createTurnStops();
     let seenSignal: AbortSignal | undefined;
-    const run = vi.fn(async (options: AgentOptions): Promise<AgentResult> => {
+    const deps = depsFor(tg, async (options) => {
       seenSignal = options.signal;
-      expect(stops.stop(job.chatId, draftOf(tg))).toBe(true); // the user presses stop
-      return { ok: true, output: 'half an answer', sessionId: 's-1', durationMs: 1 };
+      expect(deps.turnStops.stop(job.chatId, turnOf(tg))).toBe(true); // the user presses stop
+      return answered('half an answer', 's-1');
     });
 
-    const outcome = await handleChatJob(job, {
-      runAgentStreaming: run,
-      telegram: tg,
-      config: makeAppConfig(),
-      sessionStore: sessionStore(),
-      turnStops: stops,
-    });
+    const outcome = await handleChatJob(job, deps);
 
     expect(seenSignal?.aborted).toBe(true);
     expect(outcome).toMatchObject({
@@ -119,103 +140,71 @@ describe('handleChatJob — stoppable draft streaming', () => {
       response: `half an answer\n\n${STOPPED_MARKER}`,
       sessionId: 's-1',
     });
-    expect(stops.stop(job.chatId, draftOf(tg))).toBe(false); // unregistered once over
+    expect(deps.turnStops.stop(job.chatId, turnOf(tg))).toBe(false); // unregistered once over
+  });
+
+  it('a press names its chat: the same turn id in another chat stops nothing', async () => {
+    const tg = telegram();
+    const deps = depsFor(tg, async (options) => {
+      expect(deps.turnStops.stop(job.chatId + 1, turnOf(tg))).toBe(false);
+      expect(options.signal?.aborted).toBe(false);
+      return answered('full answer');
+    });
+
+    expect(await handleChatJob(job, deps)).toMatchObject({ response: 'full answer' });
   });
 
   it('a stopped turn that wrote nothing says so, and runs no fallback', async () => {
     const tg = telegram();
-    const stops = createTurnStops();
-    const run = vi.fn(async (): Promise<AgentResult> => {
-      stops.stop(job.chatId, draftOf(tg));
-      return { ok: true, output: '', sessionId: null, durationMs: 1 };
-    });
-
-    const outcome = await handleChatJob(job, {
-      runAgentStreaming: run,
-      telegram: tg,
+    const deps = {
+      ...depsFor(tg, async () => {
+        deps.turnStops.stop(job.chatId, turnOf(tg));
+        return answered('');
+      }),
       config: makeAppConfig({ chatFallback: { backend: 'pi' } }),
-      sessionStore: sessionStore(),
-      turnStops: stops,
-    });
+    };
 
-    expect(run).toHaveBeenCalledTimes(1);
+    const outcome = await handleChatJob(job, deps);
+
+    expect(deps.runAgentStreaming).toHaveBeenCalledTimes(1);
     expect(outcome).toMatchObject({ kind: 'completed', response: STOPPED_BEFORE_REPLY });
   });
 
-  it('falls back to the edited status message when Telegram rejects drafts', async () => {
-    const tg = telegram(vi.fn().mockRejectedValue(new Error('Bad Request: method not found')));
-    const run = vi.fn(
-      async (): Promise<AgentResult> => ({
-        ok: true,
-        output: 'reply',
-        sessionId: null,
-        durationMs: 1,
-      }),
-    );
-
-    const outcome = await handleChatJob(job, {
-      runAgentStreaming: run,
-      telegram: tg,
-      config: makeAppConfig(),
-      sessionStore: sessionStore(),
-      turnStops: createTurnStops(),
+  it('a failed turn takes the button off its stale status message', async () => {
+    const tg = telegram();
+    const deps = depsFor(tg, async (_o, onChunk) => {
+      onChunk({ phase: 'text', text: 'partial' });
+      return { ok: false, failure: { kind: 'timeout', backend: 'claude', timeoutMs: 1 } };
     });
 
-    expect(tg.sendMessage).toHaveBeenCalledWith(job.chatId, '<i>…</i>', { html: true });
-    expect(outcome.kind === 'completed' && outcome.telegramOperations[0]).toEqual({
-      kind: 'edit',
-      messageId: 42,
-      text: 'reply',
-      format: 'html',
-    });
+    const outcome = await handleChatJob(job, deps);
+
+    expect(outcome.kind).toBe('failed');
+    const last = tg.editMessage.mock.calls.at(-1);
+    expect(last?.[1]).toBe(STATUS_ID);
+    expect(last?.[2]).toContain('partial'); // the preview it last showed stays
+    expect(last?.[3]).toEqual({ html: true, buttons: [] } satisfies SendOptions);
+    expect(deps.turnStops.stop(job.chatId, turnOf(tg))).toBe(false);
   });
 
-  it('refreshes the draft while the agent is quiet, and never after the turn ends', async () => {
-    vi.useFakeTimers();
+  it('a thrown run also takes the button off, and the error still propagates', async () => {
     const tg = telegram();
-    let finish!: (r: AgentResult) => void;
-    const run = vi.fn(
-      () =>
-        new Promise<AgentResult>((resolve) => {
-          finish = resolve;
-        }),
-    );
-
-    const pending = handleChatJob(job, {
-      runAgentStreaming: run,
-      telegram: tg,
-      config: makeAppConfig(),
-      sessionStore: sessionStore(),
-      turnStops: createTurnStops(),
+    const deps = depsFor(tg, async () => {
+      throw new Error('spawn failed');
     });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(tg.sendDraft).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(DRAFT_REFRESH_MS * 2);
-    expect(tg.sendDraft).toHaveBeenCalledTimes(3); // two refreshes of a quiet draft
-
-    finish({ ok: true, output: 'done', sessionId: null, durationMs: 1 });
-    await pending;
-    await vi.advanceTimersByTimeAsync(DRAFT_REFRESH_MS * 3);
-    expect(tg.sendDraft).toHaveBeenCalledTimes(3);
+    await expect(handleChatJob(job, deps)).rejects.toThrow('spawn failed');
+    expect(tg.editMessage.mock.calls.at(-1)?.[3]).toEqual({ html: true, buttons: [] });
+    expect(deps.turnStops.stop(job.chatId, turnOf(tg))).toBe(false);
   });
 
-  it('without turn stops it keeps the old status-message streaming', async () => {
+  it('without turn stops the status message has no button', async () => {
     const tg = telegram();
-    await handleChatJob(job, {
-      runAgentStreaming: vi.fn(
-        async (): Promise<AgentResult> => ({
-          ok: true,
-          output: 'x',
-          sessionId: null,
-          durationMs: 1,
-        }),
-      ),
-      telegram: tg,
-      config: makeAppConfig(),
-      sessionStore: sessionStore(),
-    });
-    expect(tg.sendDraft).not.toHaveBeenCalled();
+    const { turnStops: _none, ...deps } = depsFor(tg, async () => answered('x'));
+
+    await handleChatJob(job, deps);
+
     expect(tg.sendMessage).toHaveBeenCalledTimes(1);
+    expect(tg.sendMessage.mock.calls[0]?.[2]?.buttons).toEqual([]);
   });
 });

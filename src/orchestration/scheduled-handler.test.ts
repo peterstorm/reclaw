@@ -78,8 +78,7 @@ const makeTelegram = (): TelegramAdapter => {
       return Promise.resolve(ids);
     }),
     onMessage: vi.fn(),
-    sendDraft: vi.fn().mockResolvedValue(undefined),
-    onGenerationStopped: vi.fn(),
+    onStopPressed: vi.fn(),
   };
 };
 
