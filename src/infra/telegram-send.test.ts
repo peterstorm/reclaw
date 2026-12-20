@@ -69,7 +69,7 @@ describe('createTelegramSender — 429 rate-limit retry', () => {
     await vi.advanceTimersByTimeAsync(1);
     await expect(sending).resolves.toBe(77);
     expect(sendMessage).toHaveBeenCalledTimes(2);
-    expect(sendMessage).toHaveBeenNthCalledWith(2, 5, 'hello');
+    expect(sendMessage).toHaveBeenNthCalledWith(2, 5, 'hello', {});
     expect(warn).toHaveBeenCalledWith(
       '[telegram] 429 rate-limited on sendMessage, retrying in 2s (attempt 1/3)',
     );
@@ -171,5 +171,64 @@ describe('createTelegramSender — 429 rate-limit retry', () => {
     expect(warn).toHaveBeenCalledWith(
       '[telegram] 429 rate-limited on editMessage, retrying in 3s (attempt 1/3)',
     );
+  });
+});
+
+describe('createTelegramSender — inline buttons', () => {
+  const STOP = [{ text: '⏹ Stop', callbackData: 'stop:7' }] as const;
+  const keyboard = {
+    reply_markup: { inline_keyboard: [[{ text: '⏹ Stop', callback_data: 'stop:7' }]] },
+  };
+
+  it('sends HTML with the buttons as an inline keyboard', async () => {
+    const { api, sendMessage } = fakeApi();
+    sendMessage.mockResolvedValueOnce({ message_id: 3 });
+
+    await createTelegramSender(api).sendMessage(5, '<i>…</i>', { html: true, buttons: STOP });
+
+    expect(sendMessage).toHaveBeenCalledWith(5, '<i>…</i>', { parse_mode: 'HTML', ...keyboard });
+  });
+
+  it('keeps the buttons when an HTML send falls back to plain text', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { api, sendMessage } = fakeApi();
+    sendMessage
+      .mockRejectedValueOnce(new Error("Bad Request: can't parse entities"))
+      .mockResolvedValueOnce({ message_id: 4 });
+
+    await expect(
+      createTelegramSender(api).sendMessage(5, '<b>x', { html: true, buttons: STOP }),
+    ).resolves.toBe(4);
+
+    expect(sendMessage).toHaveBeenLastCalledWith(5, '<b>x', keyboard);
+    warn.mockRestore();
+  });
+
+  it('repeats the buttons on an edit, HTML and plain', async () => {
+    const { api, editMessageText } = fakeApi();
+    editMessageText.mockResolvedValue({});
+    const sender = createTelegramSender(api);
+
+    await sender.editMessage(5, 42, '<i>half</i>', { html: true, buttons: STOP });
+    await sender.editMessage(5, 42, 'half', { plain: true, buttons: STOP });
+
+    expect(editMessageText).toHaveBeenNthCalledWith(1, 5, 42, '<i>half</i>', {
+      parse_mode: 'HTML',
+      ...keyboard,
+    });
+    expect(editMessageText).toHaveBeenNthCalledWith(2, 5, 42, 'half', keyboard);
+  });
+
+  it('an edit without buttons carries no reply_markup, which removes the keyboard', async () => {
+    const { api, editMessageText } = fakeApi();
+    editMessageText.mockResolvedValue({});
+    const sender = createTelegramSender(api);
+
+    await sender.editMessage(5, 42, 'the reply', { html: true });
+    await sender.editMessage(5, 42, 'the reply', { html: true, buttons: [] });
+
+    for (const call of editMessageText.mock.calls) {
+      expect(call).toEqual([5, 42, 'the reply', { parse_mode: 'HTML' }]);
+    }
   });
 });

@@ -1,33 +1,46 @@
 // ─── Turn Stop ────────────────────────────────────────────────────────────────
 //
-// A chat turn streams into a Telegram message draft (Bot API sendMessageDraft)
-// that carries a stop button. Pressing it sends a `stopped_message_generation`
-// update naming the chat and the draft id; the turn registered under that pair
-// ends early and its partial reply is delivered. This module holds the pure part:
-// the draft id value and the wording of a stopped reply.
+// A chat turn's status message carries an inline "⏹ Stop" button. Its callback
+// data names the turn; pressing it ends the registered turn early and its partial
+// reply is delivered. This module holds the pure part: the turn id, the callback
+// data that encodes it, and the wording of a stopped reply.
+//
+// (Bot API message drafts with `can_stop` were tried first, 2026-12-20: on the
+// user's client the draft expired within seconds and never showed the button.)
 
-/** Telegram's per-turn draft identifier: a non-zero integer, unique per turn. */
-export type DraftId = number & { readonly __brand: 'DraftId' };
+/** A stoppable chat turn's identifier: a positive integer, unique per turn. */
+export type TurnId = number & { readonly __brand: 'TurnId' };
 
-/** Largest draft id reclaw mints: Telegram ids are signed 32-bit safe. */
-export const MAX_DRAFT_ID = 2 ** 31 - 1;
+/** Largest turn id reclaw mints (keeps callback data short and 32-bit safe). */
+export const MAX_TURN_ID = 2 ** 31 - 1;
 
-/** Read a draft id from a Telegram update; null when it is not a positive integer. */
-export function parseDraftId(raw: unknown): DraftId | null {
-  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? (raw as DraftId) : null;
+/** Read a turn id; null when it is not a positive safe integer. */
+export function parseTurnId(raw: unknown): TurnId | null {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? (raw as TurnId) : null;
 }
 
-/**
- * Mint a draft id from a uniform random integer in [1, MAX_DRAFT_ID]. The caller
- * supplies the randomness, so this stays pure; 0 is excluded because Telegram
- * silently ignores a zero draft id.
- */
-export function draftIdFrom(randomInt: number): DraftId {
-  const id = parseDraftId(randomInt);
-  if (id === null || id > MAX_DRAFT_ID) throw new Error(`draft id out of range: ${randomInt}`);
+/** Mint a turn id from a uniform random integer in [1, MAX_TURN_ID]; the caller supplies the randomness. */
+export function turnIdFrom(randomInt: number): TurnId {
+  const id = parseTurnId(randomInt);
+  if (id === null || id > MAX_TURN_ID) throw new Error(`turn id out of range: ${randomInt}`);
   return id;
 }
 
+const STOP_PREFIX = 'stop:';
+
+/** The stop button's callback data for a turn (Telegram allows up to 64 bytes). */
+export function stopCallbackData(turnId: TurnId): string {
+  return `${STOP_PREFIX}${turnId}`;
+}
+
+/** The turn a stop button's callback data names; null for any other callback data. */
+export function parseStopCallback(data: string): TurnId | null {
+  if (!data.startsWith(STOP_PREFIX)) return null;
+  const digits = data.slice(STOP_PREFIX.length);
+  return /^[1-9][0-9]{0,15}$/.test(digits) ? parseTurnId(Number(digits)) : null;
+}
+
+export const STOP_BUTTON_TEXT = '⏹ Stop';
 export const STOPPED_MARKER = '⏹ Stopped.';
 export const STOPPED_BEFORE_REPLY = '⏹ Stopped before any reply.';
 

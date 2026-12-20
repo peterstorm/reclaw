@@ -14,7 +14,14 @@ import { type AgentTarget, requestedModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import { buildChatPrompt, personalityInstructions } from '../core/prompt-builder.js';
 import { type StreamState, createStreamState, processChunk } from '../core/stream-state.js';
-import { type DraftId, MAX_DRAFT_ID, draftIdFrom, stoppedReply } from '../core/turn-stop.js';
+import {
+  MAX_TURN_ID,
+  STOP_BUTTON_TEXT,
+  type TurnId,
+  stopCallbackData,
+  stoppedReply,
+  turnIdFrom,
+} from '../core/turn-stop.js';
 import {
   type AgentBackendName,
   type AgentSessionId,
@@ -31,7 +38,7 @@ import type {
 } from '../infra/agent-backends/index.js';
 import type { AppConfig } from '../infra/config.js';
 import type { SessionStore } from '../infra/session-store.js';
-import type { TelegramAdapter } from '../infra/telegram.js';
+import type { InlineButton, TelegramAdapter } from '../infra/telegram.js';
 import type { RunningTurn, TurnStops } from './turn-stops.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -45,15 +52,12 @@ export type ChatDeps = {
   readonly config: AppConfig;
   readonly sessionStore: SessionStore;
   /**
-   * Where a turn registers so the user's stop press can end it. Present: the
-   * turn streams into a Telegram draft with a stop button. Absent: it streams
-   * into an edited status message and cannot be stopped.
+   * Where a turn registers so a press of its stop button can end it. Present:
+   * the status message carries a "⏹ Stop" button until the reply replaces it.
+   * Absent: the turn cannot be stopped.
    */
   readonly turnStops?: TurnStops;
 };
-
-/** A draft lasts ~30 s unless refreshed; re-send it this often while the agent is quiet. */
-export const DRAFT_REFRESH_MS = 20_000;
 
 export type ChatActivityOutcome =
   | {
@@ -120,23 +124,32 @@ export async function handleChatJob(job: ChatJob, deps: ChatDeps): Promise<ChatA
     captured: job.conversation,
   });
   const turn = beginTurn(job.chatId, deps.turnStops);
-  const status = await openStatus(job.chatId, deps.telegram, turn?.draftId ?? null);
+  const buttons = turn === null ? [] : [stopButton(turn.turnId)];
+  const status = createStatusStream(
+    job.chatId,
+    deps.telegram,
+    await sendStatusMessage(job.chatId, deps.telegram, buttons),
+    buttons,
+  );
 
   let run: ChatRun;
   try {
     run = await runChatTurn(job, deps, instructions, conversation, status, turn?.running.signal);
-  } finally {
+  } catch (err) {
     turn?.running.end();
-    // Before any delivery: a draft refreshed after the reply would reappear under it.
-    await status.close();
+    await status.retire();
+    throw err;
   }
+  turn?.running.end();
   const { result, sessionBackend, notice } = run;
 
   // FR-012: the user-facing error is sent by the worker's dead-letter handler
   // after the final retry attempt — see formatDeadLetterMessage. Sending here
   // would produce one duplicate "Sorry" message per BullMQ retry attempt. The
-  // stale status message is left as-is: it is untracked (never persisted).
+  // stale status message stays (it is untracked, never persisted), but loses
+  // its stop button: there is nothing left to stop.
   if (!result.ok) {
+    await status.retire();
     return { kind: 'failed', failure: result.failure };
   }
 
@@ -174,13 +187,17 @@ async function loadPersonality(personalityPath: string): Promise<string> {
   }
 }
 
+/** The status message's first text, before any preview has streamed. */
+const STATUS_PLACEHOLDER = '<i>…</i>';
+
 /** Send the live status message; null means the turn continues without streaming. */
 async function sendStatusMessage(
   chatId: number,
   telegram: TelegramAdapter,
+  buttons: readonly InlineButton[],
 ): Promise<number | null> {
   try {
-    return await telegram.sendMessage(chatId, '<i>…</i>', { html: true });
+    return await telegram.sendMessage(chatId, STATUS_PLACEHOLDER, { html: true, buttons });
   } catch (err) {
     console.warn(
       `[chat] Failed to send status message for chatId=${chatId}:`,
@@ -192,143 +209,83 @@ async function sendStatusMessage(
 }
 
 type StatusStream = {
-  /** The status message the reply's first chunk replaces; null when there is none (drafts). */
+  /** The status message the reply's first chunk replaces; null when it could not be sent. */
   readonly messageId: number | null;
   readonly onChunk: OnStreamChunk;
   /** Restart the throttle so a retry re-streams against a fresh clock. */
   readonly restart: () => void;
-  /** The run is over: stop refreshing and settle in-flight draft updates. */
-  readonly close: () => Promise<void>;
   /** Settle every best-effort status edit issued so far. */
   readonly drain: () => Promise<void>;
+  /** The turn failed: settle the edits, then take the stop button off the stale status. */
+  readonly retire: () => Promise<void>;
 };
 
-/** A stoppable turn: the draft it streams into and its registration. */
-type StoppableTurn = { readonly draftId: DraftId; readonly running: RunningTurn };
+/** A stoppable turn: its id (named by its stop button) and its registration. */
+type StoppableTurn = { readonly turnId: TurnId; readonly running: RunningTurn };
 
 function beginTurn(chatId: number, turnStops: TurnStops | undefined): StoppableTurn | null {
   if (turnStops === undefined) return null;
-  const draftId = draftIdFrom(randomInt(1, MAX_DRAFT_ID + 1));
-  return { draftId, running: turnStops.begin(chatId, draftId) };
+  const turnId = turnIdFrom(randomInt(1, MAX_TURN_ID + 1));
+  return { turnId, running: turnStops.begin(chatId, turnId) };
 }
 
-/**
- * Open the turn's live status: a stoppable draft when the turn has one and
- * Telegram accepts it, otherwise the edited status message.
- */
-async function openStatus(
-  chatId: number,
-  telegram: TelegramAdapter,
-  draftId: DraftId | null,
-): Promise<StatusStream> {
-  if (draftId !== null) {
-    try {
-      // Empty text shows Telegram's "Thinking…" placeholder, with the stop button.
-      await telegram.sendDraft(chatId, draftId, '');
-      return createDraftStream(chatId, telegram, draftId);
-    } catch (err) {
-      console.warn(
-        `[chat] Draft streaming unavailable for chatId=${chatId}; using a status message:`,
-        err instanceof Error ? err.message : err,
-      );
-    }
-  }
-  const statusMsgId = await sendStatusMessage(chatId, telegram);
-  return createStatusStream(chatId, telegram, statusMsgId);
-}
-
-/**
- * Stream previews into the turn's draft (throttled by the pure processChunk) and
- * refresh it every DRAFT_REFRESH_MS, so the draft and its stop button outlive
- * long tool calls that stream nothing. Every update is best-effort.
- */
-function createDraftStream(
-  chatId: number,
-  telegram: TelegramAdapter,
-  draftId: DraftId,
-): StatusStream {
-  let stream: StreamState = createStreamState();
-  let lastHtml = '';
-  let closed = false;
-  const pending: Promise<unknown>[] = [];
-
-  const update = (html: string): void => {
-    if (closed) return;
-    lastHtml = html;
-    pending.push(
-      telegram.sendDraft(chatId, draftId, html).catch((error) => {
-        console.warn(
-          `[chat] Draft update failed for chatId=${chatId}:`,
-          error instanceof Error ? error.message : error,
-        );
-      }),
-    );
-  };
-  const refresh = setInterval(() => update(lastHtml), DRAFT_REFRESH_MS);
-  const settle = async (): Promise<void> => {
-    await Promise.all(pending);
-  };
-
-  return {
-    messageId: null,
-    onChunk: (chunk) => {
-      const { state, effects } = processChunk(stream, chunk, { nowMs: Date.now() });
-      stream = state;
-      for (const effect of effects) update(`<i>${effect.preview}</i>`);
-    },
-    restart: () => {
-      stream = createStreamState();
-    },
-    close: async () => {
-      closed = true;
-      clearInterval(refresh);
-      await settle();
-    },
-    drain: settle,
-  };
+function stopButton(turnId: TurnId): InlineButton {
+  return { text: STOP_BUTTON_TEXT, callbackData: stopCallbackData(turnId) };
 }
 
 /**
  * Stream state (pure processChunk) + status edits (shell). The status message is
  * the only tracked Telegram message; the worker persists ActivityResult before
- * draining these best-effort edits.
+ * draining these best-effort edits. Every edit repeats `buttons`: an edit
+ * without them removes the keyboard, which is how the final reply drops it.
  */
 function createStatusStream(
   chatId: number,
   telegram: TelegramAdapter,
   statusMsgId: number | null,
+  buttons: readonly InlineButton[],
 ): StatusStream {
   let stream: StreamState = createStreamState();
+  let shownHtml = STATUS_PLACEHOLDER;
   const pendingEffects: Promise<unknown>[] = [];
 
-  const onChunk = (chunk: StreamChunk): void => {
-    if (statusMsgId === null) return;
-    const { state: nextState, effects } = processChunk(stream, chunk, { nowMs: Date.now() });
-    stream = nextState;
-    for (const effect of effects) {
-      pendingEffects.push(
-        telegram
-          .editMessage(chatId, statusMsgId, `<i>${effect.preview}</i>`, { html: true })
-          .catch((error) => {
-            console.warn(
-              `[chat] Status edit failed for chatId=${chatId}:`,
-              error instanceof Error ? error.message : error,
-            );
-          }),
-      );
-    }
+  const edit = (messageId: number, html: string, keyboard: readonly InlineButton[]): void => {
+    pendingEffects.push(
+      telegram
+        .editMessage(chatId, messageId, html, { html: true, buttons: keyboard })
+        .catch((error) => {
+          console.warn(
+            `[chat] Status edit failed for chatId=${chatId}:`,
+            error instanceof Error ? error.message : error,
+          );
+        }),
+    );
+  };
+  const drain = async (): Promise<void> => {
+    await Promise.all(pendingEffects);
   };
 
   return {
     messageId: statusMsgId,
-    onChunk,
+    onChunk: (chunk: StreamChunk): void => {
+      if (statusMsgId === null) return;
+      const { state: nextState, effects } = processChunk(stream, chunk, { nowMs: Date.now() });
+      stream = nextState;
+      for (const effect of effects) {
+        shownHtml = `<i>${effect.preview}</i>`;
+        edit(statusMsgId, shownHtml, buttons);
+      }
+    },
     restart: () => {
       stream = createStreamState();
     },
     // Status edits settle after the ActivityResult is persisted (drainPreviews).
-    close: async () => {},
-    drain: async () => {
-      await Promise.all(pendingEffects);
+    drain,
+    retire: async () => {
+      await drain();
+      if (statusMsgId === null || buttons.length === 0) return;
+      edit(statusMsgId, shownHtml, []);
+      await drain();
     },
   };
 }

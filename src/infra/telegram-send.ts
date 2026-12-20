@@ -2,9 +2,19 @@ import type { Api } from 'grammy';
 import { errorMessage } from '../core/error-message.js';
 import { isRecord } from '../core/is-record.js';
 import { markdownToTelegramHtml } from '../core/markdown-to-telegram.js';
-import type { DraftId } from '../core/turn-stop.js';
 
-export type SendOptions = { readonly html?: boolean; readonly plain?: boolean };
+/** One inline-keyboard button: its label and the callback data a press sends back. */
+export type InlineButton = { readonly text: string; readonly callbackData: string };
+
+export type SendOptions = {
+  readonly html?: boolean;
+  readonly plain?: boolean;
+  /**
+   * One row of inline buttons. On an edit, omitting it removes the keyboard the
+   * message had, so a status edit must repeat it and the final edit drops it.
+   */
+  readonly buttons?: readonly InlineButton[];
+};
 
 /** Outbound half of the Telegram adapter: send, edit and chunked send. */
 export type TelegramSender = {
@@ -20,16 +30,20 @@ export type TelegramSender = {
     chunks: readonly string[],
     options?: SendOptions,
   ) => Promise<readonly number[]>;
-  /**
-   * Stream an HTML preview into the turn's message draft (Bot API
-   * sendMessageDraft), with a stop button that stays visible when pressed. An
-   * empty `html` shows Telegram's "Thinking…" placeholder. Private chats only;
-   * a draft lasts ~30 s unless refreshed, and the next real message replaces it.
-   */
-  readonly sendDraft: (chatId: number, draftId: DraftId, html: string) => Promise<void>;
 };
 
-type SendApi = Pick<Api, 'sendMessage' | 'editMessageText' | 'sendMessageDraft'>;
+type SendApi = Pick<Api, 'sendMessage' | 'editMessageText'>;
+
+/** Telegram's reply_markup for `buttons`, or nothing when there are none. */
+function keyboardOf(buttons: readonly InlineButton[] | undefined) {
+  return buttons === undefined || buttons.length === 0
+    ? {}
+    : {
+        reply_markup: {
+          inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.callbackData }))],
+        },
+      };
+}
 
 /** Telegram's maximum message length. */
 const TELEGRAM_MAX_LENGTH = 4096;
@@ -106,8 +120,11 @@ async function sendMessage(
   text: string,
   options?: SendOptions,
 ): Promise<number> {
+  const keyboard = keyboardOf(options?.buttons);
   const sendPlain = async (): Promise<number> => {
-    const sent = await withRateLimitRetry('sendMessage', () => api.sendMessage(chatId, text));
+    const sent = await withRateLimitRetry('sendMessage', () =>
+      api.sendMessage(chatId, text, keyboard),
+    );
     return sent.message_id;
   };
   if (options?.plain) return sendPlain();
@@ -118,7 +135,7 @@ async function sendMessage(
       return await sendPlain();
     }
     const sent = await withRateLimitRetry('sendMessage', () =>
-      api.sendMessage(chatId, html, { parse_mode: 'HTML' }),
+      api.sendMessage(chatId, html, { parse_mode: 'HTML', ...keyboard }),
     );
     return sent.message_id;
   } catch (err) {
@@ -138,8 +155,9 @@ async function editMessage(
   text: string,
   options?: SendOptions,
 ): Promise<void> {
+  const keyboard = keyboardOf(options?.buttons);
   const editPlain = () =>
-    withRateLimitRetry('editMessage', () => api.editMessageText(chatId, messageId, text));
+    withRateLimitRetry('editMessage', () => api.editMessageText(chatId, messageId, text, keyboard));
   const editPlainUnlessUnchanged = async (): Promise<void> => {
     try {
       await editPlain();
@@ -156,7 +174,7 @@ async function editMessage(
       return;
     }
     await withRateLimitRetry('editMessage', () =>
-      api.editMessageText(chatId, messageId, html, { parse_mode: 'HTML' }),
+      api.editMessageText(chatId, messageId, html, { parse_mode: 'HTML', ...keyboard }),
     );
   } catch (err) {
     if (isNotModified(err)) return;
@@ -187,22 +205,6 @@ async function sendChunkedMessage(
   return messageIds;
 }
 
-/** Update the turn's stoppable draft; a 429 is retried, anything else is the caller's to log. */
-async function sendDraft(
-  api: SendApi,
-  chatId: number,
-  draftId: DraftId,
-  html: string,
-): Promise<void> {
-  await withRateLimitRetry('sendMessageDraft', () =>
-    api.sendMessageDraft(chatId, draftId, html, {
-      ...(html.length > 0 ? { parse_mode: 'HTML' as const } : {}),
-      can_stop: true,
-      keep_on_stop: true,
-    }),
-  );
-}
-
 export function createTelegramSender(api: SendApi): TelegramSender {
   return {
     sendMessage: (chatId, text, options) => sendMessage(api, chatId, text, options),
@@ -210,6 +212,5 @@ export function createTelegramSender(api: SendApi): TelegramSender {
       editMessage(api, chatId, messageId, text, options),
     sendChunkedMessage: (chatId, chunks, options) =>
       sendChunkedMessage(api, chatId, chunks, options),
-    sendDraft: (chatId, draftId, html) => sendDraft(api, chatId, draftId, html),
   };
 }

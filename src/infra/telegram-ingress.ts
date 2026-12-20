@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import type { Bot } from 'grammy';
 import { MAX_STORED_UPLOAD_BYTES, type StoredUpload } from '../core/stored-upload.js';
-import { type DraftId, parseDraftId } from '../core/turn-stop.js';
+import { type TurnId, parseStopCallback } from '../core/turn-stop.js';
 import {
   type ReplyContext,
   type TelegramUpdateId,
@@ -91,8 +91,8 @@ export type IngressDeps = {
   readonly uploadDir: string | undefined;
   readonly pdfTextExtractor: PdfTextExtractor | undefined;
   readonly sendMessage: (chatId: number, text: string) => Promise<number>;
-  /** The user pressed stop on a turn's draft: end the turn streaming `draftId` in `chatId`. */
-  readonly stopGeneration: (chatId: number, draftId: DraftId) => void;
+  /** The user pressed a turn's stop button: end turn `turnId` in `chatId`; false when it already finished. */
+  readonly stopTurn: (chatId: number, turnId: TurnId) => boolean;
 };
 
 type TelegramReplyMessage = {
@@ -464,35 +464,62 @@ export async function receivePhoto(deps: IngressDeps, ctx: PhotoUpdate): Promise
   });
 }
 
-/** The fields of a `stopped_message_generation` update the ingress reads. */
-export type GenerationStopped = {
-  readonly chat: { readonly id: number };
-  readonly draft_id: number;
+/** The fields of a button press (callback query) the ingress reads; tests pass plain objects. */
+export type ButtonPress = {
+  readonly from: { readonly id: number };
+  /** The message carrying the button; Telegram omits it only in rare cases. */
+  readonly message?: { readonly chat: { readonly id: number } };
+  readonly data: string;
 };
 
+export const STOP_ACK_STOPPING = 'Stopping…';
+export const STOP_ACK_FINISHED = 'That turn already finished.';
+
 /**
- * Forward an authorized stop press to the running turn. Drafts are private-chat
- * only, so the chat id is the user's id. Nothing is spooled or acknowledged
- * durably: a stop that arrives after the turn ended has nothing left to stop.
+ * Forward an authorized stop press to its turn and return the toast that answers
+ * the press; undefined answers it silently (an unauthorized user, or not a stop
+ * button). Nothing is spooled or acknowledged durably: a stop that arrives after
+ * the turn ended has nothing left to stop.
  */
-export function receiveGenerationStopped(
-  deps: Pick<IngressDeps, 'authorizedUserIds' | 'stopGeneration'>,
-  stopped: GenerationStopped,
-): void {
-  if (!deps.authorizedUserIds.has(stopped.chat.id)) return;
-  const draftId = parseDraftId(stopped.draft_id);
-  if (draftId === null) return;
-  deps.stopGeneration(stopped.chat.id, draftId);
+export function receiveStopPress(
+  deps: Pick<IngressDeps, 'authorizedUserIds' | 'stopTurn'>,
+  press: ButtonPress,
+): string | undefined {
+  if (!deps.authorizedUserIds.has(press.from.id)) return undefined;
+  const turnId = parseStopCallback(press.data);
+  if (turnId === null) return undefined;
+  const chatId = press.message?.chat.id ?? press.from.id;
+  const stopped = deps.stopTurn(chatId, turnId);
+  console.info(
+    `[telegram] Stop pressed for chatId=${chatId}: ${stopped ? 'stopping the turn' : 'turn already finished'}`,
+  );
+  return stopped ? STOP_ACK_STOPPING : STOP_ACK_FINISHED;
+}
+
+/**
+ * Answer a button press so the client stops its spinner. A failed answer is only
+ * logged: throwing here would fail the ingress and stop polling over a toast.
+ */
+export async function answerPress(answer: () => Promise<unknown>): Promise<void> {
+  try {
+    await answer();
+  } catch (err) {
+    console.warn(
+      '[telegram] answerCallbackQuery failed:',
+      err instanceof Error ? err.message : err,
+    );
+  }
 }
 
 // ─── Registration ─────────────────────────────────────────────────────────────
 
-/** FR-001: route text, document and photo messages from authorized users to the handler, and stop presses to the running turn. */
+/** FR-001: route text, document and photo messages from authorized users to the handler, and stop-button presses to the running turn. */
 export function registerIngressHandlers(bot: Bot, deps: IngressDeps): void {
   bot.on('message:text', (ctx) => receiveText(deps, ctx));
   bot.on('message:document', (ctx) => receiveDocument(deps, ctx));
   bot.on('message:photo', (ctx) => receivePhoto(deps, ctx));
-  bot.on('stopped_message_generation', (ctx) =>
-    receiveGenerationStopped(deps, ctx.update.stopped_message_generation),
-  );
+  bot.on('callback_query:data', async (ctx) => {
+    const text = receiveStopPress(deps, ctx.callbackQuery);
+    await answerPress(() => ctx.answerCallbackQuery(text === undefined ? undefined : { text }));
+  });
 }

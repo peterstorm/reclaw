@@ -39,7 +39,7 @@ function makeIngress(attachmentDir = '/tmp/reclaw-ingress-unused') {
     uploadDir: undefined,
     pdfTextExtractor: undefined,
     sendMessage,
-    stopGeneration: vi.fn(),
+    stopTurn: vi.fn(),
   };
   return { deps, lifecycle, sendMessage, files };
 }

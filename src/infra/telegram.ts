@@ -1,6 +1,6 @@
 import { Bot } from 'grammy';
 import { splitMessage } from '../core/message-splitter.js';
-import type { DraftId } from '../core/turn-stop.js';
+import type { TurnId } from '../core/turn-stop.js';
 import type { TelegramUserId } from '../core/types.js';
 import type { PdfTextExtractor } from './pdf-text.js';
 import {
@@ -11,11 +11,16 @@ import {
   createIngressGate,
   registerIngressHandlers,
 } from './telegram-ingress.js';
-import { type SendOptions, type TelegramSender, createTelegramSender } from './telegram-send.js';
+import {
+  type InlineButton,
+  type SendOptions,
+  type TelegramSender,
+  createTelegramSender,
+} from './telegram-send.js';
 import { DEFAULT_ATTACHMENT_DIR } from './telegram-spool.js';
 
 // The adapter's public surface: callers import every Telegram type and helper from here.
-export type { SendOptions, TelegramIncomingDisposition, TelegramIncomingMessage };
+export type { InlineButton, SendOptions, TelegramIncomingDisposition, TelegramIncomingMessage };
 export { DEFAULT_ATTACHMENT_DIR, splitMessage };
 export { removeSpooledFile } from './telegram-spool.js';
 
@@ -25,11 +30,12 @@ export type TelegramAdapter = TelegramSender & {
   readonly start: () => Promise<void>;
   readonly stop: () => Promise<void>;
   readonly onMessage: (handler: IncomingHandler) => void;
-  /** Receive the user's stop presses on turn drafts (one handler; a later call replaces it). */
-  readonly onGenerationStopped: (handler: GenerationStoppedHandler) => void;
+  /** Receive the user's presses of a turn's stop button (one handler; a later call replaces it). */
+  readonly onStopPressed: (handler: StopPressHandler) => void;
 };
 
-export type GenerationStoppedHandler = (chatId: number, draftId: DraftId) => void;
+/** End turn `turnId` in `chatId`; false when no such turn is running (it already finished). */
+export type StopPressHandler = (chatId: number, turnId: TurnId) => boolean;
 
 // ─── Polling lifecycle ────────────────────────────────────────────────────────
 
@@ -100,7 +106,7 @@ export function createTelegramAdapter(config: {
   const bot = new Bot(config.token);
   const { updates, lifecycle } = createIngressGate();
   const sender = createTelegramSender(bot.api);
-  let onStopped: GenerationStoppedHandler = () => {};
+  let onStopPressed: StopPressHandler = () => false;
 
   // grammY otherwise considers a middleware error handled and advances its
   // getUpdates offset. Rethrowing stops polling before the failed update is
@@ -119,15 +125,15 @@ export function createTelegramAdapter(config: {
     uploadDir: config.uploadDir,
     pdfTextExtractor: config.pdfTextExtractor,
     sendMessage: sender.sendMessage,
-    stopGeneration: (chatId, draftId) => onStopped(chatId, draftId),
+    stopTurn: (chatId, turnId) => onStopPressed(chatId, turnId),
   });
 
   return {
     ...createPollingLifecycle(bot, lifecycle, config.onFatalError),
     ...sender,
     onMessage: lifecycle.setHandler,
-    onGenerationStopped: (handler) => {
-      onStopped = handler;
+    onStopPressed: (handler) => {
+      onStopPressed = handler;
     },
   };
 }
