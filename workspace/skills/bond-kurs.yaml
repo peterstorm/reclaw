@@ -11,8 +11,6 @@ validityWindowMinutes: 120
 timeout: 300
 backend: pi
 promptTemplate: |
-  {{personality}}
-
   Today is {{dayOfWeek}}, {{date}}.
 
   Your job: report the current price ("kurs") and the ~1-month trend of the user's mortgage

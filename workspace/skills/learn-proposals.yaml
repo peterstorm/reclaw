@@ -14,8 +14,6 @@ fallback: { backend: claude, model: sonnet }
 validityWindowMinutes: 480
 timeout: 300
 promptTemplate: |
-  {{personality}}
-
   Today is {{dayOfWeek}}, {{date}}.
 
   You relay the weekly "new topic proposals" for the user's personal curriculum. All state lives
