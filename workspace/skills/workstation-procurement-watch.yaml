@@ -6,8 +6,6 @@ fallback: { backend: claude, model: sonnet }
 validityWindowMinutes: 240
 timeout: 1800
 promptTemplate: |
-  {{personality}}
-
   Today is {{dayOfWeek}}, {{date}}.
 
   You are running the Workstation Procurement Watch skill — a continuous market intelligence and deal-finding system for identifying the cheapest possible upgrade path from the user's current workstation to either a quiet, reliable **4× NVIDIA RTX PRO 6000 Blackwell-family** AI workstation or a **four-node NVIDIA GB10 compact AI cluster**.
