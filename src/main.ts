@@ -43,6 +43,7 @@ import type {
 import type { handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
 import type { CronScheduler } from './orchestration/scheduler.js';
+import { createTurnStops } from './orchestration/turn-stops.js';
 import type { Workers, createWorkers } from './orchestration/worker.js';
 
 // ─── Injectable deps (for testability) ───────────────────────────────────────
@@ -585,6 +586,14 @@ function createJobWorkers(
 ): Workers {
   const { telegram, sessionStore, queues, skillWatcher, scheduler } = components;
   const { triggerCortexExtraction } = agents;
+  // The stop button on a chat turn's draft ends that turn (bot and worker share this process).
+  const turnStops = createTurnStops();
+  telegram.onGenerationStopped((chatId, draftId) => {
+    const stopped = turnStops.stop(chatId, draftId);
+    console.info(
+      `[chat] Stop pressed for chatId=${chatId}: ${stopped ? 'stopping the turn' : 'turn already finished'}`,
+    );
+  });
   return jobs.createWorkersFn({
     redisConnection: { host: config.redisHost, port: config.redisPort },
     chatHandler: (job) =>
@@ -593,6 +602,7 @@ function createJobWorkers(
         telegram,
         config,
         sessionStore,
+        turnStops,
       }),
     scheduledHandler: (job) =>
       jobs.handleScheduledJobFn(job, {

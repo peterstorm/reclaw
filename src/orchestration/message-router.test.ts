@@ -39,6 +39,8 @@ const makeTelegram = (): TelegramAdapter => ({
   editMessage: vi.fn().mockResolvedValue(undefined),
   sendChunkedMessage: vi.fn().mockResolvedValue([]),
   onMessage: vi.fn(),
+  sendDraft: vi.fn().mockResolvedValue(undefined),
+  onGenerationStopped: vi.fn(),
 });
 
 const makeSessionStore = (): SessionStore & {

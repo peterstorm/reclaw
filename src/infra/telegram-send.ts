@@ -2,6 +2,7 @@ import type { Api } from 'grammy';
 import { errorMessage } from '../core/error-message.js';
 import { isRecord } from '../core/is-record.js';
 import { markdownToTelegramHtml } from '../core/markdown-to-telegram.js';
+import type { DraftId } from '../core/turn-stop.js';
 
 export type SendOptions = { readonly html?: boolean; readonly plain?: boolean };
 
@@ -19,9 +20,16 @@ export type TelegramSender = {
     chunks: readonly string[],
     options?: SendOptions,
   ) => Promise<readonly number[]>;
+  /**
+   * Stream an HTML preview into the turn's message draft (Bot API
+   * sendMessageDraft), with a stop button that stays visible when pressed. An
+   * empty `html` shows Telegram's "Thinking…" placeholder. Private chats only;
+   * a draft lasts ~30 s unless refreshed, and the next real message replaces it.
+   */
+  readonly sendDraft: (chatId: number, draftId: DraftId, html: string) => Promise<void>;
 };
 
-type SendApi = Pick<Api, 'sendMessage' | 'editMessageText'>;
+type SendApi = Pick<Api, 'sendMessage' | 'editMessageText' | 'sendMessageDraft'>;
 
 /** Telegram's maximum message length. */
 const TELEGRAM_MAX_LENGTH = 4096;
@@ -179,6 +187,22 @@ async function sendChunkedMessage(
   return messageIds;
 }
 
+/** Update the turn's stoppable draft; a 429 is retried, anything else is the caller's to log. */
+async function sendDraft(
+  api: SendApi,
+  chatId: number,
+  draftId: DraftId,
+  html: string,
+): Promise<void> {
+  await withRateLimitRetry('sendMessageDraft', () =>
+    api.sendMessageDraft(chatId, draftId, html, {
+      ...(html.length > 0 ? { parse_mode: 'HTML' as const } : {}),
+      can_stop: true,
+      keep_on_stop: true,
+    }),
+  );
+}
+
 export function createTelegramSender(api: SendApi): TelegramSender {
   return {
     sendMessage: (chatId, text, options) => sendMessage(api, chatId, text, options),
@@ -186,5 +210,6 @@ export function createTelegramSender(api: SendApi): TelegramSender {
       editMessage(api, chatId, messageId, text, options),
     sendChunkedMessage: (chatId, chunks, options) =>
       sendChunkedMessage(api, chatId, chunks, options),
+    sendDraft: (chatId, draftId, html) => sendDraft(api, chatId, draftId, html),
   };
 }

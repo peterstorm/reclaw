@@ -58,6 +58,13 @@ export type AgentOptions = {
    * so a timeout reaps everything the run started. See core/agent-containment.
    */
   readonly containment?: AgentContainment;
+  /**
+   * The caller's stop (the user pressed stop on the turn's draft). Streaming runs
+   * only: an abort kills the run like a timeout does, and the run ends `ok` with
+   * the text streamed so far — the caller asked for it, so it is not a failure
+   * to retry. The caller owns the signal and knows the reply is partial.
+   */
+  readonly signal?: AbortSignal;
   readonly _spawn?: SpawnFn;
 };
 

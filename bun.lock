@@ -10,7 +10,7 @@
         "chokidar": "^3.6.0",
         "chrono-node": "^2.10.1",
         "cron-parser": "^4.9.0",
-        "grammy": "^1.45.1",
+        "grammy": "^1.48.0",
         "ioredis": "^6.0.0",
         "notebooklm-kit": "^2.2.0",
         "ts-fsrs": "5.4.2",
@@ -122,7 +122,7 @@
 
     "@gooin/garmin-connect": ["@gooin/garmin-connect@1.8.7", "", { "dependencies": { "@upstash/redis": "^1.35.6", "app-root-path": "^3.1.0", "axios": "^1.5.1", "axios-cookiejar-support": "5.0.5", "crypto": "^1.0.1", "form-data": "^4.0.0", "ioredis": "^5.8.1", "lodash": "^4.17.21", "luxon": "^3.4.3", "oauth-1.0a": "^2.2.6", "qs": "^6.11.2", "redis": "^4.6.10", "tough-cookie": "5.1.2" } }, "sha512-sjX4kK8F8lFDDNQ7vHTdmQjLz7CgFCDwO4TXWD02Zh8nIP620rpWgL16GL+KT6Q+7KL00e4jY8cBB9bQpg3+tQ=="],
 
-    "@grammyjs/types": ["@grammyjs/types@4.0.0", "", {}, "sha512-Z8lDLTvOlo12e5Vnly/vQh3JC9ppaitS1dGZ3w068gNitOd/y8tTSiib+Xm38aBGbtYGmUZwOc6afYrLs2CSTg=="],
+    "@grammyjs/types": ["@grammyjs/types@5.2.0", "", {}, "sha512-URnzUV3rBEkEtsHz/+/na8uDJS45eD0vXGM73Ucps2nKpdVfhT4+EyYV8lDftazVRoWN2mT2hjMzMEbSPURBhA=="],
 
     "@ioredis/commands": ["@ioredis/commands@2.0.0", "", {}, "sha512-vrx0AE/T0h7cRZwfo1M39Cr+ZhZrkf0V8mQN75wucKCxCLD9l/VX6no3gFvrLqD1IlG/1LtzWovqEw3t0Vr9zg=="],
 
@@ -368,7 +368,7 @@
 
     "gopd": ["gopd@1.2.0", "", {}, "sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg=="],
 
-    "grammy": ["grammy@1.45.1", "", { "dependencies": { "@grammyjs/types": "4.0.0", "abort-controller": "^3.0.0", "debug": "^4.4.3", "node-fetch": "^2.7.0" } }, "sha512-Y4VL/hqJMZZxwlUr5ZgM68CFu2iIeEkNLR1cY3+Ww68CIvWARDsoXFix7+31rmyC0+7L85ZI+Pq3E5JSG5+nLQ=="],
+    "grammy": ["grammy@1.48.0", "", { "dependencies": { "@grammyjs/types": "5.2.0", "abort-controller": "^3.0.0", "debug": "^4.4.3", "node-fetch": "^2.7.0" } }, "sha512-/QMphprJxroslpNCFR3SFQwOobjf6uCAmz+OzK94FAVvhQxG/NmKqnkLVhnKkcZ6hruwAFKka6+34Zzg5CjAiQ=="],
 
     "has-flag": ["has-flag@4.0.0", "", {}, "sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ=="],
 

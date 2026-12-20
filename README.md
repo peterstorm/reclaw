@@ -267,6 +267,8 @@ Three things to note:
 
 A resumed chat discards its session and makes one fresh attempt only for `session-invalid`. Timeout, rate-limit, provider, process, and unknown failures preserve the session and defer to BullMQ rather than triggering a duplicate fresh execution. Backend-reported errors also override any partial narration streamed before failure. See ADR 0010.
 
+**Chat turns stream into a stoppable draft.** A chat turn opens a Telegram message draft (Bot API `sendMessageDraft`, private chats) with a stop button (`can_stop`, `keep_on_stop`). The draft shows "Thinking…", then the thinking/writing preview (throttled to one update per 5 s), and is re-sent every 20 s (`DRAFT_REFRESH_MS`), because a draft lasts only ~30 s and long tool calls stream nothing. Pressing stop sends a `stopped_message_generation` update. The ingress forwards it to `TurnStops` (`src/orchestration/turn-stops.ts`, keyed by chat + draft id), whose `AbortSignal` makes the streaming runner kill the run (its whole scope) and return what it streamed so far as an `ok` result. The reply is that partial text plus "⏹ Stopped." (`stoppedReply`, `src/core/turn-stop.ts`). A stopped turn is never retried, never falls back to another backend, and keeps its session. If Telegram rejects the draft, the turn falls back to the edited status message, which has no stop button.
+
 ### The factory pattern
 
 `createWorkers` accepts a `workerFactory: WorkerFactory` so tests can inject a fake. The default is:

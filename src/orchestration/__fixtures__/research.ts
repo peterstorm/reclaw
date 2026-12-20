@@ -91,6 +91,8 @@ const fakeTelegram = (): TelegramAdapter => ({
   editMessage: vi.fn().mockResolvedValue(undefined),
   sendChunkedMessage: vi.fn().mockResolvedValue([1]),
   onMessage: vi.fn(),
+  sendDraft: vi.fn().mockResolvedValue(undefined),
+  onGenerationStopped: vi.fn(),
 });
 
 const fakeQuotaTracker = (): QuotaTracker => ({

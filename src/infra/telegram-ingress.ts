@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { Bot } from 'grammy';
 import { MAX_STORED_UPLOAD_BYTES, type StoredUpload } from '../core/stored-upload.js';
+import { type DraftId, parseDraftId } from '../core/turn-stop.js';
 import {
   type ReplyContext,
   type TelegramUpdateId,
@@ -90,6 +91,8 @@ export type IngressDeps = {
   readonly uploadDir: string | undefined;
   readonly pdfTextExtractor: PdfTextExtractor | undefined;
   readonly sendMessage: (chatId: number, text: string) => Promise<number>;
+  /** The user pressed stop on a turn's draft: end the turn streaming `draftId` in `chatId`. */
+  readonly stopGeneration: (chatId: number, draftId: DraftId) => void;
 };
 
 type TelegramReplyMessage = {
@@ -461,11 +464,35 @@ export async function receivePhoto(deps: IngressDeps, ctx: PhotoUpdate): Promise
   });
 }
 
+/** The fields of a `stopped_message_generation` update the ingress reads. */
+export type GenerationStopped = {
+  readonly chat: { readonly id: number };
+  readonly draft_id: number;
+};
+
+/**
+ * Forward an authorized stop press to the running turn. Drafts are private-chat
+ * only, so the chat id is the user's id. Nothing is spooled or acknowledged
+ * durably: a stop that arrives after the turn ended has nothing left to stop.
+ */
+export function receiveGenerationStopped(
+  deps: Pick<IngressDeps, 'authorizedUserIds' | 'stopGeneration'>,
+  stopped: GenerationStopped,
+): void {
+  if (!deps.authorizedUserIds.has(stopped.chat.id)) return;
+  const draftId = parseDraftId(stopped.draft_id);
+  if (draftId === null) return;
+  deps.stopGeneration(stopped.chat.id, draftId);
+}
+
 // ─── Registration ─────────────────────────────────────────────────────────────
 
-/** FR-001: route text, document and photo messages from authorized users to the handler. */
+/** FR-001: route text, document and photo messages from authorized users to the handler, and stop presses to the running turn. */
 export function registerIngressHandlers(bot: Bot, deps: IngressDeps): void {
   bot.on('message:text', (ctx) => receiveText(deps, ctx));
   bot.on('message:document', (ctx) => receiveDocument(deps, ctx));
   bot.on('message:photo', (ctx) => receivePhoto(deps, ctx));
+  bot.on('stopped_message_generation', (ctx) =>
+    receiveGenerationStopped(deps, ctx.update.stopped_message_generation),
+  );
 }
