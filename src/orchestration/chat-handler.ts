@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import fs from 'node:fs/promises';
 import type { TelegramDeliveryOperation } from '../core/activity.js';
 import {
@@ -13,6 +14,7 @@ import { type AgentTarget, requestedModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import { buildChatPrompt, personalityInstructions } from '../core/prompt-builder.js';
 import { type StreamState, createStreamState, processChunk } from '../core/stream-state.js';
+import { type DraftId, MAX_DRAFT_ID, draftIdFrom, stoppedReply } from '../core/turn-stop.js';
 import {
   type AgentBackendName,
   type AgentSessionId,
@@ -30,6 +32,7 @@ import type {
 import type { AppConfig } from '../infra/config.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
+import type { RunningTurn, TurnStops } from './turn-stops.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -41,7 +44,16 @@ export type ChatDeps = {
   readonly telegram: TelegramAdapter;
   readonly config: AppConfig;
   readonly sessionStore: SessionStore;
+  /**
+   * Where a turn registers so the user's stop press can end it. Present: the
+   * turn streams into a Telegram draft with a stop button. Absent: it streams
+   * into an edited status message and cannot be stopped.
+   */
+  readonly turnStops?: TurnStops;
 };
+
+/** A draft lasts ~30 s unless refreshed; re-send it this often while the agent is quiet. */
+export const DRAFT_REFRESH_MS = 20_000;
 
 export type ChatActivityOutcome =
   | {
@@ -107,16 +119,18 @@ export async function handleChatJob(job: ChatJob, deps: ChatDeps): Promise<ChatA
     current: await deps.sessionStore.getCurrent(job.chatId),
     captured: job.conversation,
   });
-  const statusMsgId = await sendStatusMessage(job.chatId, deps.telegram);
-  const status = createStatusStream(job.chatId, deps.telegram, statusMsgId);
+  const turn = beginTurn(job.chatId, deps.turnStops);
+  const status = await openStatus(job.chatId, deps.telegram, turn?.draftId ?? null);
 
-  const { result, sessionBackend, notice } = await runChatTurn(
-    job,
-    deps,
-    instructions,
-    conversation,
-    status,
-  );
+  let run: ChatRun;
+  try {
+    run = await runChatTurn(job, deps, instructions, conversation, status, turn?.running.signal);
+  } finally {
+    turn?.running.end();
+    // Before any delivery: a draft refreshed after the reply would reappear under it.
+    await status.close();
+  }
+  const { result, sessionBackend, notice } = run;
 
   // FR-012: the user-facing error is sent by the worker's dead-letter handler
   // after the final retry attempt — see formatDeadLetterMessage. Sending here
@@ -128,7 +142,11 @@ export async function handleChatJob(job: ChatJob, deps: ChatDeps): Promise<ChatA
 
   // Session commit, delivery, Cortex extraction, and source-file cleanup are
   // persisted by the worker as independently retryable delivery items (ADR-0009).
-  const response = withFallbackNotice(notice, result.output);
+  const stopped = turn?.running.signal.aborted === true;
+  const response = withFallbackNotice(
+    notice,
+    stopped ? stoppedReply(result.output) : result.output,
+  );
   return {
     kind: 'completed',
     response,
@@ -137,7 +155,7 @@ export async function handleChatJob(job: ChatJob, deps: ChatDeps): Promise<ChatA
     conversationRevision: conversation.revision,
     conversationBackend: conversation.backend,
     sessionBackend,
-    telegramOperations: planChatTelegramCompletion(statusMsgId, response),
+    telegramOperations: planChatTelegramCompletion(status.messageId, response),
     sourcePaths: chatJobSourcePaths(job),
     drainPreviews: status.drain,
   };
@@ -174,12 +192,101 @@ async function sendStatusMessage(
 }
 
 type StatusStream = {
+  /** The status message the reply's first chunk replaces; null when there is none (drafts). */
+  readonly messageId: number | null;
   readonly onChunk: OnStreamChunk;
   /** Restart the throttle so a retry re-streams against a fresh clock. */
   readonly restart: () => void;
+  /** The run is over: stop refreshing and settle in-flight draft updates. */
+  readonly close: () => Promise<void>;
   /** Settle every best-effort status edit issued so far. */
   readonly drain: () => Promise<void>;
 };
+
+/** A stoppable turn: the draft it streams into and its registration. */
+type StoppableTurn = { readonly draftId: DraftId; readonly running: RunningTurn };
+
+function beginTurn(chatId: number, turnStops: TurnStops | undefined): StoppableTurn | null {
+  if (turnStops === undefined) return null;
+  const draftId = draftIdFrom(randomInt(1, MAX_DRAFT_ID + 1));
+  return { draftId, running: turnStops.begin(chatId, draftId) };
+}
+
+/**
+ * Open the turn's live status: a stoppable draft when the turn has one and
+ * Telegram accepts it, otherwise the edited status message.
+ */
+async function openStatus(
+  chatId: number,
+  telegram: TelegramAdapter,
+  draftId: DraftId | null,
+): Promise<StatusStream> {
+  if (draftId !== null) {
+    try {
+      // Empty text shows Telegram's "Thinking…" placeholder, with the stop button.
+      await telegram.sendDraft(chatId, draftId, '');
+      return createDraftStream(chatId, telegram, draftId);
+    } catch (err) {
+      console.warn(
+        `[chat] Draft streaming unavailable for chatId=${chatId}; using a status message:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+  const statusMsgId = await sendStatusMessage(chatId, telegram);
+  return createStatusStream(chatId, telegram, statusMsgId);
+}
+
+/**
+ * Stream previews into the turn's draft (throttled by the pure processChunk) and
+ * refresh it every DRAFT_REFRESH_MS, so the draft and its stop button outlive
+ * long tool calls that stream nothing. Every update is best-effort.
+ */
+function createDraftStream(
+  chatId: number,
+  telegram: TelegramAdapter,
+  draftId: DraftId,
+): StatusStream {
+  let stream: StreamState = createStreamState();
+  let lastHtml = '';
+  let closed = false;
+  const pending: Promise<unknown>[] = [];
+
+  const update = (html: string): void => {
+    if (closed) return;
+    lastHtml = html;
+    pending.push(
+      telegram.sendDraft(chatId, draftId, html).catch((error) => {
+        console.warn(
+          `[chat] Draft update failed for chatId=${chatId}:`,
+          error instanceof Error ? error.message : error,
+        );
+      }),
+    );
+  };
+  const refresh = setInterval(() => update(lastHtml), DRAFT_REFRESH_MS);
+  const settle = async (): Promise<void> => {
+    await Promise.all(pending);
+  };
+
+  return {
+    messageId: null,
+    onChunk: (chunk) => {
+      const { state, effects } = processChunk(stream, chunk, { nowMs: Date.now() });
+      stream = state;
+      for (const effect of effects) update(`<i>${effect.preview}</i>`);
+    },
+    restart: () => {
+      stream = createStreamState();
+    },
+    close: async () => {
+      closed = true;
+      clearInterval(refresh);
+      await settle();
+    },
+    drain: settle,
+  };
+}
 
 /**
  * Stream state (pure processChunk) + status edits (shell). The status message is
@@ -213,10 +320,13 @@ function createStatusStream(
   };
 
   return {
+    messageId: statusMsgId,
     onChunk,
     restart: () => {
       stream = createStreamState();
     },
+    // Status edits settle after the ActivityResult is persisted (drainPreviews).
+    close: async () => {},
     drain: async () => {
       await Promise.all(pendingEffects);
     },
@@ -235,6 +345,7 @@ const chatAgentOptions = (
   job: ChatJob,
   instructions: string | undefined,
   resumeSessionId: string | undefined,
+  signal: AbortSignal | undefined,
 ): AgentOptions => {
   const modelSelection = requestedModel(target);
   return {
@@ -252,6 +363,7 @@ const chatAgentOptions = (
     ...(instructions ? { appendSystemPrompt: instructions } : {}),
     backend: target.backend,
     ...(modelSelection !== undefined ? { modelSelection } : {}),
+    ...(signal !== undefined ? { signal } : {}),
   };
 };
 
@@ -273,11 +385,14 @@ async function runChatTurn(
   instructions: string | undefined,
   conversation: ConversationTarget,
   status: StatusStream,
+  signal: AbortSignal | undefined,
 ): Promise<ChatRun> {
-  const first = await runOnConversation(job, deps, instructions, conversation, status);
-  const fallback = first.ok
-    ? null
-    : planFallback(conversation.backend, deps.config.chatFallback, first.failure);
+  const first = await runOnConversation(job, deps, instructions, conversation, status, signal);
+  // A stopped turn is over: no fallback run.
+  const fallback =
+    first.ok || signal?.aborted
+      ? null
+      : planFallback(conversation.backend, deps.config.chatFallback, first.failure);
   if (first.ok || fallback === null) {
     return { result: first, sessionBackend: conversation.backend, notice: null };
   }
@@ -286,7 +401,7 @@ async function runChatTurn(
   );
   status.restart();
   const result = await deps.runAgentStreaming(
-    chatAgentOptions(deps.config, fallback, job, instructions, undefined),
+    chatAgentOptions(deps.config, fallback, job, instructions, undefined, signal),
     status.onChunk,
   );
   logFinished(fallback.backend, job.chatId, result);
@@ -314,6 +429,7 @@ async function runOnConversation(
   instructions: string | undefined,
   conversation: ConversationTarget,
   status: StatusStream,
+  signal: AbortSignal | undefined,
 ): Promise<AgentResult> {
   const isResuming = conversation.sessionId !== null;
   const target: AgentTarget = { backend: conversation.backend };
@@ -321,18 +437,30 @@ async function runOnConversation(
     `[chat] Running ${conversation.backend} for chatId=${job.chatId} resume=${isResuming}`,
   );
   const result = await deps.runAgentStreaming(
-    chatAgentOptions(deps.config, target, job, instructions, conversation.sessionId ?? undefined),
+    chatAgentOptions(
+      deps.config,
+      target,
+      job,
+      instructions,
+      conversation.sessionId ?? undefined,
+      signal,
+    ),
     status.onChunk,
   );
   logFinished(conversation.backend, job.chatId, result);
 
-  if (result.ok || !isResuming || !agentFailurePolicy(result.failure).mayRetryWithoutSession) {
+  if (
+    result.ok ||
+    !isResuming ||
+    signal?.aborted ||
+    !agentFailurePolicy(result.failure).mayRetryWithoutSession
+  ) {
     return result;
   }
   console.info(`[chat] Invalid session for chatId=${job.chatId}, retrying fresh`);
   status.restart();
   return deps.runAgentStreaming(
-    chatAgentOptions(deps.config, target, job, instructions, undefined),
+    chatAgentOptions(deps.config, target, job, instructions, undefined, signal),
     status.onChunk,
   );
 }

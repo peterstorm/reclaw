@@ -156,6 +156,8 @@ function makeMockTelegram() {
     stop: vi.fn().mockResolvedValue(undefined),
     sendMessage: vi.fn().mockResolvedValue(1000),
     sendChunkedMessage: vi.fn().mockResolvedValue([1000]),
+    sendDraft: vi.fn().mockResolvedValue(undefined),
+    onGenerationStopped: vi.fn(),
     onMessage: vi.fn(
       (
         handler: (msg: TelegramIncomingMessage) => Promise<TelegramIncomingDisposition | undefined>,

@@ -509,6 +509,16 @@ function streamedReply(
   return { ok: true, output, sessionId, durationMs };
 }
 
+/** A run its caller stopped: the text it streamed before the kill, and its session. */
+function stoppedRun(transcript: StreamTranscript | null, durationMs: number): AgentResult {
+  return {
+    ok: true,
+    output: transcript?.progress.text ?? '',
+    sessionId: transcript?.sessionId ?? null,
+    durationMs,
+  };
+}
+
 /**
  * Execute an agent subprocess with line-by-line streaming.
  *
@@ -523,9 +533,18 @@ export async function runAgentStreaming(
   options: AgentOptions,
   onChunk: OnStreamChunk,
 ): Promise<AgentResult> {
+  if (options.signal?.aborted) return stoppedRun(null, 0);
   const started = await startRun(backend, options);
   if (!started.ok) return failed(started.error);
   const run = started.value;
+
+  // A stop kills the run like the deadline does; terminate() never rejects.
+  let stopped = false;
+  const onStop = (): void => {
+    stopped = true;
+    void run.terminate();
+  };
+  options.signal?.addEventListener('abort', onStop, { once: true });
 
   let transcript: StreamTranscript;
   try {
@@ -533,10 +552,19 @@ export async function runAgentStreaming(
   } catch (readErr) {
     run.clearDeadline();
     await run.terminate();
+    if (stopped) return stoppedRun(null, Date.now() - run.startMs);
     if (run.timedOut()) {
       return failed({ kind: 'timeout', backend: backend.name, timeoutMs: options.timeoutMs });
     }
     return failed({ kind: 'output-read', backend: backend.name, detail: boundedDetail(readErr) });
+  } finally {
+    options.signal?.removeEventListener('abort', onStop);
+  }
+
+  if (stopped) {
+    run.clearDeadline();
+    await run.terminate();
+    return stoppedRun(transcript, Date.now() - run.startMs);
   }
 
   // Use backend.parseResult for final text; fall back to accumulated text.
