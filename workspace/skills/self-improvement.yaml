@@ -1,6 +1,15 @@
 name: Self Improvement
 schedule: "0 2 * * 0"
-permissionProfile: scheduled
+permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/0017
+files:
+  read:
+    - ~/dev/claude-plugins/reclaw/workspace/
+    - ~/dev/claude-plugins/reclaw/docs/
+    - ~/.dotfiles/claude/project/
+    - ~/.dotfiles/roles/
+    - ~/dev/notes/remotevault/reclaw/
+  write:
+    - ~/dev/notes/remotevault/reclaw/improvements/
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 120
@@ -45,7 +54,7 @@ promptTemplate: |
 
   **Config & infra:**
   - Check package.json for outdated patterns or missing scripts
-  - Review the NixOS service config under `~/.dotfiles` (accessible — no sudo needed to read; changes require the user to rebuild)
+  - Review the NixOS service config at `~/.dotfiles/roles/reclaw` (accessible — no sudo needed to read; changes require the user to rebuild)
   - Review any Docker/deployment config
 
   ## Step 2 — Existing Context
@@ -61,9 +70,6 @@ promptTemplate: |
 
   **Check the backlog:**
   Read `~/dev/notes/remotevault/reclaw/core/todo.md` and `~/dev/notes/remotevault/reclaw/core/ideas.md` for known items.
-
-  **Cortex memory:**
-  Run `/recall` with queries like "reclaw architecture", "reclaw bug", "reclaw improvement", "feature idea" to surface relevant context.
 
   ## Step 2b — Verify carryover status
 
@@ -161,10 +167,6 @@ promptTemplate: |
   ```
 
   Then append a link to today's note: `- [[reclaw/improvements/{{date}}|{{date}}]] — [1-line summary]`
-
-  ## Step 6 — Store in Cortex
-
-  Run `/remember`: "Self-improvement {{date}}: [1-sentence summary of the top recommendation]"
 
   ## Output — Telegram Message
 

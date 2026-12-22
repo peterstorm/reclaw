@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPTY_STATE,
   FOLD_BATCH,
+  type MappingFacts,
   type MarkedSection,
   type Reel,
-  type RelateFacts,
   type RelateState,
   SWEEP_AFTER_DAYS,
   SWEEP_TOLERANCE_MS,
@@ -13,9 +13,12 @@ import {
   markFolded,
   markMapped,
   markSwept,
+  parseMappingFacts,
   parseRelateState,
+  parseSourceFacts,
   pendingReels,
-  planRelate,
+  planMapping,
+  planSources,
   replaceSection,
   staleFeeds,
 } from './roadmap-relate.js';
@@ -25,7 +28,7 @@ const reel = (shortCode: string, day = 1): Reel => ({
   postedAt: `2026-09-${String(day).padStart(2, '0')}T12:00:00.000Z`,
 });
 
-const facts = (over: Partial<RelateFacts> = {}): RelateFacts => ({
+const facts = (over: Partial<MappingFacts> = {}): MappingFacts => ({
   now: '2026-11-20T05:30:00.000Z',
   reels: [],
   roadmapHash: 'h1',
@@ -73,84 +76,26 @@ describe('pendingReels', () => {
   });
 });
 
-describe('planRelate', () => {
-  it('maps at once the first time, even with a fold backlog', () => {
-    const many = Array.from({ length: FOLD_BATCH + 5 }, (_, i) => reel(`code${i}x`, (i % 28) + 1));
-    const plan = planRelate(EMPTY_STATE, facts({ reels: many }));
-    expect(plan).toMatchObject({
-      kind: 'work',
-      pendingAfter: 5,
-      sweep: null,
-      remap: { kind: 'never-mapped' },
-    });
+describe('planSources', () => {
+  it('folds oldest first and defers the sweep while a backlog remains', () => {
+    const many = Array.from({ length: FOLD_BATCH + 1 }, (_, i) => reel(`code${i}x`, (i % 28) + 1));
+    const plan = planSources(EMPTY_STATE, facts({ reels: many }));
+    expect(plan).toMatchObject({ kind: 'work', pendingAfter: 1, sweep: null });
     if (plan.kind === 'work') expect(plan.fold).toHaveLength(FOLD_BATCH);
   });
 
-  it('folds oldest first and defers remapping and sweeping while a backlog remains', () => {
-    const many = Array.from({ length: FOLD_BATCH + 1 }, (_, i) => reel(`code${i}x`, (i % 28) + 1));
-    const neverSwept = { ...mappedOn('2026-11-19T00:00:00.000Z'), swept: null };
-    const plan = planRelate(neverSwept, facts({ reels: many, roadmapHash: 'h2' }));
-    expect(plan).toMatchObject({ kind: 'work', pendingAfter: 1, sweep: null, remap: null });
-  });
-
-  it('remaps on the run that drains the backlog when the backlog changed the roadmap', () => {
-    const mapped = mappedOn('2026-11-19T00:00:00.000Z');
-    const last = [reel('lastone')];
-    expect(planRelate(mapped, facts({ reels: last, roadmapHash: 'h2' }))).toMatchObject({
-      kind: 'work',
-      pendingAfter: 0,
-      remap: { kind: 'roadmap-changed' },
-    });
-    // Reels that only enrich the source note leave the roadmap, and so the mapping, alone.
-    expect(planRelate(mapped, facts({ reels: last }))).toMatchObject({
-      kind: 'work',
-      fold: last,
-      remap: null,
-    });
-  });
-
   it('does nothing when nothing changed', () => {
-    expect(planRelate(mappedOn('2026-11-19T00:00:00.000Z'), facts())).toEqual({
+    expect(planSources(mappedOn('2026-11-19T00:00:00.000Z'), facts())).toEqual({
       kind: 'nothing-to-do',
     });
   });
 
-  it('remaps when the roadmap text changed, however recently it was mapped', () => {
-    const plan = planRelate(mappedOn('2026-11-20T05:00:00.000Z'), facts({ roadmapHash: 'h2' }));
-    expect(plan).toMatchObject({ kind: 'work', fold: [], remap: { kind: 'roadmap-changed' } });
-  });
-
-  it('remaps for repo movement only once the mapping is a week old', () => {
-    const moved = facts({
-      repos: [
-        { name: 'loom', sha: 'a2' },
-        { name: 'fugue', sha: 'b1' },
-      ],
-    });
-    expect(planRelate(mappedOn('2026-11-14T05:30:00.000Z'), moved)).toEqual({
-      kind: 'nothing-to-do',
-    });
-    expect(planRelate(mappedOn('2026-11-13T05:30:00.000Z'), moved)).toMatchObject({
-      kind: 'work',
-      remap: { kind: 'repos-moved', repos: [{ name: 'loom', from: 'a1', to: 'a2' }] },
-    });
-  });
-
-  it('counts a newly tracked repo as moved', () => {
-    const added = facts({ repos: [...facts().repos, { name: 'cortex', sha: 'c1' }] });
-    expect(planRelate(mappedOn('2026-11-01T00:00:00.000Z'), added)).toMatchObject({
-      remap: { kind: 'repos-moved', repos: [{ name: 'cortex', from: null, to: 'c1' }] },
-    });
-  });
-
-  it('sweeps the last fortnight the first time, without remapping for it', () => {
-    const neverSwept = { ...mappedOn('2026-11-19T00:00:00.000Z'), swept: null };
-    expect(planRelate(neverSwept, facts())).toEqual({
+  it('sweeps the last fortnight the first time', () => {
+    expect(planSources(EMPTY_STATE, facts())).toEqual({
       kind: 'work',
       fold: [],
       pendingAfter: 0,
       sweep: { since: '2026-11-06T05:30:00.000Z' },
-      remap: null,
     });
   });
 
@@ -158,11 +103,11 @@ describe('planRelate', () => {
     const sweptOn = (at: string) =>
       markSwept(mappedOn('2026-11-19T00:00:00.000Z'), facts({ now: at }));
     // 2 days 22 h 59 min since the last sweep: not yet
-    expect(planRelate(sweptOn('2026-11-17T06:31:00.000Z'), facts())).toEqual({
+    expect(planSources(sweptOn('2026-11-17T06:31:00.000Z'), facts())).toEqual({
       kind: 'nothing-to-do',
     });
     // exactly three days minus the tolerance: due
-    expect(planRelate(sweptOn('2026-11-17T06:30:00.000Z'), facts())).toMatchObject({
+    expect(planSources(sweptOn('2026-11-17T06:30:00.000Z'), facts())).toMatchObject({
       kind: 'work',
       sweep: { since: '2026-11-17T06:30:00.000Z' },
     });
@@ -174,7 +119,7 @@ describe('planRelate', () => {
       mappedOn('2026-12-01T00:00:00.000Z'),
       facts({ now: '2026-12-01T21:00:23.488Z' }),
     );
-    expect(planRelate(swept, facts({ now: '2026-12-04T21:00:09.663Z' }))).toMatchObject({
+    expect(planSources(swept, facts({ now: '2026-12-04T21:00:09.663Z' }))).toMatchObject({
       kind: 'work',
       sweep: { since: '2026-12-01T21:00:23.488Z' },
     });
@@ -193,7 +138,7 @@ describe('planRelate', () => {
           for (const gap of gapsMinutes) {
             at += gap * 60_000;
             const now = facts({ now: new Date(at).toISOString() });
-            const plan = planRelate(state, now);
+            const plan = planSources(state, now);
             const sweep = plan.kind === 'work' ? plan.sweep : null;
             expect(sweep !== null).toBe(at - covered >= interval);
             if (sweep !== null) {
@@ -213,7 +158,7 @@ describe('planRelate', () => {
         let state: RelateState = mappedOn('2026-11-19T00:00:00.000Z');
         const seen = new Set<string>();
         for (let run = 0; run < reels.length / FOLD_BATCH + 2; run++) {
-          const plan = planRelate(state, facts({ reels }));
+          const plan = planSources(state, facts({ reels }));
           if (plan.kind === 'nothing-to-do') break;
           expect(plan.fold.length).toBeLessThanOrEqual(FOLD_BATCH);
           for (const r of plan.fold) {
@@ -224,12 +169,76 @@ describe('planRelate', () => {
             state,
             plan.fold.map((r) => r.shortCode),
           );
-          if (plan.remap !== null) state = markMapped(state, facts({ reels }));
         }
         expect(seen.size).toBe(reels.length);
-        expect(planRelate(state, facts({ reels }))).toEqual({ kind: 'nothing-to-do' });
+        expect(planSources(state, facts({ reels }))).toEqual({ kind: 'nothing-to-do' });
       }),
     );
+  });
+});
+
+describe('planMapping', () => {
+  const movedLoom = facts({
+    repos: [
+      { name: 'loom', sha: 'a2' },
+      { name: 'fugue', sha: 'b1' },
+    ],
+  });
+
+  it('maps at once the first time, even while reels are unfolded', () => {
+    expect(planMapping(EMPTY_STATE, facts({ reels: [reel('unfolded')] }))).toEqual({
+      kind: 'never-mapped',
+    });
+  });
+
+  it('waits while reels are unfolded, then remaps if they changed the roadmap', () => {
+    const mapped = mappedOn('2026-11-19T00:00:00.000Z');
+    const changed = facts({ reels: [reel('lastone')], roadmapHash: 'h2' });
+    expect(planMapping(mapped, changed)).toBeNull();
+    expect(planMapping(markFolded(mapped, ['lastone']), changed)).toEqual({
+      kind: 'roadmap-changed',
+    });
+  });
+
+  it('does nothing when nothing changed', () => {
+    expect(planMapping(mappedOn('2026-11-19T00:00:00.000Z'), facts())).toBeNull();
+  });
+
+  it('remaps when the roadmap text changed, however recently it was mapped', () => {
+    const mapped = mappedOn('2026-11-20T05:00:00.000Z');
+    expect(planMapping(mapped, facts({ roadmapHash: 'h2' }))).toEqual({ kind: 'roadmap-changed' });
+  });
+
+  it('remaps for repo movement only once the mapping is a week old', () => {
+    expect(planMapping(mappedOn('2026-11-14T05:30:00.000Z'), movedLoom)).toBeNull();
+    expect(planMapping(mappedOn('2026-11-13T05:30:00.000Z'), movedLoom)).toEqual({
+      kind: 'repos-moved',
+      repos: [{ name: 'loom', from: 'a1', to: 'a2' }],
+    });
+  });
+
+  it('counts a newly tracked repo as moved', () => {
+    const added = facts({ repos: [...facts().repos, { name: 'cortex', sha: 'c1' }] });
+    expect(planMapping(mappedOn('2026-11-01T00:00:00.000Z'), added)).toEqual({
+      kind: 'repos-moved',
+      repos: [{ name: 'cortex', from: null, to: 'c1' }],
+    });
+  });
+});
+
+describe('the saved plans', () => {
+  it('round-trip through JSON, and a sources plan is not a mapping plan', () => {
+    const { now, reels } = facts({ reels: [reel('abcde')] });
+    const mapping = facts();
+    expect(parseSourceFacts(JSON.parse(JSON.stringify({ now, reels })))).toEqual({
+      ok: true,
+      value: { now, reels },
+    });
+    expect(parseMappingFacts(JSON.parse(JSON.stringify(mapping)))).toEqual({
+      ok: true,
+      value: mapping,
+    });
+    expect(parseMappingFacts({ now, reels }).ok).toBe(false);
   });
 });
 

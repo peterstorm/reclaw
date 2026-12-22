@@ -10,6 +10,9 @@
 //      promoted to the roadmap the same way;
 //   3. mapping: a generated note mapping the roadmap onto our repos (loom, fugue, reclaw,
 //      chatbot, cortex) as they stand on their default branch.
+// The first two read the open web's output, so `roadmap-relate` does them in the web-reader
+// sandbox, where the repos are absent. The mapping reads private code and never the web, so it is
+// its own skill, `roadmap-mapping`, which runs after.
 // This module decides, from the facts the shell gathered and the state the last run left,
 // which of those a run does. All judgement about content is the agent's; all bookkeeping is here.
 
@@ -34,13 +37,12 @@ export type RelateState = Readonly<{
 
 export const EMPTY_STATE: RelateState = { foldedReels: [], mapped: null, swept: null };
 
-/** Facts gathered by the shell for this run. */
-export type RelateFacts = Readonly<{
-  now: string;
-  reels: readonly Reel[];
-  roadmapHash: string;
-  repos: readonly RepoHead[];
-}>;
+/** What a `roadmap-relate` run plans from. */
+export type SourceFacts = Readonly<{ now: string; reels: readonly Reel[] }>;
+
+/** What a `roadmap-mapping` run plans from. */
+export type MappingFacts = SourceFacts &
+  Readonly<{ roadmapHash: string; repos: readonly RepoHead[] }>;
 
 /** Reels folded per run: enough to make progress, few enough to read properly in one turn. */
 export const FOLD_BATCH = 40;
@@ -64,7 +66,7 @@ const FIRST_SWEEP_LOOKBACK_DAYS = 14;
 type SweepWindow = Readonly<{ since: string }>;
 
 /** Why the repo mapping is redone this run. */
-type RemapReason =
+export type RemapReason =
   | { readonly kind: 'never-mapped' }
   | { readonly kind: 'roadmap-changed' }
   | {
@@ -72,7 +74,7 @@ type RemapReason =
       readonly repos: readonly Readonly<{ name: string; from: string | null; to: string | null }>[];
     };
 
-export type RelatePlan =
+export type SourcePlan =
   | { readonly kind: 'nothing-to-do' }
   | {
       readonly kind: 'work';
@@ -82,12 +84,6 @@ export type RelatePlan =
       readonly pendingAfter: number;
       /** Sweep the other sources after folding; null = not this run. */
       readonly sweep: SweepWindow | null;
-      /**
-       * Redo the mapping after folding and sweeping; null = not this run. Signals a fold or a
-       * sweep promotes are seen by the next run's roadmap hash, so a run that changed nothing in
-       * the roadmap costs no mapping.
-       */
-      readonly remap: RemapReason | null;
     };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -125,41 +121,34 @@ const movedRepos = (before: readonly RepoHead[], now: readonly RepoHead[]) => {
 };
 
 /**
- * Why the mapping should be redone now, or null. A changed roadmap always counts; repo movement
- * alone counts once the last mapping is {@link REMAP_AFTER_DAYS} old.
+ * Plan a `roadmap-relate` run. Folding comes first, then the sweep, every third night. While a
+ * fold backlog remains after this batch the sweep waits: a backlog night is already a full turn.
  */
-function remapReason(
-  mapped: NonNullable<RelateState['mapped']>,
-  facts: RelateFacts,
-): RemapReason | null {
+export function planSources(state: RelateState, facts: SourceFacts): SourcePlan {
+  const pending = pendingReels(state, facts.reels);
+  const fold = pending.slice(0, FOLD_BATCH);
+  const pendingAfter = pending.length - fold.length;
+  const sweep = pendingAfter > 0 ? null : sweepWindow(state.swept, facts.now);
+  if (fold.length === 0 && sweep === null) return { kind: 'nothing-to-do' };
+  return { kind: 'work', fold, pendingAfter, sweep };
+}
+
+/**
+ * Why the mapping should be redone now, or null. A roadmap that was never mapped is mapped at
+ * once. After that it waits while reels are unfolded, because signals are still arriving; then a
+ * changed roadmap always counts, and repo movement alone counts once the last mapping is
+ * {@link REMAP_AFTER_DAYS} old.
+ */
+export function planMapping(state: RelateState, facts: MappingFacts): RemapReason | null {
+  const { mapped } = state;
+  if (mapped === null) return { kind: 'never-mapped' };
+  if (pendingReels(state, facts.reels).length > 0) return null;
   if (mapped.roadmapHash !== facts.roadmapHash) return { kind: 'roadmap-changed' };
   const moved = movedRepos(mapped.repos, facts.repos);
   const ageMs = Date.parse(facts.now) - Date.parse(mapped.at);
   return moved.length > 0 && ageMs >= REMAP_AFTER_DAYS * DAY_MS
     ? { kind: 'repos-moved', repos: moved }
     : null;
-}
-
-/**
- * Plan a run. Folding comes first, then the sweep. A roadmap that was never mapped is mapped at
- * once; after that, while a fold backlog remains after this batch the sweep and the mapping wait
- * (signals are still arriving, a backlog night is already a full turn, and remapping on every
- * backlog day wastes runs). Otherwise the sweep runs every third night, and the mapping is redone when the
- * roadmap text changed or, weekly, when the repos moved.
- */
-export function planRelate(state: RelateState, facts: RelateFacts): RelatePlan {
-  const pending = pendingReels(state, facts.reels);
-  const fold = pending.slice(0, FOLD_BATCH);
-  const pendingAfter = pending.length - fold.length;
-  const remap = ((): RemapReason | null => {
-    if (state.mapped === null) return { kind: 'never-mapped' };
-    if (pendingAfter > 0) return null;
-    return remapReason(state.mapped, facts);
-  })();
-  // A backlog night is already a full turn; the sweep waits for the batch that drains it.
-  const sweep = pendingAfter > 0 ? null : sweepWindow(state.swept, facts.now);
-  if (fold.length === 0 && sweep === null && remap === null) return { kind: 'nothing-to-do' };
-  return { kind: 'work', fold, pendingAfter, sweep, remap };
 }
 
 /** Record folded reels. Idempotent: folding the same reels twice changes nothing. */
@@ -169,7 +158,10 @@ export function markFolded(state: RelateState, shortCodes: readonly string[]): R
 }
 
 /** Record a finished mapping against the roadmap text and repo heads it was made from. */
-export const markMapped = (state: RelateState, facts: RelateFacts): RelateState => ({
+export const markMapped = (
+  state: RelateState,
+  facts: Pick<MappingFacts, 'now' | 'roadmapHash' | 'repos'>,
+): RelateState => ({
   ...state,
   mapped: { at: facts.now, roadmapHash: facts.roadmapHash, repos: facts.repos },
 });
@@ -178,7 +170,7 @@ export const markMapped = (state: RelateState, facts: RelateFacts): RelateState 
  * Record a finished sweep as of the plan it ran under, so the next window starts where this one
  * ended and nothing published in between is skipped. Idempotent.
  */
-export const markSwept = (state: RelateState, facts: RelateFacts): RelateState => ({
+export const markSwept = (state: RelateState, facts: Pick<SourceFacts, 'now'>): RelateState => ({
   ...state,
   swept: facts.now,
 });
@@ -231,20 +223,29 @@ export function parseRelateState(raw: unknown): Result<RelateState, string> {
     : err(`roadmap-relate state is invalid: ${parsed.error.issues[0]?.message ?? '?'}`);
 }
 
-const FactsSchema = z.object({
+const SourceFactsSchema = z.object({
   now: timestamp(),
   reels: z.array(z.object({ shortCode: z.string().min(1), postedAt: z.string().min(1) })),
+});
+const MappingFactsSchema = SourceFactsSchema.extend({
   roadmapHash: z.string().min(1),
   repos: z.array(RepoHeadSchema),
 });
 
-/** Parse the facts a `plan` run saved, for `mark-mapped` to record against. */
-export function parseRelateFacts(raw: unknown): Result<RelateFacts, string> {
-  const parsed = FactsSchema.safeParse(raw);
+const parseFacts = <T>(schema: z.ZodType<T>, raw: unknown): Result<T, string> => {
+  const parsed = schema.safeParse(raw);
   return parsed.success
     ? ok(parsed.data)
     : err(`roadmap-relate plan file is invalid: ${parsed.error.issues[0]?.message ?? '?'}`);
-}
+};
+
+/** Parse the facts a `plan` run saved, for `mark-swept` to record against. */
+export const parseSourceFacts = (raw: unknown): Result<SourceFacts, string> =>
+  parseFacts(SourceFactsSchema, raw);
+
+/** Parse the facts a `mapping-plan` run saved, for `mark-mapped` to record against. */
+export const parseMappingFacts = (raw: unknown): Result<MappingFacts, string> =>
+  parseFacts(MappingFactsSchema, raw);
 
 // ─── Feed health and overlap (pure) ───────────────────────────────────────────
 

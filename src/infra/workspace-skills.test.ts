@@ -17,10 +17,33 @@ const scheduledPromptSkills = readdirSync(SKILLS_DIR)
     const parsed = parseSkillConfig(readFileSync(join(SKILLS_DIR, file), 'utf8'), file);
     if (!parsed.ok) throw new Error(`${file}: ${parsed.error}`);
     const skill = parsed.value;
-    return skill.schedule !== null && 'promptTemplate' in skill ? [{ file, skill }] : [];
+    return (skill.schedule !== null || skill.dependsOn !== null) && 'promptTemplate' in skill
+      ? [{ file, skill }]
+      : [];
   });
 
+/** Skills that reach the network but not the open web, or that need the host to do their job. */
+const HOST_SKILLS: ReadonlySet<string> = new Set([
+  'credential-health.yaml', // probes the host's own logins
+  'homelab-watchdog.yaml', // checks and repairs the host's services
+  'roadmap-mapping.yaml', // says "do not use the web"
+]);
+const READS_THE_WEB = /WebSearch|WebFetch|the web\b|web search|fetch-feeds|curl /i;
+
 describe('the workspace skills', () => {
+  it('reads the open web only in the sandbox', () => {
+    const outside = scheduledPromptSkills
+      .filter(
+        ({ file, skill }) =>
+          !HOST_SKILLS.has(file) &&
+          skill.permissionProfile !== 'web-reader' &&
+          'promptTemplate' in skill &&
+          READS_THE_WEB.test(skill.promptTemplate),
+      )
+      .map(({ file }) => file);
+    expect(outside).toEqual([]);
+  });
+
   it('finds the scheduled prompt skills it is meant to check', () => {
     const files = scheduledPromptSkills.map((s) => s.file);
     expect(files).toEqual(

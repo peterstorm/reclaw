@@ -70,7 +70,16 @@ describe('getAllowedTools', () => {
     expect(chat.size).toBeGreaterThan(scheduled.length);
   });
 
-  it.each(['chat', 'scheduled'] as const)(
+  it('gives a web-reader the web and its files, but no memory or delegation', () => {
+    const tools = getAllowedTools('web-reader');
+    expect(tools).toEqual(
+      expect.arrayContaining(['WebSearch', 'WebFetch', 'Bash', 'Read', 'Write']),
+    );
+    for (const absent of ['recall', 'remember', 'forget', 'Task', 'Skill', 'subagent'])
+      expect(tools).not.toContain(absent);
+  });
+
+  it.each(['chat', 'scheduled', 'web-reader'] as const)(
     '%s contains unique, unformatted semantic names',
     (profile) => {
       const tools = getAllowedTools(profile);

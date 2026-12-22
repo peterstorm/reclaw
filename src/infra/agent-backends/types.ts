@@ -8,9 +8,11 @@
 
 import type { AgentContainment } from '../../core/agent-containment.js';
 import type { AgentFailure } from '../../core/agent-failure.js';
+import type { FileGrant } from '../../core/file-grants.js';
 import type { AgentModelSelection } from '../../core/model-selection.js';
 import type { StreamChunk } from '../../core/stream-state.js';
 import type { AgentBackendName } from '../../core/types.js';
+import type { openSandbox } from '../agent-sandbox.js';
 
 export type { AgentModelSelection, StreamChunk };
 
@@ -59,6 +61,12 @@ export type AgentOptions = {
    */
   readonly containment?: AgentContainment;
   /**
+   * Run inside the web-reader sandbox with these files; absent, the run is not sandboxed. A
+   * sandboxed run ends with no session id: its session is gone with its home directory, and a
+   * conversation that read the web must not be resumed with chat's authority.
+   */
+  readonly sandbox?: readonly FileGrant[];
+  /**
    * The caller's stop (the user pressed the stop button on the turn's status message). Streaming runs
    * only: an abort kills the run like a timeout does, and the run ends `ok` with
    * the text streamed so far — the caller asked for it, so it is not a failure
@@ -66,6 +74,7 @@ export type AgentOptions = {
    */
   readonly signal?: AbortSignal;
   readonly _spawn?: SpawnFn;
+  readonly _openSandbox?: typeof openSandbox;
 };
 
 export type AgentResult =

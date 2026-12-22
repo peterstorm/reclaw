@@ -451,6 +451,52 @@ describe('parseSkillConfig', () => {
 
 // ─── parseSkillDirectory ──────────────────────────────────────────────────────
 
+describe('web-reader skills', () => {
+  const parse = (...lines: string[]) =>
+    parseSkillConfig(['name: Reader', ...lines].join('\n'), 'reader.yaml');
+  const PROMPT = 'promptTemplate: Read the web';
+
+  it('carries the parsed file grants', () => {
+    expect(
+      parse(
+        PROMPT,
+        'permissionProfile: web-reader',
+        'files: { write: [~/.cache/reclaw/seen.txt] }',
+      ),
+    ).toMatchObject({
+      ok: true,
+      value: {
+        permissionProfile: 'web-reader',
+        files: [{ path: '.cache/reclaw/seen.txt', kind: 'file', access: 'write' }],
+      },
+    });
+  });
+
+  it('needs no files: such a run can only answer', () => {
+    expect(parse(PROMPT, 'permissionProfile: web-reader')).toMatchObject({ value: { files: [] } });
+  });
+
+  it.each([
+    [
+      'a grant that reaches credentials',
+      [PROMPT, 'permissionProfile: web-reader', 'files: { read: [~/.ssh/] }'],
+      'hidden path',
+    ],
+    [
+      'file grants on a run that is not sandboxed',
+      [PROMPT, 'permissionProfile: scheduled', 'files: { read: [~/dev/] }'],
+      'only a web-reader',
+    ],
+    [
+      'a script, which would run outside the sandbox',
+      ['script: job.ts', 'permissionProfile: web-reader'],
+      'in-process',
+    ],
+  ])('refuses %s', (_, lines, reason) => {
+    expect(parse(...lines)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+  });
+});
+
 describe('parseSkillDirectory', () => {
   const goodFile = {
     path: '/skills/morning-briefing.yaml',

@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import {
   type AgentContainment,
   type AgentRunId,
@@ -25,6 +26,7 @@ import {
   normalizeAgentFailureDetail,
 } from '../../core/agent-failure.js';
 import { type Result, assertNever, err, ok } from '../../core/types.js';
+import { type OpenSandbox, openSandbox } from '../agent-sandbox.js';
 import type {
   AgentBackend,
   AgentOptions,
@@ -158,19 +160,11 @@ type PreparedRun = {
   readonly spawnOptions: SpawnOptions;
 };
 
-/** Build the backend's argv and environment, then wrap them in the configured containment. */
-function prepareRun(backend: AgentBackend, options: AgentOptions): PreparedRun {
-  const { cwd, allowedTools, env, resumeSessionId, appendSystemPrompt, modelSelection, _spawn } =
-    options;
-
-  const spawnFn: SpawnFn = _spawn ?? getDefaultSpawn();
-  const args = backend.buildArgs({
-    ...(resumeSessionId ? { resumeSessionId } : {}),
-    ...(appendSystemPrompt ? { appendSystemPrompt } : {}),
-    allowedTools,
-    ...(modelSelection ? { modelSelection } : {}),
-  });
-  const processEnv = backend.cleanEnv(
+function runEnvironment(
+  backend: AgentBackend,
+  { modelSelection, env }: AgentOptions,
+): Record<string, string | undefined> {
+  return backend.cleanEnv(
     buildAgentProcessEnvironment(
       process.env,
       {
@@ -180,13 +174,35 @@ function prepareRun(backend: AgentBackend, options: AgentOptions): PreparedRun {
       env,
     ),
   );
+}
+
+/**
+ * Build the backend's argv and environment, then wrap them: in the sandbox, if any, and around
+ * that in the configured containment, whose teardown must reach the sandbox itself.
+ */
+function prepareRun(
+  backend: AgentBackend,
+  options: AgentOptions,
+  sandbox: OpenSandbox | null,
+): PreparedRun {
+  const { cwd, allowedTools, resumeSessionId, appendSystemPrompt, modelSelection, _spawn } =
+    options;
+
+  const spawnFn: SpawnFn = _spawn ?? getDefaultSpawn();
+  const args = backend.buildArgs({
+    ...(resumeSessionId ? { resumeSessionId } : {}),
+    ...(appendSystemPrompt ? { appendSystemPrompt } : {}),
+    allowedTools,
+    ...(modelSelection ? { modelSelection } : {}),
+  });
+  const processEnv = { ...runEnvironment(backend, options), ...sandbox?.env };
 
   const containment = options.containment ?? NO_CONTAINMENT;
   const runId = mintRunId();
   return {
     runId,
     containment,
-    invocation: containAgentInvocation(containment, runId, args),
+    invocation: containAgentInvocation(containment, runId, sandbox?.wrap(args) ?? args),
     spawnFn,
     spawnOptions: { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: processEnv },
   };
@@ -216,8 +232,9 @@ function terminatorFor(proc: ReturnType<SpawnFn>, prepared: PreparedRun): () => 
 async function startRun(
   backend: AgentBackend,
   options: AgentOptions,
+  sandbox: OpenSandbox | null,
 ): Promise<Result<StartedRun, AgentFailure>> {
-  const prepared = prepareRun(backend, options);
+  const prepared = prepareRun(backend, options, sandbox);
   const startMs = Date.now();
 
   let proc: ReturnType<SpawnFn>;
@@ -303,6 +320,53 @@ function reportedFailure(backend: AgentBackend, errorMessage: string): AgentResu
   return failed(failure);
 }
 
+// ─── Sandbox ──────────────────────────────────────────────────────────────────
+
+const RENEWAL_TIMEOUT_MS = 90_000;
+
+/** The smallest run there is, on the host: the CLI renews an expiring login when it uses it. */
+async function renewLogin(backend: AgentBackend, options: AgentOptions): Promise<void> {
+  const { modelSelection, containment, _spawn } = options;
+  const renewal = await collectRun(
+    backend,
+    {
+      prompt: 'Reply with OK.',
+      cwd: tmpdir(),
+      allowedTools: [],
+      timeoutMs: RENEWAL_TIMEOUT_MS,
+      ...(modelSelection ? { modelSelection } : {}),
+      ...(containment ? { containment } : {}),
+      ...(_spawn ? { _spawn } : {}),
+    },
+    null,
+  );
+  if (!renewal.ok)
+    console.warn(`[runner] login renewal failed: ${formatAgentFailure(renewal.failure)}`);
+}
+
+/** Run `execute` in the sandbox the options ask for, if any, and close it afterwards. */
+async function withSandbox(
+  backend: AgentBackend,
+  options: AgentOptions,
+  execute: (sandbox: OpenSandbox | null) => Promise<AgentResult>,
+): Promise<AgentResult> {
+  if (options.sandbox === undefined) return execute(null);
+  const opened = await (options._openSandbox ?? openSandbox)({
+    backend: backend.name,
+    provider: options.modelSelection?.provider,
+    grants: options.sandbox,
+    env: runEnvironment(backend, options),
+    renewLogin: () => renewLogin(backend, options),
+  });
+  if (!opened.ok) return failed(opened.error);
+  try {
+    const result = await execute(opened.value);
+    return result.ok ? { ...result, sessionId: null } : result;
+  } finally {
+    await opened.value.close();
+  }
+}
+
 // ─── Non-Streaming Runner ─────────────────────────────────────────────────────
 
 /**
@@ -315,7 +379,15 @@ function reportedFailure(backend: AgentBackend, errorMessage: string): AgentResu
  * FR-113: Prompt delivered via stdin.
  */
 export async function runAgent(backend: AgentBackend, options: AgentOptions): Promise<AgentResult> {
-  const started = await startRun(backend, options);
+  return withSandbox(backend, options, (sandbox) => collectRun(backend, options, sandbox));
+}
+
+async function collectRun(
+  backend: AgentBackend,
+  options: AgentOptions,
+  sandbox: OpenSandbox | null,
+): Promise<AgentResult> {
+  const started = await startRun(backend, options, sandbox);
   if (!started.ok) return failed(started.error);
   const run = started.value;
 
@@ -533,8 +605,17 @@ export async function runAgentStreaming(
   options: AgentOptions,
   onChunk: OnStreamChunk,
 ): Promise<AgentResult> {
+  return withSandbox(backend, options, (sandbox) => streamRun(backend, options, onChunk, sandbox));
+}
+
+async function streamRun(
+  backend: AgentBackend,
+  options: AgentOptions,
+  onChunk: OnStreamChunk,
+  sandbox: OpenSandbox | null,
+): Promise<AgentResult> {
   if (options.signal?.aborted) return stoppedRun(null, 0);
-  const started = await startRun(backend, options);
+  const started = await startRun(backend, options, sandbox);
   if (!started.ok) return failed(started.error);
   const run = started.value;
 

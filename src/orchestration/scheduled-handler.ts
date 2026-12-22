@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { resolveSkillEnvironment } from '../core/agent-environment.js';
 import { type AgentFailure, formatAgentFailure } from '../core/agent-failure.js';
+import { sandboxInstructions } from '../core/agent-sandbox.js';
 import { fallbackNotice, primaryTarget, withFallbackNotice } from '../core/backend-fallback.js';
 import { localDate, localDayOfWeek } from '../core/clock.js';
 import { splitMessage } from '../core/message-splitter.js';
@@ -328,11 +329,15 @@ function skillRunner(
 ): SkillRun {
   const environment = resolveSkillEnvironment(deps.processEnvironment ?? {}, skill.environment);
   const allowedTools = getAllowedTools(skill.permissionProfile);
+  const sandbox = skill.permissionProfile === 'web-reader' ? skill.files : undefined;
+  const appendSystemPrompt =
+    sandbox === undefined ? instructions : `${instructions}\n\n${sandboxInstructions(sandbox)}`;
   return (target) => {
     const modelSelection = requestedModel(target);
     return deps.runAgent({
       prompt,
-      appendSystemPrompt: instructions,
+      appendSystemPrompt,
+      ...(sandbox !== undefined ? { sandbox } : {}),
       cwd: deps.config.workspacePath,
       allowedTools,
       timeoutMs: skill.timeout ? skill.timeout * 1000 : deps.config.scheduledTimeoutMs,

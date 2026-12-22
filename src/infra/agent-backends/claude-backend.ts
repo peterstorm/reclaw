@@ -205,6 +205,8 @@ export const claudeBackend: AgentBackend = {
       '-p',
       '--output-format',
       'stream-json',
+      // Required with stream-json; otherwise it works only where the user's settings turn it on.
+      '--verbose',
       '--include-partial-messages',
       '--permission-mode',
       'dontAsk',

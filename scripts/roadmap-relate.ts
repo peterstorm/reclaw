@@ -1,18 +1,20 @@
 #!/usr/bin/env bun
 
 /**
- * roadmap-relate (I/O shell) — bookkeeping for the `roadmap-relate` skill, which keeps the
- * generic AI-engineering roadmap current from its sources and maps it onto our repos.
+ * roadmap-relate (I/O shell) — bookkeeping for two skills: `roadmap-relate` keeps the generic
+ * AI-engineering roadmap current from its sources, in the web-reader sandbox; `roadmap-mapping`
+ * maps it onto our repos afterwards, on the host.
  * Every decision is `src/core/roadmap-relate.ts`; this file gathers facts and persists state.
  *
- *   bun scripts/roadmap-relate.ts plan                fetch repos, decide this run's work (JSON)
+ *   bun scripts/roadmap-relate.ts plan                decide what this run folds and sweeps (JSON)
  *   bun scripts/roadmap-relate.ts digest CODE...      what those reels add beyond their captions
  *   bun scripts/roadmap-relate.ts mark-folded CODE... record reels as folded
  *   bun scripts/roadmap-relate.ts sources SINCE       what the source feeds published since SINCE, with each
  *        item's scopes (roadmap|ekg|inference) and whether the daily digest already showed it, plus
  *        the feeds that have gone quiet (`stale`) and the ones that failed (`errors`)
  *   bun scripts/roadmap-relate.ts mark-swept          record the sweep (as of the last plan)
- *   bun scripts/roadmap-relate.ts mark-mapped         record the mapping (heads from the last plan)
+ *   bun scripts/roadmap-relate.ts mapping-plan        fetch repos, decide whether to redo the mapping (JSON)
+ *   bun scripts/roadmap-relate.ts mark-mapped         record the mapping (heads from the last mapping-plan)
  *   bun scripts/roadmap-relate.ts set-section reels|signals|ekg|inference FILE
  *        replace a skill-owned section (between its markers) with FILE's contents:
  *        `reels` in the bashi_fuirkashi source note, `signals` in the roadmap, `ekg` in the
@@ -34,21 +36,25 @@ import { promisify } from 'node:util';
 import { selectRecentUnseen, sortNewestFirst } from '../src/core/feed-parser.js';
 import {
   EMPTY_STATE,
+  type MappingFacts,
   type MarkedSection,
   type Reel,
-  type RelateFacts,
   type RelateState,
   type RepoHead,
+  type SourceFacts,
   flagFeatured,
   markFolded,
   markMapped,
   markSwept,
-  parseRelateFacts,
+  parseMappingFacts,
   parseRelateState,
-  planRelate,
+  parseSourceFacts,
+  planMapping,
+  planSources,
   replaceSection,
   staleFeeds,
 } from '../src/core/roadmap-relate.js';
+import type { Result } from '../src/core/types.js';
 import { type Feed, fetchFeeds } from '../src/infra/feed-fetcher.js';
 
 const run = promisify(execFile);
@@ -57,6 +63,7 @@ const VAULT = process.env.RECLAW_VAULT_ROOT ?? join(homedir(), 'dev/notes/remote
 const STATE_FILE =
   process.env.RECLAW_ROADMAP_STATE ?? join(homedir(), '.cache/reclaw/roadmap-relate.json');
 const PLAN_FILE = STATE_FILE.replace(/\.json$/, '-plan.json');
+const MAPPING_PLAN_FILE = STATE_FILE.replace(/\.json$/, '-mapping-plan.json');
 
 /** The generic roadmap: what is mapped onto the repos, and whose hash triggers a remap. */
 const ROADMAP_NOTE = 'programming/ai/roadmap/ai-engineering-roadmap.md';
@@ -390,13 +397,16 @@ async function loadState(): Promise<RelateState> {
   return parsed.value;
 }
 
-/** The facts the last `plan` saved; the mark-* commands record against them. */
-async function plannedFacts(): Promise<RelateFacts> {
+/** The facts the last `plan` or `mapping-plan` saved; the mark-* commands record against them. */
+async function plannedFacts<T>(
+  file: string,
+  parse: (raw: unknown) => Result<T, string>,
+): Promise<T> {
   const planned = await fs
-    .readFile(PLAN_FILE, 'utf8')
+    .readFile(file, 'utf8')
     .catch(() => fail('no plan to mark; run plan first'));
   const raw: unknown = JSON.parse(planned);
-  const facts = parseRelateFacts(raw);
+  const facts = parse(raw);
   if (!facts.ok) fail(facts.error);
   return facts.value;
 }
@@ -404,7 +414,14 @@ async function plannedFacts(): Promise<RelateFacts> {
 async function writeAtomically(file: string, text: string) {
   await fs.mkdir(dirname(file), { recursive: true });
   await fs.writeFile(`${file}.tmp`, text);
-  await fs.rename(`${file}.tmp`, file);
+  try {
+    await fs.rename(`${file}.tmp`, file);
+  } catch (e) {
+    // A file granted to the sandbox is a mount point: it can be written, not replaced.
+    if (!(e instanceof Error && 'code' in e && e.code === 'EBUSY')) throw e;
+    await fs.writeFile(file, text);
+    await fs.rm(`${file}.tmp`, { force: true });
+  }
 }
 
 const save = (file: string, value: unknown) =>
@@ -433,31 +450,39 @@ function digestOf(shortCode: string, text: string): string {
 const [command, ...rest] = process.argv.slice(2);
 
 if (command === 'plan') {
-  const [state, found, hash, repos] = await Promise.all([
-    loadState(),
-    reels(),
-    roadmapHash(),
-    Promise.all(REPOS.map((r) => repoHead(r, true))),
-  ]);
-  const facts: RelateFacts = {
-    now: new Date().toISOString(),
-    reels: found,
-    roadmapHash: hash,
-    repos: repos.map(({ name, sha }) => ({ name, sha })),
-  };
+  const [state, found] = await Promise.all([loadState(), reels()]);
+  const facts: SourceFacts = { now: new Date().toISOString(), reels: found };
   await save(PLAN_FILE, facts);
   say({
-    plan: planRelate(state, facts),
-    repos,
+    plan: planSources(state, facts),
     roadmapNote: join(VAULT, ROADMAP_NOTE),
     reelNote: join(VAULT, REEL_NOTE),
-    mappingNote: join(VAULT, MAPPING_NOTE),
     ekgNote: join(VAULT, EKG_NOTE),
     inferenceNote: join(VAULT, INFERENCE_NOTE),
     reelsDir: join(VAULT, REELS_DIR),
     reelsTotal: found.length,
     foldedTotal: state.foldedReels.length,
     lastSwept: state.swept,
+  });
+} else if (command === 'mapping-plan') {
+  const [state, found, hash, repos] = await Promise.all([
+    loadState(),
+    reels(),
+    roadmapHash(),
+    Promise.all(REPOS.map((r) => repoHead(r, true))),
+  ]);
+  const facts: MappingFacts = {
+    now: new Date().toISOString(),
+    reels: found,
+    roadmapHash: hash,
+    repos: repos.map(({ name, sha }) => ({ name, sha })),
+  };
+  await save(MAPPING_PLAN_FILE, facts);
+  say({
+    remap: planMapping(state, facts),
+    repos,
+    roadmapNote: join(VAULT, ROADMAP_NOTE),
+    mappingNote: join(VAULT, MAPPING_NOTE),
   });
 } else if (command === 'digest') {
   if (rest.length === 0) fail('digest needs shortcodes');
@@ -524,12 +549,12 @@ if (command === 'plan') {
     items,
   });
 } else if (command === 'mark-swept') {
-  const next = markSwept(await loadState(), await plannedFacts());
+  const next = markSwept(await loadState(), await plannedFacts(PLAN_FILE, parseSourceFacts));
   await save(STATE_FILE, next);
   say({ swept: next.swept });
 } else if (command === 'mark-mapped') {
-  const facts = await plannedFacts();
-  // The mapping was made from the roadmap as it is now (after this run's folding and sweeping),
+  const facts = await plannedFacts(MAPPING_PLAN_FILE, parseMappingFacts);
+  // The mapping was made from the roadmap as it is now,
   // against the repo heads the plan fetched.
   const next = markMapped(await loadState(), { ...facts, roadmapHash: await roadmapHash() });
   await save(STATE_FILE, next);
@@ -550,6 +575,6 @@ if (command === 'plan') {
   say({ section: name, note: section.note });
 } else {
   fail(
-    'usage: roadmap-relate.ts plan | digest CODE... | mark-folded CODE... | sources SINCE | mark-swept | mark-mapped | set-section reels|signals|ekg|inference FILE',
+    'usage: roadmap-relate.ts plan | mapping-plan | digest CODE... | mark-folded CODE... | sources SINCE | mark-swept | mark-mapped | set-section reels|signals|ekg|inference FILE',
   );
 }

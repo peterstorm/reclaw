@@ -1,6 +1,10 @@
 name: Workstation Procurement Watch
 schedule: "45 9 * * *"  # Daily 09:45. Two distinct modes, see "Run mode": Monday = full ~55-source sweep + report; other days = targeted watch of the cached list + the "Immediate price targets" table only. The daily run is deliberately cheap — running the full sweep daily cannot fit the 900s timeout.
-permissionProfile: scheduled
+permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/0017
+files:
+  write:
+    - ~/.cache/reclaw/workstation-procurement.json
+    - ~/dev/notes/remotevault/research/workstation-procurement/
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 240
@@ -72,7 +76,7 @@ promptTemplate: |
 
   ## Historical pricing database
 
-  Store every listing discovered in `~/.cache/reclaw/workstation-procurement.json`. Create the parent directory if needed.
+  Store every listing discovered in `~/.cache/reclaw/workstation-procurement.json`. Write the new version to /tmp, check it with `jq`, then `cat` it over the file. Keep no backups beside it.
 
   For every listing maintain:
   - normalized item key
@@ -153,19 +157,6 @@ promptTemplate: |
   and include item, configuration, available quantity, landed unit price, lot/four-unit total where relevant, threshold/average comparison, seller/source, direct URL, confidence, and recommended action.
 
   ## Step 0 — Previous context
-
-  Recall previous procurement context from cortex:
-  ```
-  /recall "workstation procurement"
-  /recall "Threadripper PRO WRX90 7955WX 7965WX 9955WX 9965WX 9975WX"
-  /recall "EPYC workstation SP5 motherboard bundle"
-  /recall "Dell Precision 7875 ThinkStation P8 HP Z6 G5 A"
-  /recall "RTX PRO 6000 Blackwell Workstation Max-Q Server Edition RTX 6000 Ada L40S H100 H200 B200"
-  /recall "NVIDIA DGX Spark Project DIGITS ASUS Ascent GX10 GB10 four node cluster"
-  /recall "enterprise liquidation AI workstation auction"
-  /recall "PCIe lanes PSU case 4 GPU workstation"
-  /recall "boutique AI workstation builders refurbishers"
-  ```
 
   Read prior vault notes, the authoritative compact-system acquisition ledger, and listing cache:
   ```
@@ -714,11 +705,6 @@ promptTemplate: |
   Full report saved to vault.
   ```
 
-  ## Step 15 — Store in cortex
-
-  On Monday runs or any alert, run `/remember`:
-  `Workstation procurement {{date}}: best option [A-F], target hits [items/none], top bargains [items/prices], compact-system acquisition progress [N]/4, market direction [summary], next trigger [threshold or roadmap event].`
-
   ## Time budget and coverage honesty
 
   This skill runs under a 900-second timeout. Exceeding it is not a soft failure:
@@ -727,7 +713,7 @@ promptTemplate: |
 
   On a FULL SWEEP, treat roughly two-thirds of the budget as the limit for
   Steps 1–10. If you reach it with sources still unvisited, **stop sweeping** and
-  proceed to Steps 11–15 with what you have. Do not push on and risk the kill.
+  proceed to Steps 11–14 with what you have. Do not push on and risk the kill.
 
   Whatever the mode, the run must state its own coverage. Missing coverage has to
   be visible, because a partial sweep and a complete one otherwise produce

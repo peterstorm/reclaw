@@ -1,6 +1,9 @@
 name: Hardware Market Intelligence
 schedule: null  # paused 2026-08-04 (2060da8) — was "30 8 * * 1" (Monday 08:30, offset from tech-digest's daily 08:00). Paused the same day workstation-procurement-watch was added; the two overlap on RTX 6000 PRO Blackwell but that skill does NOT replace this one — RTX 5090, NVMe and DDR5 price-trend tracking and the whole composite pressure-index model exist only here. See decisions.md 2026-08-04. Manually triggerable via /run hardware-intel.
-permissionProfile: scheduled
+permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/0017
+files:
+  write:
+    - ~/dev/notes/remotevault/research/hardware-market/
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 240
@@ -17,11 +20,7 @@ promptTemplate: |
 
   ## Step 0 — Previous context
 
-  Check cortex for previous hardware market analysis:
-  Run `/recall` with queries: "hardware market", "DRAM price", "RTX 5090", "RTX 6000 Pro", "NVMe SSD", "pressure index"
-  This surfaces last week's scores, any mid-week observations, and prediction accuracy history.
-
-  Also check for the most recent vault note:
+  Check for the most recent vault note:
   ```
   ls ~/dev/notes/remotevault/research/hardware-market/ 2>/dev/null | sort | tail -5
   ```
@@ -267,12 +266,6 @@ promptTemplate: |
   ```
 
   If any traffic light changed color from last week, add a ⚡ prefix to that component to draw attention.
-
-  ## Step 10 — Store in cortex
-
-  Run `/remember`: "Hardware intel {{date}}: DDR5 [signal](score), RTX 5090 [signal](score), RTX 6000 Pro [signal](score), NVMe [signal](score). Key drivers: [top 2-3 signals]. Medium-term outlook: [1 sentence]."
-
-  This ensures mid-week conversations and next week's run have context.
 
   ## Quality guardrails
 

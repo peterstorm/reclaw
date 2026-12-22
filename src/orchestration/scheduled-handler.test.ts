@@ -9,6 +9,7 @@ vi.mock('node:fs/promises', () => ({
 
 import fs from 'node:fs/promises';
 import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
+import { parseFileGrants } from '../core/file-grants.js';
 import type { ClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import type { ScheduledJob, SkillConfig, SkillRegistry } from '../core/types.js';
@@ -59,7 +60,8 @@ const makeSkillConfig = (overrides: Partial<SkillConfig> = {}): SkillConfig => {
     environment: [],
     dependsOn: null,
   };
-  return stripUndefined({ ...base, ...overrides });
+  // Spreading a Partial of a union loses which variant it was; the overrides name a whole one.
+  return stripUndefined({ ...base, ...overrides }) as SkillConfig;
 };
 
 const makeRegistry = (skills: SkillConfig[] = [makeSkillConfig()]): SkillRegistry => {
@@ -233,6 +235,47 @@ describe('handleScheduledJob', () => {
     expect(result.kind).toBe('completed');
     const callArgs = runAgent.mock.calls[0]?.[0];
     expect(callArgs.appendSystemPrompt).toBe('Reclaw scheduled skill run: morning-briefing');
+  });
+
+  it('runs a web-reader skill in the sandbox, on every target, and tells it so', async () => {
+    mockReadFile.mockResolvedValue('Personality' as unknown as ArrayBuffer);
+    const grants = parseFileGrants({ read: [], write: ['~/.cache/reclaw/seen.txt'] });
+    if (!grants.ok) throw new Error(grants.error);
+    const skill = makeSkillConfig({
+      permissionProfile: 'web-reader',
+      files: grants.value,
+      fallback: fallbackChain({ backend: 'pi' }),
+    });
+    const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
+    runAgent.mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: 'provider-unavailable', backend: 'claude', detail: 'down' },
+    });
+
+    await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry([skill]),
+      config: makeConfig(),
+    });
+
+    expect(runAgent).toHaveBeenCalledTimes(2);
+    for (const [options] of runAgent.mock.calls) {
+      expect(options.sandbox).toEqual(grants.value);
+      expect(options.appendSystemPrompt).toContain('You can change: ~/.cache/reclaw/seen.txt.');
+      expect(options.allowedTools).not.toContain('recall');
+    }
+  });
+
+  it('does not sandbox any other skill', async () => {
+    const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
+    await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry(),
+      config: makeConfig(),
+    });
+    expect(runAgent.mock.calls[0]?.[0]).not.toHaveProperty('sandbox');
   });
 
   it('interpolates date and dayOfWeek into the prompt, and sends the personality as the system prompt', async () => {
