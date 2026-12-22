@@ -126,6 +126,51 @@ promptTemplate: |
   ```
   Alert if > 100GB. Suggest `nix-collect-garbage -d` to reclaim space (requires sudo — surface as "ask user to run").
 
+  ## Before sending a Critical: find the cause
+
+  A 🔴 Critical must say **why** it is happening, not only that it is. If any check above is Critical, investigate before you write the message: when it started, what changed then, and what would fix it. The commands here are read-only; delete nothing. Spend at most about 5 minutes: run independent commands in parallel and keep each one under 100 seconds. If the cause is still unknown, say so and say what you ruled out. Never present a guess as the cause.
+
+  For anything other than disk, use the logs, events and recent changes of the thing that is failing (`kubectl describe`, `kubectl logs --previous`, `journalctl`, deploy and rebuild times).
+
+  ### Disk at 90% or more
+
+  1. **When did it grow?** Prometheus has the history. Look for steps and spikes, then explain those time windows.
+  ```
+  IP=$(kubectl -n monitoring get pod prometheus-monitoring-kube-prometheus-prometheus-0 -o jsonpath='{.status.podIP}'); now=$(date +%s)
+  q() { timeout 25 curl -sG "http://$IP:9090/api/v1/query_range" --data-urlencode 'query=max(node_filesystem_size_bytes{mountpoint="/"} - node_filesystem_free_bytes{mountpoint="/"})' -d start=$((now-$1)) -d end=$now -d step=$2 | jq -r '.data.result[0].values[]? | "\(.[0]|strflocaltime("%m-%d %H:%M")) \(.[1]|tonumber/1073741824|floor)G"'; }
+  echo "30 days"; q 2592000 86400; echo "48 hours"; q 172800 1800
+  ```
+
+  2. **Where is it now?** Add the Nix store size from check 11. A path that prints no line timed out: report it as not measured, never as small.
+  ```
+  printf '%s\0' /var/data /home /var/lib/docker /var/lib/rancher /var/lib/systemd /var/log /tmp | xargs -0 -P4 -I{} sudo -n timeout 60 du -xsh {} 2>/dev/null | sort -rh
+  ```
+  ```
+  sudo -n docker system df
+  ```
+
+  3. **What happened in the growth window?** Compare it with rebuilds, core dumps, evictions and garbage collections:
+  ```
+  ls -l --time-style=long-iso /nix/var/nix/profiles | grep system-
+  sudo -n ls -l --time-style=long-iso /var/lib/systemd/coredump
+  timeout 60 journalctl --since "2 days ago" --no-pager 2>/dev/null | grep -E 'terminated abnormally with signal|attempting to reclaim|store paths deleted' | awk '!seen[substr($0,1,11) (/reclaim/ ? "evict" : $0)]++' | cut -c1-200 | tail -20
+  ```
+  A short spike that is gone again can be crashing processes writing core dumps (2026-12-22: four vitest workers crashed as 12G disappeared in 4 minutes, and k3s evicted 13 pods).
+
+  4. **What pins `/nix/store`?** `nix-gc.timer` runs nightly as root and does not expire generations in users' own profiles. Those, `.direnv` folders and forgotten `result` links keep old packages alive.
+  ```
+  T=$(mktemp -d); nix-store -qR /run/current-system /run/booted-system | sort -u > $T/base
+  size() { xargs -r du -sc 2>/dev/null | awk '$2=="total"{s+=$1} END{printf "%.1fG", s/1048576}'; }
+  echo "a GC would free now: $(sudo -n timeout 60 nix-store --gc --print-dead 2>/dev/null | size)"
+  sudo -n nix-store --gc --print-roots 2>/dev/null | tr -d '"' | awk '$1 ~ /^\// && $1 !~ /^\/(proc|run)\// && $3 ~ /^\/nix\/store/ {k=$1; sub(/-[0-9]+-link$/,"",k); sub(/\/\.direnv\/.*/,"/.direnv",k); print k, $3}' | sort -u > $T/roots
+  cut -d' ' -f1 $T/roots | sort -u | while read -r k; do
+    echo "$(awk -v k="$k" '$1==k{print $2}' $T/roots | xargs nix-store -qR 2>/dev/null | sort -u | comm -23 - $T/base | size) $k"
+  done | sort -rh | head -15
+  ```
+  Each line is what that profile (all generations) or project holds beyond the running system. Lines share packages and include the generation still in use, so they are upper limits: never add them up.
+
+  In the message, give the cause in one or two sentences, then the fixes ordered by how much each frees. Only suggest a cleanup you measured, and give its size. Suggest `nix-collect-garbage` only if step 4 shows it would free something.
+
   ## Output format
 
   If issues found, structure your alert as:
