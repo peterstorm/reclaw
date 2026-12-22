@@ -230,9 +230,13 @@ describe('applySourceRepair', () => {
         const registryText = renderRegistry(topics);
         const before = curriculumOf(registryText);
         const declared = declaredPaths(before);
-        // Half the declarations moved to a sibling folder under the same basename.
+        // Half the declarations moved to a sibling folder under the same basename. Two that
+        // moved with one basename would be ambiguous, which is reported and not repaired.
+        const basenames = declared.map(baseNameOf);
         const moved = new Map(
-          declared.filter((_, i) => i % 2 === 0).map((path) => [path, `moved/${path}`]),
+          declared
+            .filter((path, i) => i % 2 === 0 && basenames.indexOf(baseNameOf(path)) === i)
+            .map((path) => [path, `moved/${path}`]),
         );
         const resolved = new Set(declared.filter((path) => !moved.has(path)));
         const plan = planSourceRepair(

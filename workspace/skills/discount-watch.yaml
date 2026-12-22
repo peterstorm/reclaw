@@ -1,11 +1,16 @@
 name: Discount Watch
 schedule: "0 12 * * *"  # daily 12:00 — moved from 05:15 (overnight jobs kept failing/stale-skipping); noon is after Prej's nightly data refresh (03:00–04:25)
-permissionProfile: scheduled
+permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/0017
+files:
+  write:
+    - ~/.cache/reclaw/discount-watch.json
+    - ~/.cache/reclaw/recipe-prices.json
 # Pi/vLLM unreachable (desktop off) or out of quota → rerun once on Claude; the message says so.
 fallback: { backend: claude, model: sonnet }
 validityWindowMinutes: 60
 timeout: 900
 backend: pi
+environment: [PREJ_API_KEY, SHELFATLAS_API_KEY]
 promptTemplate: |
   Today is {{dayOfWeek}}, {{date}}.
 
@@ -27,12 +32,11 @@ promptTemplate: |
      med24.dk product page — Touch 7 Pants 16-26 kg, 14 stk (72 kr verified 2026-10-08,
      i.e. 5,14 kr/stk). Compare per-unit against the Prej listings.
 
-  **Credentials** — from reclaw's systemd env (sops-nix rendered); fall back to the plain
-  files if the env vars are unset (e.g. manual /run). Never echo the key values into the
-  report:
+  **Credentials** — from reclaw's systemd env (sops-nix rendered). If either is empty, say so
+  in the report. Never echo the key values into the report:
   ```
-  PREJ_KEY="${PREJ_API_KEY:-$(cat ~/.config/reclaw/prej-api-key 2>/dev/null)}"
-  SA_KEY="${SHELFATLAS_API_KEY:-$(cat ~/.config/reclaw/shelfatlas-api-key 2>/dev/null)}"
+  PREJ_KEY="$PREJ_API_KEY"
+  SA_KEY="$SHELFATLAS_API_KEY"
   ```
 
   **Step 1 — Prej: fetch current state for the Coke Zero listings.** Prices come back in

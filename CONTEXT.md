@@ -86,6 +86,20 @@ Host side: `~/.dotfiles/roles/reclaw/default.nix` (agents slice, worker caps).
 | **Agents slice** | `reclaw-agents.slice`: parent of every run scope; owns the shared memory ceiling. | The service's own cgroup |
 | **Teardown** | Ending a run's whole process tree: signal the agent, then `systemctl --user stop` its run scope. Done on timeout and on stdin/stdout failure; never after a normal finish, so background work survives the turn. | Killing the agent PID |
 
+## Web readers (sandboxed runs)
+
+Code: `src/core/agent-sandbox.ts`, `src/core/file-grants.ts`, `src/core/agent-login.ts`,
+`src/core/public-address.ts`, `src/infra/agent-sandbox.ts`, `src/infra/egress-proxy.ts`.
+Decision: `docs/adr/0017-web-reader-sandbox.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Web reader** | A skill with `permissionProfile: web-reader`: it reads the open web, so its run is sandboxed. | A skill that calls one known API or feed from a script |
+| **Sandbox** | The bubblewrap namespaces a web reader's run lives in: no privilege, no host files but its grants, no network but the egress proxy. Sits inside the run scope. | Containment (how the process tree is killed, not what it can reach) |
+| **File grant** | One path in a skill's `files:`, readable or writable inside the sandbox. | An `environment` grant (a service secret) |
+| **Egress proxy** | The sandbox's only way out: a per-run HTTP proxy that connects to public addresses on ports 80 and 443. | The host's network |
+| **Run login** | The access token a sandboxed run is given, without the refresh token. | The host CLI's own login |
+
 ## Instagram ingest (posts → vault notes)
 
 Code: `src/core/instagram-*.ts`, `src/orchestration/instagram-ingest.ts`,
@@ -112,7 +126,7 @@ Vault: `<vault>/media/instagram/<handle>/<shortcode>.md`, `<vault>/media/instagr
 ## Roadmap relate (AI-engineering roadmap → our repos)
 
 Code: `src/core/roadmap-relate.ts`, `src/infra/feed-fetcher.ts`, `scripts/roadmap-relate.ts`,
-skill `roadmap-relate`. Vault: the AI engineering roadmap note under programming/ai/roadmap, its mapping
+skills `roadmap-relate` (reads the sources, sandboxed) and `roadmap-mapping` (maps onto the repos, on the host). Vault: the AI engineering roadmap note under programming/ai/roadmap, its mapping
 note and the @bashi_fuirkashi source note.
 
 | Term | Meaning | Not to be confused with |
@@ -129,4 +143,4 @@ note and the @bashi_fuirkashi source note.
 | **Stale feed** | A feed that fetched fine but published nothing for 60 days (or ever). Reported in the sweep output so a dead feed does not thin the list silently. | A failed fetch (`errors`) |
 | **Featured item** | A sweep item the daily tech digest already showed (`inDigest`); read last. | — |
 | **Sweep window** | `[since, plan time)`: `since` is the last sweep's plan time, or 14 days back for the first. Consecutive windows leave no gap. | — |
-| **Mapping** | The generated have / partial / missing note relating the roadmap to the repos at their default branch. Recorded by `mark-mapped` with the roadmap hash and repo heads. | The hand-written gap analysis |
+| **Mapping** | The generated have / partial / missing note relating the roadmap to the repos at their default branch. Written by `roadmap-mapping`, recorded by `mark-mapped` with the roadmap hash and repo heads. | The hand-written gap analysis |

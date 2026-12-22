@@ -3,6 +3,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { SKILL_ENVIRONMENT_VARIABLES } from './agent-environment.js';
 import { primaryTarget } from './backend-fallback.js';
+import { parseFileGrants } from './file-grants.js';
 import {
   type AgentTarget,
   type FallbackChain,
@@ -10,11 +11,13 @@ import {
   makeFallbackChain,
   sameTarget,
 } from './model-selection.js';
+import type { PermissionProfile } from './permissions.js';
 import {
   type AgentBackendName,
   type Result,
   type SkillAgent,
   type SkillConfig,
+  type SkillPermissions,
   err,
   makeSkillId,
   ok,
@@ -63,7 +66,15 @@ const SkillConfigSchema = z
         'script must be a .ts filename in the skills directory',
       )
       .optional(),
-    permissionProfile: z.enum(['chat', 'scheduled']),
+    permissionProfile: z.enum(['chat', 'scheduled', 'web-reader']),
+    // Only for web-reader: what its sandbox contains. See core/file-grants.ts.
+    files: z
+      .object({
+        read: z.array(z.string()).default([]),
+        write: z.array(z.string()).default([]),
+      })
+      .strict()
+      .optional(),
     validityWindowMinutes: z.number().int().positive().default(30),
     // Optional with NO default: an absent timeout must fall through to the scheduled handler's
     // SCHEDULED_TIMEOUT_MS default (20 min), not a hard 120s. A schema default here would mask
@@ -109,6 +120,19 @@ function parseSkillAgent(
 ): Result<SkillAgent, string> {
   if (backend !== undefined) return parseAgentTarget(backend, model);
   return model === undefined ? ok({}) : err(`model: ${MODEL_NEEDS_CLAUDE}`);
+}
+
+function parsePermissions(
+  profile: PermissionProfile,
+  files: Parameters<typeof parseFileGrants>[0] | undefined,
+): Result<SkillPermissions, string> {
+  if (profile !== 'web-reader') {
+    return files === undefined
+      ? ok({ permissionProfile: profile })
+      : err('files: only a web-reader skill is sandboxed and takes file grants');
+  }
+  const grants = parseFileGrants(files ?? { read: [], write: [] });
+  return grants.ok ? ok({ permissionProfile: profile, files: grants.value }) : grants;
 }
 
 /**
@@ -251,6 +275,10 @@ function assembleSkillConfig(
   if (!fallback.ok) {
     return err(`Skill config validation failed in "${filePath}": ${fallback.error}`);
   }
+  const permissions = parsePermissions(data.permissionProfile, data.files);
+  if (!permissions.ok) {
+    return err(`Skill config validation failed in "${filePath}": ${permissions.error}`);
+  }
   const body = parseSkillBody(data.promptTemplate, data.script);
   if (!body.ok) {
     return err(`Skill config validation failed in "${filePath}": ${body.error}`);
@@ -264,14 +292,20 @@ function assembleSkillConfig(
     );
   }
 
+  if ('script' in body.value && data.permissionProfile === 'web-reader') {
+    return err(
+      `Skill config validation failed in "${filePath}": a script skill runs in-process, where web-reader's sandbox does not apply`,
+    );
+  }
+
   return ok({
     ...agent.value,
+    ...permissions.value,
     ...(fallback.value !== undefined ? { fallback: fallback.value } : {}),
     ...body.value,
     id,
     name: data.name,
     schedule: data.schedule,
-    permissionProfile: data.permissionProfile,
     validityWindowMinutes: data.validityWindowMinutes,
     // Only set timeout when explicitly provided — exactOptionalPropertyTypes forbids an
     // explicit `undefined`, and an absent key is exactly what signals "inherit the default".

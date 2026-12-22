@@ -1,6 +1,12 @@
 name: Daily Tech Digest
 schedule: "0 8 * * *"
-permissionProfile: scheduled
+permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/0017
+files:
+  read:
+    - ~/dev/notes/remotevault/learning/curriculum/
+  write:
+    - ~/.cache/reclaw/tech-digest-seen.txt
+    - ~/dev/notes/remotevault/learning/curriculum/.state/study-log.jsonl
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 240

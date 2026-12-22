@@ -96,7 +96,7 @@ The backend-neutral profile may contain aliases for more than one backend. Claud
 
 ### Residual risk
 
-This does not confine filesystem or process access. An agent with Bash or Read runs as Reclaw's Unix user and may be able to read local credential stores, repository files, or same-user process metadata. Web content consumed during a broad interactive turn can attempt prompt injection against that authority. A future decision must address OS-level isolation, root-confined workspaces, and operator-owned capability grants.
+This does not confine filesystem or process access. An agent with Bash or Read runs as Reclaw's Unix user and may be able to read local credential stores, repository files, or same-user process metadata. Web content consumed during a broad interactive turn can attempt prompt injection against that authority. A future decision must address OS-level isolation, root-confined workspaces, and operator-owned capability grants. ADR 0017 does so for scheduled skills that read the open web; chat and other scheduled runs still carry this risk.
 
 ## Superseded details
 
