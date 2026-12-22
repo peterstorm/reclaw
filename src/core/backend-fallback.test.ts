@@ -28,7 +28,7 @@ const SCOPES: readonly (readonly [AgentFailure['kind'], FailureScope])[] = [
   ['provider-unavailable', 'backend'],
   ['provider-authentication', 'backend'],
   ['provider-billing', 'backend'],
-  // A missing binary arrives as `configuration`: the runner classifies ENOENT that way.
+  // A missing CLI arrives as `configuration`, from the spawn or from systemd-run.
   ['configuration', 'backend'],
   ['spawn', 'backend'],
   ['model-unavailable', 'model'],

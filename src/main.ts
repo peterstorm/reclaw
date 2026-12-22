@@ -10,7 +10,7 @@ import {
   scheduledModelSelections,
 } from './core/model-selection.js';
 import { makeTelegramUserId } from './core/types.js';
-import type { Result, ScheduledJob, TelegramUserId } from './core/types.js';
+import type { Result, ScheduledJob, SkillId, TelegramUserId } from './core/types.js';
 import type {
   AgentBackend,
   AgentOptions,
@@ -510,13 +510,15 @@ async function quotaTrackerOn(redis: Redis): Promise<QuotaTracker> {
 
 /**
  * On every (re)load, reconcile the cron schedule and name the skills an outage of their
- * backend would stop even though they declare a fallback.
+ * backend would stop even though they declare a fallback. The registry changes once per
+ * file at startup, so only skills not named since the last change are logged.
  */
 function reconcileOnRegistryChange(
   skillWatcher: SkillWatcher,
   scheduler: CronScheduler,
   serviceBackend: AppConfig['agentBackend'],
 ): void {
+  let knownInert: readonly SkillId[] = [];
   skillWatcher.onRegistryChange((registry) => {
     try {
       scheduler.reconcile(registry);
@@ -524,8 +526,10 @@ function reconcileOnRegistryChange(
       console.error('[main] Failed to reconcile scheduler:', err);
     }
     const inert = skillsWithInertFallback(registry.values(), serviceBackend);
-    if (inert.length > 0) {
-      console.warn(`[main] Skills with no fallback on another backend: ${inert.join(', ')}`);
+    const newlyInert = inert.filter((id) => !knownInert.includes(id));
+    knownInert = inert;
+    if (newlyInert.length > 0) {
+      console.warn(`[main] Skills with no fallback on another backend: ${newlyInert.join(', ')}`);
     }
   });
 }

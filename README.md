@@ -465,7 +465,7 @@ Key facts that bite people:
   - **The message is marked:** it starts with `⚠️ Fallback: ran on <target> — <why the primary did not serve>` (an `ALL_CLEAR` stays silent), and replies resume the fallback's session.
   - **Models don't carry across:** a Claude `model:` never follows the run to Pi; Pi uses `RECLAW_PI_MODEL`.
   - **If every target fails,** the last failure is reported and decides whether BullMQ retries the whole chain.
-  - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so on every skill load.
+  - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so when the skill loads.
 
   The decision is pure: `src/core/backend-fallback.ts` (ADR 0016). Current wiring: skills that follow `AGENT_BACKEND` use `[{ backend: claude, model: sonnet }, pi]`, which works under either backend; skills pinned to `backend: pi` fall back to `{ backend: claude, model: sonnet }`.
 - **A spent usage window is not retryable** (`agentFailurePolicy`): BullMQ's minute-scale backoff can't outlast an hours-long reset. A chat reply that hits it gets "⏳ claude is out of usage (… resets 2:50pm)" instead of "Please try again", unless the chat fallback (`RECLAW_CHAT_FALLBACK`, see [Sessions & multi-turn](#sessions--multi-turn)) answers it first.

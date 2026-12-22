@@ -10,6 +10,8 @@ import {
 } from 'vitest';
 import { type ClaudeModel, NO_FALLBACK } from './core/model-selection.js';
 import { makeResearchJobData } from './core/research-types.js';
+import { parseSkillConfig } from './core/skill-config.js';
+import { skillRegistryFromList } from './core/types.js';
 import {
   type ChatJob,
   type JobId,
@@ -495,6 +497,28 @@ describe('bootstrap', () => {
       const registry = new Map() as SkillRegistry;
       mockSkillWatcher._triggerChange(registry);
       expect(mockScheduler.reconcile).toHaveBeenCalledWith(registry);
+    });
+
+    it('names a skill with an inert fallback once, not on every reload', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const inertWarnings = () =>
+        warn.mock.calls.filter(([line]) => String(line).includes('no fallback on another backend'));
+      const parsed = parseSkillConfig(
+        'name: x\npromptTemplate: x\npermissionProfile: scheduled\nfallback: { backend: claude, model: sonnet }',
+        'inert-skill.yaml',
+      );
+      if (!parsed.ok) throw new Error(parsed.error);
+      const inert = skillRegistryFromList([parsed.value]);
+      await bootstrap(makeDeps());
+
+      mockSkillWatcher._triggerChange(inert);
+      mockSkillWatcher._triggerChange(inert);
+      expect(inertWarnings()).toEqual([[expect.stringContaining('inert-skill')]]);
+
+      // Fixed, then broken again: worth saying again.
+      mockSkillWatcher._triggerChange(new Map());
+      mockSkillWatcher._triggerChange(inert);
+      expect(inertWarnings()).toHaveLength(2);
     });
   });
 

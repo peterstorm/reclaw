@@ -21,6 +21,11 @@ describe('classifyAgentDiagnostic', () => {
     ['503 service unavailable', 'provider-unavailable'],
     ['unknown model deepseek-future', 'model-unavailable'],
     ['unknown provider nosuch', 'configuration'],
+    // systemd-run, when the contained agent CLI is not installed.
+    ['Failed to find executable claude: No such file or directory', 'configuration'],
+    // A tool or file missing inside a run is the task's problem, not the backend's.
+    ["ENOENT: no such file or directory, open '/tmp/x.json'", 'backend-reported'],
+    ['bash: line 1: jq: command not found', 'backend-reported'],
     ['unrecognized backend failure', 'backend-reported'],
     // Real diagnostics from Reclaw logs/transcripts. Claude's says "session" but is a quota,
     // never an invalid conversation session.

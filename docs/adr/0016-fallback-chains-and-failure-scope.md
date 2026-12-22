@@ -31,13 +31,14 @@ every unpinned Claude run inherits.
    so a run makes at most one attempt per target. One loop, `runWithFallback`, serves skills and
    chat.
 4. **New failure kind `model-unavailable`**: not retryable. A past-due subscription is
-   `provider-billing`. `configuration` has backend scope, because that is how a missing CLI binary
-   is reported.
+   `provider-billing`. `configuration` has backend scope, because that is how a missing CLI is
+   reported. An ENOENT inside a run no longer counts as `configuration`: it is usually the task's
+   own missing file, and rerunning that task would repeat its side effects.
 5. **Chat resumes on its own backend.** A fallback to another model on the conversation's backend
    resumes the session. One on another backend starts fresh, as in ADR 0015.
 6. **`RECLAW_CLAUDE_MODEL`** pins the model of every Claude run that names none. Claude ids with
    dots are refused at parse time.
-7. **Inert fallbacks are logged** at startup and on every skill reload, because only the service
+7. **Inert fallbacks are logged** at startup and when a skill (re)loads, because only the service
    knows `AGENT_BACKEND`.
 
 ## Consequences

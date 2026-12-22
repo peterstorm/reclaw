@@ -227,8 +227,9 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
       'unknown provider',
       'provider not found',
       'missing api key',
-      'command not found',
-      'enoent',
+      // systemd-run's words for a missing agent CLI. A bare ENOENT is not listed: a run also
+      // reports it for a file its own task could not find.
+      'failed to find executable',
     ]),
   },
 ];
