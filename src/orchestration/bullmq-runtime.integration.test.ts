@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Worker } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeActivityId, makeDeliveryId } from '../core/activity.js';
+import { NO_FALLBACK } from '../core/model-selection.js';
 import {
   type ConversationGeneration,
   type ConversationRevision,
@@ -97,6 +98,7 @@ const workerConfig = (redisPort: number): AppConfig => ({
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude',
+  chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' },
 });
 

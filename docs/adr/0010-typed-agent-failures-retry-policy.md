@@ -59,7 +59,7 @@ discarded.
 | Failure | BullMQ retry | Fresh session fallback |
 |---|---:|---:|
 | Session invalid | No | Yes, once |
-| Authentication, billing, configuration, protocol | No | No |
+| Authentication, billing, model unavailable (ADR 0016), configuration, protocol | No | No |
 | Timeout, throttling, unavailable provider, spawn/I/O/unknown exit | Yes | No |
 
 A resumed chat retries without its session only for `session-invalid`. Timeout,

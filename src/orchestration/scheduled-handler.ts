@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import { resolveSkillEnvironment } from '../core/agent-environment.js';
 import { type AgentFailure, formatAgentFailure } from '../core/agent-failure.js';
-import { fallbackNotice, planFallback, withFallbackNotice } from '../core/backend-fallback.js';
+import { fallbackNotice, primaryTarget, withFallbackNotice } from '../core/backend-fallback.js';
 import { localDate, localDayOfWeek } from '../core/clock.js';
 import { splitMessage } from '../core/message-splitter.js';
-import { type AgentTarget, requestedModel } from '../core/model-selection.js';
+import { type AgentTarget, NO_FALLBACK, requestedModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import { buildPrompt, scheduledRunInstructions } from '../core/prompt-builder.js';
 import { ALL_CLEAR } from '../core/scheduled-output.js';
@@ -26,6 +26,7 @@ import type { AgentOptions, AgentResult } from '../infra/agent-backends/index.js
 import type { AppConfig } from '../infra/config.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
+import { type FallbackRun, runWithFallback } from './fallback-run.js';
 import { type ScriptSkillDeps, defaultScriptStateRoot, runScriptSkill } from './script-skill.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -135,7 +136,8 @@ export async function handleScheduledJob(
   }
 
   // 3–7b. Build the prompt and run the agent, with the skill's fallback.
-  const { result, sessionBackend, notice } = await runSkill(job, skill, deps, now);
+  const { result, target, primaryFailure } = await runSkill(job, skill, deps, now);
+  const notice = primaryFailure === null ? null : fallbackNotice(primaryFailure, target);
 
   // 8. Handle failure — no user notification for scheduled (goes to dead letter)
   if (!result.ok) {
@@ -147,7 +149,7 @@ export async function handleScheduledJob(
   }
 
   // 9–12. Deliver (or hand to the durable outbox) and record success.
-  return completeRun(result, sessionBackend, notice, deps, emit);
+  return completeRun(result, target.backend, notice, deps, emit);
 }
 
 // ─── Steps ────────────────────────────────────────────────────────────────
@@ -195,7 +197,7 @@ async function runScriptScheduledJob(
 /**
  * 3–6. Personality (FR-009) as the system prompt, prompt (pure), allowed tools
  * (FR-011) and environment grants; 7. run the agent subprocess (FR-007), then
- * the skill's fallback if the primary backend could not serve
+ * the skill's fallback chain while the target tried cannot serve
  * (core/backend-fallback.ts).
  */
 async function runSkill(
@@ -209,12 +211,12 @@ async function runSkill(
     skill.id,
   );
   const prompt = buildPrompt(skill.promptTemplate, promptVariables(deps.config, now));
-  return runWithFallback(
-    job,
-    skill,
-    skillRunner(skill, deps, prompt, instructions),
-    skill.backend === 'claude' ? skill : { backend: skill.backend ?? deps.config.agentBackend },
-  );
+  return runWithFallback({
+    primary: primaryTarget(skill, deps.config.agentBackend),
+    chain: skill.fallback ?? NO_FALLBACK,
+    run: skillRunner(skill, deps, prompt, instructions),
+    label: `[scheduled] ${job.skillId}`,
+  });
 }
 
 /**
@@ -338,35 +340,6 @@ function skillRunner(
       backend: target.backend,
       ...(modelSelection !== undefined ? { modelSelection } : {}),
     });
-  };
-}
-
-/** The run that answered, the backend that served it, and the fallback notice if one did. */
-type FallbackRun = {
-  readonly result: AgentResult;
-  readonly sessionBackend: AgentBackendName;
-  readonly notice: string | null;
-};
-
-/** Run on `primary`; when it could not serve, rerun on the skill's planned fallback. */
-async function runWithFallback(
-  job: ScheduledJob,
-  skill: SkillConfig,
-  run: SkillRun,
-  primary: AgentTarget,
-): Promise<FallbackRun> {
-  const first = await run(primary);
-  const fallback = first.ok ? null : planFallback(primary.backend, skill.fallback, first.failure);
-  if (first.ok || fallback === null) {
-    return { result: first, sessionBackend: primary.backend, notice: null };
-  }
-  console.warn(
-    `[scheduled] ${job.skillId}: ${formatAgentFailure(first.failure)} — falling back to ${fallback.backend}`,
-  );
-  return {
-    result: await run(fallback),
-    sessionBackend: fallback.backend,
-    notice: fallbackNotice(first.failure, fallback),
   };
 }
 

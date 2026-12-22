@@ -70,14 +70,16 @@ Fresh fallback uses the same captured generation/backend. Its successful session
 
 ## Chat fallback (backend cannot serve)
 
-With `RECLAW_CHAT_FALLBACK_BACKEND` set (production: `claude`), a turn whose conversation backend *cannot serve* — unreachable, rate limited, quota spent, credentials or binary broken (`backendCannotServe` in `src/core/backend-fallback.ts`) — reruns once, fresh, on the fallback. Task failures (timeouts, agent errors) never fall back. If both fail, the fallback's failure goes to BullMQ.
+With `RECLAW_CHAT_FALLBACK` set, a turn whose target *cannot serve* reruns on the next target in the list. `failureScope` in `src/core/backend-fallback.ts` decides how much a failure rules out: a refused model rules out that model, and an outage, limit, auth, billing or binary failure rules out the whole backend. Task failures (timeouts, agent errors) never fall back. If every target fails, the last failure goes to BullMQ.
 
-- The answer starts with `⚠️ Fallback: ran on <backend> — <reason>`. A turn that was resuming a session adds that the earlier conversation did not carry over: a session cannot be resumed on another backend.
-- The commit is guarded by the lineage the turn executed against (generation, revision, **expected backend**) and writes the fallback's session and backend. The conversation then **stays on the fallback backend** for the rest of the generation, so the next turns resume that session instead of paying the primary's failure again. `/new` returns to `AGENT_BACKEND`.
+- The answer starts with `⚠️ Fallback: ran on <target> — <reason>`.
+- **Same backend, other model:** the turn resumes the conversation's session, and nothing is lost.
+- **Other backend:** the turn starts fresh, because a session cannot be resumed on another backend. A turn that was resuming says that the earlier conversation did not carry over.
+- The commit is guarded by the lineage the turn executed against (generation, revision, **expected backend**) and writes the fallback's session and backend. After a move to another backend the conversation **stays there** for the rest of the generation, so the next turns resume that session instead of paying the primary's failure again. `/new` returns to `AGENT_BACKEND`.
 - Replying to a message from before the fallback still resumes its original session on its original backend, once that backend serves again.
 - A queued turn captured before the switch no longer matches the current backend, so it runs on its own snapshot (invariant 6); its commit is then stale and changes nothing.
 
-Decision: ADR 0015.
+Decisions: ADR 0015, ADR 0016.
 
 ## Durable activity interaction
 
@@ -118,8 +120,10 @@ Do not manually delete only the lineage key while work is active. Use `/new`, wh
 - `src/infra/session-store.ts` — Lua generation transition and CAS adapter
 - `src/orchestration/message-router.ts` — ingress snapshots, `/new`, and reply selection
 - `src/orchestration/chat-handler.ts` — safe rebase, backend-specific resume and chat fallback
-- `src/core/backend-fallback.ts` — when a failure may fall back, and the fallback notice
+- `src/core/backend-fallback.ts` — which target a failure may fall back to, and the fallback notice
+- `src/orchestration/fallback-run.ts` — the rerun loop shared with scheduled skills
 - `src/orchestration/worker.ts` — critical durable session commit
 - `src/orchestration/delivery-handler.ts` — CAS repair and message-reference repair
 - `docs/adr/0011-conversation-lineage-generation-cas.md` — decision record
 - `docs/adr/0015-chat-backend-fallback.md` — chat fallback moves the lineage backend
+- `docs/adr/0016-fallback-chains-and-failure-scope.md` — fallback chains and failure scope

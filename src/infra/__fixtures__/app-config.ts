@@ -1,3 +1,4 @@
+import { NO_FALLBACK } from '../../core/model-selection.js';
 import type { AppConfig } from '../config.js';
 
 /** A complete, valid AppConfig for handler tests; override only what the test is about. */
@@ -16,6 +17,7 @@ export const makeAppConfig = (overrides: Partial<AppConfig> = {}): AppConfig => 
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude',
+  chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' },
   ...overrides,
 });

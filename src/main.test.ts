@@ -8,6 +8,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { type ClaudeModel, NO_FALLBACK } from './core/model-selection.js';
 import { makeResearchJobData } from './core/research-types.js';
 import {
   type ChatJob,
@@ -64,6 +65,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
 };
 const AUTHORIZED_USER_ID = mockConfig.authorizedUserIds[0];
@@ -979,6 +981,21 @@ describe('bootstrap', () => {
       expect(runAgentMock).toHaveBeenCalledOnce();
       expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
+    });
+
+    it('runs Claude on the service model unless the run pins its own', async () => {
+      const config = { ...piConfig, claudeModel: 'claude-opus-5-5' as ClaudeModel };
+      await runScheduledAgent(config, { backend: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        modelSelection: { model: 'claude-opus-5-5' },
+      });
+
+      runAgentMock.mockClear();
+      handleScheduledJobMock.mockClear();
+      await runScheduledAgent(config, { backend: 'claude', modelSelection: { model: 'sonnet' } });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        modelSelection: { model: 'sonnet' },
+      });
     });
 
     /** Bootstrap over `config`, then return the streaming run bootstrap hands to the chat handler. */

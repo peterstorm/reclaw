@@ -56,7 +56,8 @@ Code: `src/core/skill-config.ts` (parse), `src/core/types.ts` (SkillConfig),
 
 Code: `src/core/session.ts`, `src/core/chat-conversation.ts`, `src/core/backend-fallback.ts`,
 `src/orchestration/chat-handler.ts`, `src/infra/session-store.ts`. Flow: `docs/multi-turn-sessions.md`.
-Decisions: `docs/adr/0011-conversation-lineage-generation-cas.md`, `docs/adr/0015-chat-backend-fallback.md`.
+Decisions: `docs/adr/0011-conversation-lineage-generation-cas.md`, `docs/adr/0015-chat-backend-fallback.md`,
+`docs/adr/0016-fallback-chains-and-failure-scope.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
@@ -64,9 +65,12 @@ Decisions: `docs/adr/0011-conversation-lineage-generation-cas.md`, `docs/adr/001
 | **Generation** | The explicit-selection epoch: `/new` or replying to a mapped message advances it. | Revision |
 | **Revision** | Orders successful session commits within one generation. | Generation |
 | **Execution target** | The lineage a turn actually ran against — its ingress snapshot, or the current lineage when it rebased. Its generation, revision and backend are the commit's CAS coordinates. | The current lineage at commit time |
-| **Cannot serve** | A failure that indicts the backend, not the task: unreachable, rate limited, quota spent, auth, billing, spawn (`backendCannotServe`). The only trigger for any fallback. | A task failure (timeout, agent error) |
-| **Chat fallback** | `RECLAW_CHAT_FALLBACK_BACKEND`: the backend a chat turn reruns on, fresh and once, when its conversation's backend cannot serve. Its commit moves the lineage onto that backend until `/new`. | A skill's `fallback:`; the `session-invalid` fresh retry on the same backend |
-| **Fallback notice** | The `⚠️ Fallback: ran on <backend> — <reason>` line above an answer the fallback produced. | A dead-letter message |
+| **Target** (agent target) | A backend plus, on Claude, an optional model pin: what a run executes on. | An execution target (a lineage) |
+| **Failure scope** | How far a failure reaches (`failureScope`): `task` (this run), `model` (this model refused) or `backend` (the whole backend: unreachable, limited, auth, billing, broken CLI). | The failure kind |
+| **Cannot serve** | A failure with `model` or `backend` scope. The only trigger for any fallback. | A task failure (timeout, agent error) |
+| **Fallback chain** | The ordered targets a run may move to when its target cannot serve; none repeats. A skill's `fallback:` or, for chat, `RECLAW_CHAT_FALLBACK`. | The `session-invalid` fresh retry on the same target |
+| **Chat fallback** | Chat's fallback chain. On the conversation's own backend it resumes the session; on another it starts fresh, and its commit moves the lineage there until `/new`. | A skill's `fallback:` |
+| **Fallback notice** | The `⚠️ Fallback: ran on <target> — <reason>` line above an answer the fallback produced. | A dead-letter message |
 
 ## Agent runs (process containment)
 

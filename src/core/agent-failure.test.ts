@@ -19,7 +19,8 @@ describe('classifyAgentDiagnostic', () => {
     ['invalid API key', 'provider-authentication'],
     ['overloaded_error', 'provider-unavailable'],
     ['503 service unavailable', 'provider-unavailable'],
-    ['unknown model deepseek-future', 'configuration'],
+    ['unknown model deepseek-future', 'model-unavailable'],
+    ['unknown provider nosuch', 'configuration'],
     ['unrecognized backend failure', 'backend-reported'],
     // Real diagnostics from Reclaw logs/transcripts. Claude's says "session" but is a quota,
     // never an invalid conversation session.
@@ -29,6 +30,19 @@ describe('classifyAgentDiagnostic', () => {
     ],
     ["You've hit your weekly limit · resets Oct 21, 9am", 'provider-quota-exhausted'],
     ['Codex error: The usage limit has been reached', 'provider-quota-exhausted'],
+    // Claude (2026-12-14, 2026-12-21) and Copilot through Pi, for a model they do not serve.
+    [
+      "There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it. Run --model to pick a different model.",
+      'model-unavailable',
+    ],
+    [
+      'github-copilot API error (400): {"message":"The requested model is not supported.","code":"model_not_supported","param":"model","type":"invalid_request_error"}',
+      'model-unavailable',
+    ],
+    [
+      "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings",
+      'provider-billing',
+    ],
     ['Connection error.', 'provider-unavailable'],
     ['Request timed out.', 'provider-unavailable'],
     [
@@ -93,6 +107,7 @@ describe('agentFailurePolicy', () => {
     ['provider-quota-exhausted', false, false],
     ['provider-authentication', false, false],
     ['provider-billing', false, false],
+    ['model-unavailable', false, false],
     ['configuration', false, false],
     ['protocol', false, false],
     ['session-invalid', false, true],

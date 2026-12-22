@@ -2,7 +2,14 @@ import { parseExpression } from 'cron-parser';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { SKILL_ENVIRONMENT_VARIABLES } from './agent-environment.js';
-import { type AgentTarget, makeAgentTarget } from './model-selection.js';
+import { primaryTarget } from './backend-fallback.js';
+import {
+  type AgentTarget,
+  type FallbackChain,
+  makeAgentTarget,
+  makeFallbackChain,
+  sameTarget,
+} from './model-selection.js';
 import {
   type AgentBackendName,
   type Result,
@@ -14,6 +21,13 @@ import {
 } from './types.js';
 
 // ─── Zod Schema ───────────────────────────────────────────────────────────────
+
+// `pi` or `{ backend: claude, model: sonnet }`
+const FallbackTargetSchema = z.union([
+  z.enum(['claude', 'pi']).transform((backend) => ({ backend, model: undefined })),
+  z.object({ backend: z.enum(['claude', 'pi']), model: z.string().optional() }).strict(),
+]);
+type RawFallbackTarget = z.output<typeof FallbackTargetSchema>;
 
 const SkillConfigSchema = z
   .object({
@@ -58,11 +72,11 @@ const SkillConfigSchema = z
     timeout: z.number().int().positive().optional(),
     backend: z.enum(['claude', 'pi']).optional(),
     model: z.string().optional(),
-    // `fallback: pi` or `fallback: { backend: claude, model: sonnet }`
+    // One target, or a list tried in order: `fallback: [{ backend: claude, model: sonnet }, pi]`
     fallback: z
       .union([
-        z.enum(['claude', 'pi']),
-        z.object({ backend: z.enum(['claude', 'pi']), model: z.string().optional() }).strict(),
+        FallbackTargetSchema.transform((target) => [target]),
+        z.array(FallbackTargetSchema).min(1),
       ])
       .optional(),
     environment: z.array(z.enum(SKILL_ENVIRONMENT_VARIABLES)).default([]),
@@ -128,16 +142,31 @@ function parsePromptTemplate(
 }
 
 function parseFallback(
-  primary: AgentBackendName | undefined,
-  raw: AgentBackendName | { backend: AgentBackendName; model?: string | undefined } | undefined,
-): Result<AgentTarget | undefined, string> {
+  primary: SkillAgent,
+  raw: readonly RawFallbackTarget[] | undefined,
+): Result<FallbackChain | undefined, string> {
   if (raw === undefined) return ok(undefined);
-  const { backend, model } = typeof raw === 'string' ? { backend: raw, model: undefined } : raw;
-  if (backend === primary) {
-    return err(`fallback: must name a different backend than "backend: ${primary}"`);
+  const targets: AgentTarget[] = [];
+  for (const entry of raw) {
+    const target = parseFallbackTarget(primary, entry);
+    if (!target.ok) return target;
+    targets.push(target.value);
   }
+  const chain = makeFallbackChain(targets);
+  return chain.ok ? chain : err(`fallback: ${chain.error}`);
+}
+
+/** One entry of the chain. An entry equal to an explicit primary could never run. */
+function parseFallbackTarget(
+  primary: SkillAgent,
+  { backend, model }: RawFallbackTarget,
+): Result<AgentTarget, string> {
   const target = parseAgentTarget(backend, model);
-  return target.ok ? target : err(`fallback.${target.error}`);
+  if (!target.ok) return err(`fallback.${target.error}`);
+  return primary.backend !== undefined &&
+    sameTarget(primaryTarget(primary, primary.backend), target.value)
+    ? err("fallback: names the skill's own backend and model")
+    : target;
 }
 
 /**
@@ -218,7 +247,7 @@ function assembleSkillConfig(
   if (!agent.ok) {
     return err(`Skill config validation failed in "${filePath}": ${agent.error}`);
   }
-  const fallback = parseFallback(data.backend, data.fallback);
+  const fallback = parseFallback(agent.value, data.fallback);
   if (!fallback.ok) {
     return err(`Skill config validation failed in "${filePath}": ${fallback.error}`);
   }
