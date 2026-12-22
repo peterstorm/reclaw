@@ -8,6 +8,7 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import fs from 'node:fs/promises';
+import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
 import type { ClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import type { ScheduledJob, SkillConfig, SkillRegistry } from '../core/types.js';
@@ -433,7 +434,7 @@ describe('handleScheduledJob', () => {
   const sonnetWithPiFallback = makeSkillConfig({
     backend: 'claude',
     model: 'sonnet' as ClaudeModel,
-    fallback: { backend: 'pi' },
+    fallback: fallbackChain({ backend: 'pi' }),
   });
   const twoRuns = (...results: AgentResult[]) => {
     const fn = vi.fn();
@@ -558,7 +559,7 @@ describe('handleScheduledJob', () => {
       { ok: true, output: 'Briefing', sessionId: 'c-sess', durationMs: 1 },
     );
     const skill = makeSkillConfig({
-      fallback: { backend: 'claude', model: 'sonnet' as ClaudeModel },
+      fallback: fallbackChain({ backend: 'claude', model: 'sonnet' as ClaudeModel }),
     });
 
     const result = await handleScheduledJob(makeScheduledJob(), {

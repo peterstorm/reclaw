@@ -4,6 +4,7 @@ vi.mock('node:fs/promises', () => ({
   default: { readFile: vi.fn().mockResolvedValue(''), unlink: vi.fn() },
 }));
 
+import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
 import type { ConversationLineage } from '../core/session.js';
 import {
   STOPPED_BEFORE_REPLY,
@@ -161,7 +162,7 @@ describe('handleChatJob — the stop button', () => {
         deps.turnStops.stop(job.chatId, turnOf(tg));
         return answered('');
       }),
-      config: makeAppConfig({ chatFallback: { backend: 'pi' } }),
+      config: makeAppConfig({ chatFallback: fallbackChain({ backend: 'pi' }) }),
     };
 
     const outcome = await handleChatJob(job, deps);

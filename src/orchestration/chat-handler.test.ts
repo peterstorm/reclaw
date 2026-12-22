@@ -9,6 +9,7 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import fs from 'node:fs/promises';
+import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
 import { fallbackNotice } from '../core/backend-fallback.js';
 import { makeClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
@@ -1009,11 +1010,12 @@ describe('handleChatJob chat fallback', () => {
     readonly sessionId: AgentSessionId | null;
     readonly results: readonly AgentResult[];
     readonly chatFallback?: AppConfig['chatFallback'];
+    readonly backend?: 'claude' | 'pi';
   }) => {
     const conversation = {
       generation: 3 as ConversationGeneration,
       revision: 5 as ConversationRevision,
-      backend: 'pi' as const,
+      backend: params.backend ?? 'pi',
       sessionId: params.sessionId,
     };
     const sessionStore = makeSessionStore();
@@ -1048,7 +1050,7 @@ describe('handleChatJob chat fallback', () => {
     const { outcome, calls, sessionStore } = await runTurn({
       sessionId: null,
       results: [{ ok: false, failure: unreachable }, answered('Here I am.', 'claude-1')],
-      chatFallback: { backend: 'claude' },
+      chatFallback: fallbackChain({ backend: 'claude' }),
     });
 
     expect(calls.map((c) => c.backend)).toEqual(['pi', 'claude']);
@@ -1079,7 +1081,7 @@ describe('handleChatJob chat fallback', () => {
     const { calls } = await runTurn({
       sessionId: null,
       results: [{ ok: false, failure: unreachable }, answered('ok', 'claude-1')],
-      chatFallback: { backend: 'claude', model: sonnet.value },
+      chatFallback: fallbackChain({ backend: 'claude', model: sonnet.value }),
     });
 
     expect(calls[1]?.modelSelection).toEqual({ model: 'sonnet' });
@@ -1092,7 +1094,7 @@ describe('handleChatJob chat fallback', () => {
     const { outcome, calls } = await runTurn({
       sessionId: piSession.value,
       results: [{ ok: false, failure: unreachable }, answered('Fresh answer.', 'claude-1')],
-      chatFallback: { backend: 'claude' },
+      chatFallback: fallbackChain({ backend: 'claude' }),
     });
 
     expect(calls[0]).toMatchObject({ backend: 'pi', resumeSessionId: 'pi-session' });
@@ -1114,7 +1116,7 @@ describe('handleChatJob chat fallback', () => {
         { ok: false, failure: unreachable },
         answered('Claude here.', 'claude-1'),
       ],
-      chatFallback: { backend: 'claude' },
+      chatFallback: fallbackChain({ backend: 'claude' }),
     });
 
     expect(calls.map((c) => [c.backend, c.resumeSessionId])).toEqual([
@@ -1140,7 +1142,7 @@ describe('handleChatJob chat fallback', () => {
     const { outcome, calls } = await runTurn({
       sessionId: null,
       results: [{ ok: false, failure: timeout }],
-      chatFallback: { backend: 'claude' },
+      chatFallback: fallbackChain({ backend: 'claude' }),
     });
 
     expect(outcome).toEqual({ kind: 'failed', failure: timeout });
@@ -1159,7 +1161,7 @@ describe('handleChatJob chat fallback', () => {
         { ok: false, failure: unreachable },
         { ok: false, failure: quota },
       ],
-      chatFallback: { backend: 'claude' },
+      chatFallback: fallbackChain({ backend: 'claude' }),
     });
 
     expect(outcome).toEqual({ kind: 'failed', failure: quota });
@@ -1170,7 +1172,7 @@ describe('handleChatJob chat fallback', () => {
     const { outcome, calls } = await runTurn({
       sessionId: null,
       results: [answered('pi answer', 'pi-1')],
-      chatFallback: { backend: 'claude' },
+      chatFallback: fallbackChain({ backend: 'claude' }),
     });
 
     expect(calls).toHaveLength(1);
@@ -1182,11 +1184,38 @@ describe('handleChatJob chat fallback', () => {
     });
   });
 
+  it('resumes the conversation on another Claude model when its own is refused', async () => {
+    const session = makeAgentSessionId('claude-session');
+    if (!session.ok) throw new Error(session.error);
+    const refused = {
+      kind: 'model-unavailable',
+      backend: 'claude',
+      detail: "There's an issue with the selected model",
+    } as const;
+    const sonnet = makeClaudeModel('sonnet');
+    if (!sonnet.ok) throw new Error(sonnet.error);
+    const { outcome, calls } = await runTurn({
+      backend: 'claude',
+      sessionId: session.value,
+      results: [{ ok: false, failure: refused }, answered('Still with you.', 'claude-session')],
+      chatFallback: fallbackChain({ backend: 'claude', model: sonnet.value }, { backend: 'pi' }),
+    });
+
+    expect(calls.map((c) => [c.backend, c.modelSelection?.model, c.resumeSessionId])).toEqual([
+      ['claude', undefined, 'claude-session'],
+      ['claude', 'sonnet', 'claude-session'],
+    ]);
+    expect(outcome).toMatchObject({ kind: 'completed', sessionBackend: 'claude' });
+    if (outcome.kind !== 'completed') throw new Error('Expected a completed outcome');
+    expect(outcome.response).toContain('ran on claude (sonnet)');
+    expect(outcome.response).not.toContain('did not carry over');
+  });
+
   it('never falls back onto the backend that just failed', async () => {
     const { outcome, calls } = await runTurn({
       sessionId: null,
       results: [{ ok: false, failure: unreachable }],
-      chatFallback: { backend: 'pi' },
+      chatFallback: fallbackChain({ backend: 'pi' }),
     });
 
     expect(outcome).toEqual({ kind: 'failed', failure: unreachable });

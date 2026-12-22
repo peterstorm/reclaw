@@ -43,6 +43,15 @@ export type AgentFailure =
       readonly detail: string;
     }
   | {
+      /**
+       * The provider refuses the requested model: unknown, retired, or not on this plan.
+       * It says nothing about the backend's other models.
+       */
+      readonly kind: 'model-unavailable';
+      readonly backend: string;
+      readonly detail: string;
+    }
+  | {
       readonly kind: 'configuration';
       readonly backend: string;
       readonly detail: string;
@@ -98,6 +107,7 @@ export const normalizeAgentFailureDetail = (detail: string): string => {
 type DiagnosticKind = Extract<
   AgentFailure['kind'],
   | 'provider-quota-exhausted'
+  | 'model-unavailable'
   | 'session-invalid'
   | 'provider-billing'
   | 'provider-rate-limited'
@@ -138,6 +148,17 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
     kind: 'provider-quota-exhausted',
     matches: mentionsAny(['hit your', 'usage limit', 'weekly limit', 'out of extra usage']),
   },
+  // Before session-invalid: wording about an unknown model must never discard a session.
+  {
+    kind: 'model-unavailable',
+    matches: mentionsAny([
+      'issue with the selected model',
+      'requested model is not supported',
+      'model_not_supported',
+      'unknown model',
+      'model not found',
+    ]),
+  },
   {
     kind: 'session-invalid',
     matches: (lower) => mentionsSession(lower) && invalidatesSession(lower),
@@ -149,6 +170,8 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
       'insufficient credit',
       'billing limit',
       'payment required',
+      'payment is past due',
+      "can't use your claude subscription",
       'quota is permanently',
     ]),
   },
@@ -201,13 +224,12 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
   {
     kind: 'configuration',
     matches: mentionsAny([
-      'unknown model',
-      'model not found',
       'unknown provider',
       'provider not found',
       'missing api key',
-      'command not found',
-      'enoent',
+      // systemd-run's words for a missing agent CLI. A bare ENOENT is not listed: a run also
+      // reports it for a file its own task could not find.
+      'failed to find executable',
     ]),
   },
 ];
@@ -246,6 +268,7 @@ export function agentFailurePolicy(failure: AgentFailure): AgentFailurePolicy {
       { kind: 'provider-quota-exhausted' },
       { kind: 'provider-authentication' },
       { kind: 'provider-billing' },
+      { kind: 'model-unavailable' },
       { kind: 'configuration' },
       { kind: 'protocol' },
       () => ({ retryable: false, mayRetryWithoutSession: false }),
@@ -298,6 +321,10 @@ export function formatAgentFailure(failure: AgentFailure): string {
     .with(
       { kind: 'provider-billing' },
       (item) => `${item.backend} provider billing rejected the request: ${item.detail}`,
+    )
+    .with(
+      { kind: 'model-unavailable' },
+      (item) => `${item.backend} cannot use the requested model: ${item.detail}`,
     )
     .with(
       { kind: 'configuration' },

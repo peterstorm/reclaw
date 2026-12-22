@@ -3,14 +3,14 @@ import { join } from 'node:path';
 import type { Redis } from 'ioredis';
 import { formatAgentFailure } from './core/agent-failure.js';
 import { createAsyncMutex } from './core/async-mutex.js';
-import { describeChatFallback } from './core/backend-fallback.js';
+import { describeChatFallback, skillsWithInertFallback } from './core/backend-fallback.js';
 import {
   type ServiceModelSelections,
   resolveModelSelection,
   scheduledModelSelections,
 } from './core/model-selection.js';
 import { makeTelegramUserId } from './core/types.js';
-import type { Result, ScheduledJob, TelegramUserId } from './core/types.js';
+import type { Result, ScheduledJob, SkillId, TelegramUserId } from './core/types.js';
 import type {
   AgentBackend,
   AgentOptions,
@@ -268,6 +268,7 @@ type AgentRunnerConfig = Pick<
   AppConfig,
   | 'agentBackend'
   | 'agentContainment'
+  | 'claudeModel'
   | 'piProvider'
   | 'piModel'
   | 'piScheduledModel'
@@ -313,7 +314,7 @@ async function createAgentRunners(
       ];
     };
 
-  const serviceSelections = piModelSelections(config);
+  const serviceSelections = serviceModelSelections(config);
   const scheduledSelections = scheduledModelSelections(serviceSelections, config.piScheduledModel);
   const run = injected.runAgentFn ?? runAgent;
   const runStreaming = injected.runAgentStreamingFn ?? runAgentStreaming;
@@ -326,16 +327,24 @@ async function createAgentRunners(
   };
 }
 
-/** The service-wide Pi defaults (RECLAW_PI_PROVIDER / RECLAW_PI_MODEL); empty when neither is set. */
-function piModelSelections(
-  config: Pick<AppConfig, 'piProvider' | 'piModel'>,
+/**
+ * The service-wide defaults per backend: RECLAW_CLAUDE_MODEL, and RECLAW_PI_PROVIDER /
+ * RECLAW_PI_MODEL. A backend with nothing set is absent and uses its CLI's own default.
+ */
+function serviceModelSelections(
+  config: Pick<AppConfig, 'claudeModel' | 'piProvider' | 'piModel'>,
 ): ServiceModelSelections {
-  if (config.piProvider === undefined && config.piModel === undefined) return {};
+  const { claudeModel, piProvider, piModel } = config;
   return {
-    pi: {
-      ...(config.piProvider !== undefined ? { provider: config.piProvider } : {}),
-      ...(config.piModel !== undefined ? { model: config.piModel } : {}),
-    },
+    ...(claudeModel !== undefined ? { claude: { model: claudeModel } } : {}),
+    ...(piProvider !== undefined || piModel !== undefined
+      ? {
+          pi: {
+            ...(piProvider !== undefined ? { provider: piProvider } : {}),
+            ...(piModel !== undefined ? { model: piModel } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -416,7 +425,7 @@ async function buildComponents(
     queues.isScheduledJobKnown,
     queues.isScheduledJobCompleted,
   );
-  reconcileOnRegistryChange(skillWatcher, scheduler);
+  reconcileOnRegistryChange(skillWatcher, scheduler, config.agentBackend);
   return {
     telegram,
     queues,
@@ -499,12 +508,28 @@ async function quotaTrackerOn(redis: Redis): Promise<QuotaTracker> {
   return createQuotaTracker(client);
 }
 
-function reconcileOnRegistryChange(skillWatcher: SkillWatcher, scheduler: CronScheduler): void {
+/**
+ * On every (re)load, reconcile the cron schedule and name the skills an outage of their
+ * backend would stop even though they declare a fallback. The registry changes once per
+ * file at startup, so only skills not named since the last change are logged.
+ */
+function reconcileOnRegistryChange(
+  skillWatcher: SkillWatcher,
+  scheduler: CronScheduler,
+  serviceBackend: AppConfig['agentBackend'],
+): void {
+  let knownInert: readonly SkillId[] = [];
   skillWatcher.onRegistryChange((registry) => {
     try {
       scheduler.reconcile(registry);
     } catch (err: unknown) {
       console.error('[main] Failed to reconcile scheduler:', err);
+    }
+    const inert = skillsWithInertFallback(registry.values(), serviceBackend);
+    const newlyInert = inert.filter((id) => !knownInert.includes(id));
+    knownInert = inert;
+    if (newlyInert.length > 0) {
+      console.warn(`[main] Skills with no fallback on another backend: ${newlyInert.join(', ')}`);
     }
   });
 }

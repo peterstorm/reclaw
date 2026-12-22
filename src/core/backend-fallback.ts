@@ -1,67 +1,122 @@
 import { match } from 'ts-pattern';
 import { type AgentFailure, formatAgentFailure } from './agent-failure.js';
-import type { AgentTarget } from './model-selection.js';
-import type { AgentBackendName } from './types.js';
+import {
+  type AgentTarget,
+  type FallbackChain,
+  describeTarget,
+  sameTarget,
+} from './model-selection.js';
+import type { AgentBackendName, SkillAgent, SkillConfig } from './types.js';
 
 /**
- * True when a failure says the BACKEND cannot serve right now (quota spent, rate limited,
- * unreachable, credentials or binary broken) — as opposed to the TASK failing. Only the
- * former is worth rerunning elsewhere: a timeout or a mid-task error would most likely
- * repeat on the other backend, at double the cost.
+ * How far a failure reaches:
+ * - `task`: this run failed; it would most likely fail elsewhere too, at double the cost.
+ * - `model`: the provider refuses this model; another model on the same backend can serve.
+ * - `backend`: nothing on this backend can serve right now (quota spent, rate limited,
+ *   unreachable, credentials or binary broken).
  */
-export function backendCannotServe(failure: AgentFailure): boolean {
+export type FailureScope = 'task' | 'model' | 'backend';
+
+export function failureScope(failure: AgentFailure): FailureScope {
   return match(failure)
+    .returnType<FailureScope>()
     .with(
       { kind: 'provider-quota-exhausted' },
       { kind: 'provider-rate-limited' },
       { kind: 'provider-unavailable' },
       { kind: 'provider-authentication' },
       { kind: 'provider-billing' },
+      { kind: 'configuration' },
       { kind: 'spawn' },
-      () => true,
+      () => 'backend',
     )
+    .with({ kind: 'model-unavailable' }, () => 'model')
     .with(
       { kind: 'timeout' },
       { kind: 'session-invalid' },
-      { kind: 'configuration' },
       { kind: 'input-write' },
       { kind: 'output-read' },
       { kind: 'process-exit' },
       { kind: 'protocol' },
       { kind: 'backend-reported' },
-      () => false,
+      () => 'task',
     )
     .exhaustive();
 }
 
+/** A run that failed, and the target it failed on. */
+export type FailedAttempt = {
+  readonly target: AgentTarget;
+  readonly failure: AgentFailure;
+};
+
+/** Whether a failed attempt already tells us `candidate` cannot serve either. */
+function rulesOut({ target, failure }: FailedAttempt, candidate: AgentTarget): boolean {
+  return (
+    sameTarget(target, candidate) ||
+    (target.backend === candidate.backend && failureScope(failure) === 'backend')
+  );
+}
+
 /**
- * Where to rerun a skill whose run on `primary` failed, or null to keep the failure.
- * A fallback naming the backend that just failed is no fallback at all.
+ * Where to rerun after `failed` (every attempt so far, oldest first), or null to keep the last
+ * failure. The first target in the chain that no attempt rules out; never one already tried,
+ * so a run makes at most one attempt per target.
  */
 export function planFallback(
-  primary: AgentBackendName,
-  fallback: AgentTarget | undefined,
-  failure: AgentFailure,
+  failed: readonly FailedAttempt[],
+  chain: FallbackChain,
 ): AgentTarget | null {
-  if (fallback === undefined || fallback.backend === primary) return null;
-  return backendCannotServe(failure) ? fallback : null;
+  const last = failed.at(-1);
+  if (last === undefined || failureScope(last.failure) === 'task') return null;
+  return chain.find((candidate) => !failed.some((attempt) => rulesOut(attempt, candidate))) ?? null;
+}
+
+/** The target a skill runs on first: its own, or the service's AGENT_BACKEND. */
+export function primaryTarget(skill: SkillAgent, serviceBackend: AgentBackendName): AgentTarget {
+  if (skill.backend !== 'claude') return { backend: skill.backend ?? serviceBackend };
+  return skill.model === undefined
+    ? { backend: 'claude' }
+    : { backend: 'claude', model: skill.model };
+}
+
+/** Whether some fallback is on another backend, so an outage of `primary` can be answered. */
+function survivesOutageOf(primary: AgentBackendName, chain: FallbackChain): boolean {
+  return chain.some((target) => target.backend !== primary);
+}
+
+/**
+ * Skills that declare a fallback but none on another backend than the one they run on, so an
+ * outage of that backend stops them. Depends on AGENT_BACKEND, which the skill parser cannot
+ * see. A skill with no fallback at all chose that, and is not listed.
+ */
+export function skillsWithInertFallback(
+  skills: Iterable<SkillConfig>,
+  serviceBackend: AgentBackendName,
+): readonly SkillConfig['id'][] {
+  return [...skills]
+    .filter(
+      (skill) =>
+        skill.fallback !== undefined &&
+        !survivesOutageOf(primaryTarget(skill, serviceBackend).backend, skill.fallback),
+    )
+    .map((skill) => skill.id);
 }
 
 const NOTICE_REASON_MAX = 160;
 
-/** One line telling the reader this answer came from the fallback, and why. */
+/** One line telling the reader this answer came from a fallback, and why the primary did not serve. */
 export function fallbackNotice(failure: AgentFailure, used: AgentTarget): string {
   const reason = formatAgentFailure(failure);
   const short =
     reason.length > NOTICE_REASON_MAX ? `${reason.slice(0, NOTICE_REASON_MAX - 1)}…` : reason;
-  return `⚠️ Fallback: ran on ${used.backend} — ${short}`;
+  return `⚠️ Fallback: ran on ${describeTarget(used)} — ${short}`;
 }
 
 /**
- * The notice for a chat turn the fallback answered. A fallback run is always fresh — a
- * session cannot be resumed on another backend — so when the turn was continuing a
- * conversation, the reader is told its earlier context did not come along, and how to
- * get back to it once `primary` serves again.
+ * The notice for a chat turn a fallback answered. A session cannot be resumed on another
+ * backend, so when a turn that was continuing a conversation moved to one, the reader is told
+ * its earlier context did not come along, and how to get back to it once `primary` serves again.
  */
 export function chatFallbackNotice(
   failure: AgentFailure,
@@ -70,24 +125,18 @@ export function chatFallbackNotice(
   wasResuming: boolean,
 ): string {
   const notice = fallbackNotice(failure, used);
-  return wasResuming
+  return wasResuming && used.backend !== primary
     ? `${notice}\n_The earlier conversation did not carry over. Reply to one of its messages to continue it on ${primary}._`
     : notice;
 }
 
-/** The startup line naming the chat fallback, so an inert or missing one is visible in the log. */
-export function describeChatFallback(
-  primary: AgentBackendName,
-  fallback: AgentTarget | undefined,
-): string {
-  if (fallback === undefined) return '[main] Chat fallback: none';
-  const target =
-    fallback.backend === 'claude' && fallback.model !== undefined
-      ? `claude (${fallback.model})`
-      : fallback.backend;
-  return fallback.backend === primary
-    ? `[main] Chat fallback: ${target} — inert, same as AGENT_BACKEND`
-    : `[main] Chat fallback: ${target}`;
+/** The startup line naming the chat fallback, so a missing or inert one is visible in the log. */
+export function describeChatFallback(primary: AgentBackendName, chain: FallbackChain): string {
+  if (chain.length === 0) return '[main] Chat fallback: none';
+  const line = `[main] Chat fallback: ${chain.map(describeTarget).join(', then ')}`;
+  return survivesOutageOf(primary, chain)
+    ? line
+    : `${line} — inert when ${primary} is down: no fallback on another backend`;
 }
 
 /** The delivered text: the fallback notice, if any, above the answer. */

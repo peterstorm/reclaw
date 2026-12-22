@@ -173,8 +173,12 @@ describe('parseSkillConfig', () => {
   });
 
   it.each([
-    ['fallback: pi', { backend: 'pi' }],
-    ['fallback: { backend: pi }', { backend: 'pi' }],
+    ['fallback: pi', [{ backend: 'pi' }]],
+    ['fallback: { backend: pi }', [{ backend: 'pi' }]],
+    [
+      'fallback: [{ backend: claude, model: haiku }, pi]',
+      [{ backend: 'claude', model: 'haiku' }, { backend: 'pi' }],
+    ],
   ])('parses %s on a Claude skill', (field, expected) => {
     const r = parseSkillConfig(
       `name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: claude\nmodel: sonnet\n${field}`,
@@ -190,11 +194,18 @@ describe('parseSkillConfig', () => {
       '/skills/test-skill.yaml',
     );
     expect(r.ok).toBe(true);
-    if (r.ok) expect(r.value.fallback).toEqual({ backend: 'claude', model: 'sonnet' });
+    if (r.ok) expect(r.value.fallback).toEqual([{ backend: 'claude', model: 'sonnet' }]);
   });
 
   it.each([
-    ['the same backend as the primary', 'backend: claude\nfallback: claude', 'different backend'],
+    ['the skill’s own backend', 'backend: claude\nfallback: claude', 'own backend and model'],
+    [
+      'the skill’s own backend and model later in the list',
+      'backend: claude\nmodel: sonnet\nfallback: [pi, { backend: claude, model: sonnet }]',
+      'own backend and model',
+    ],
+    ['a repeated target', 'fallback: [pi, pi]', 'names pi more than once'],
+    ['an empty list', 'fallback: []', 'fallback'],
     [
       'a model on a Pi fallback',
       'backend: claude\nfallback: { backend: pi, model: glm }',

@@ -446,7 +446,7 @@ timeout: 600                      # optional SECONDS. OMIT to inherit SCHEDULED_
 dependsOn: garmin-sync            # optional — run after this skill completes; requires schedule: null
 backend: claude                   # optional — 'claude' or 'pi'; omit to use AGENT_BACKEND
 model: sonnet                     # optional — Claude --model alias/id; ONLY with backend: claude
-fallback: pi                      # optional — or { backend: claude, model: sonnet }; see below
+fallback: [{ backend: claude, model: sonnet }, pi]  # optional — one target or an ordered list; see below
 promptTemplate: |                 # required — {{variable}} interpolation, see below
   {{scheduledPreamble}}
   ...
@@ -457,16 +457,18 @@ Key facts that bite people:
 - **The skill `id` is the filename** (minus `.yaml`), not a field. An `id:` key is permitted only if it *matches* the filename (validated) — otherwise the parse fails. Don't add one.
 - **`timeout` is seconds and is a ceiling, not an extension.** Setting it *lowers* the cap from the 20-minute default. Omit it for anything heavy. (A schema default used to silently cap field-less skills at 120s; that was fixed — omitting now correctly inherits the 20-minute `SCHEDULED_TIMEOUT_MS`.)
 - **`dependsOn` needs `schedule: null`.** A skill can't both be cron-scheduled and be a dependent. Chains cascade (`A → B → C`) and are restart-safe via completion markers.
-- **`model` requires `backend: claude`.** It becomes `claude --model <value>` (`src/core/model-selection.ts`); without it, Claude runs use the CLI default (`~/.claude/settings.json` `model`), so changing your interactive `/model` default changes every unpinned skill. A model with no `backend`, or with `backend: pi`, fails the parse: Pi's model is service-wide (`RECLAW_PI_MODEL`), and that variable only ever applies to Pi runs. A reply to a skill's message resumes its session, and `claude --resume` keeps the session's model, so the conversation stays on the pinned model.
-- **`fallback` reruns the skill once on the other backend — only when the primary backend cannot serve:**
-  - **Triggers:** usage quota spent (`provider-quota-exhausted`, e.g. "You've hit your session limit"), rate limit, provider unreachable (Pi's `Connection error.`), auth, billing, or the CLI failing to spawn.
+- **`model` requires `backend: claude`.** It becomes `claude --model <value>` (`src/core/model-selection.ts`); without it, Claude runs use `RECLAW_CLAUDE_MODEL`, and if that is unset too, the CLI default (`~/.claude/settings.json` `model`), where changing your interactive `/model` default changes every unpinned skill. Full ids use hyphens (`claude-opus-5-5`); a dotted id fails the parse. A model with no `backend`, or with `backend: pi`, fails the parse: Pi's model is service-wide (`RECLAW_PI_MODEL`), and that variable only ever applies to Pi runs. A reply to a skill's message resumes its session on `RECLAW_CLAUDE_MODEL` when that is set; otherwise `claude --resume` keeps the session's model.
+- **`fallback` reruns the skill on the next target in its list — only when the one tried cannot serve:**
+  - **Backend down:** usage quota spent (`provider-quota-exhausted`, e.g. "You've hit your session limit"), rate limit, provider unreachable (Pi's `Connection error.`), auth, billing, or a missing or broken CLI. Every other target on that backend is skipped.
+  - **Model refused** (`model-unavailable`): only that target is ruled out, so another model on the same backend is tried.
   - **No fallback on task failures** such as timeouts or agent errors, because those would most likely repeat elsewhere at double the cost.
-  - **The message is marked:** it starts with `⚠️ Fallback: ran on <backend> — <reason>` (an `ALL_CLEAR` stays silent), and replies resume the fallback's session.
+  - **The message is marked:** it starts with `⚠️ Fallback: ran on <target> — <why the primary did not serve>` (an `ALL_CLEAR` stays silent), and replies resume the fallback's session.
   - **Models don't carry across:** a Claude `model:` never follows the run to Pi; Pi uses `RECLAW_PI_MODEL`.
-  - **If both backends fail,** the fallback's failure is reported, so BullMQ retries the pair.
+  - **If every target fails,** the last failure is reported and decides whether BullMQ retries the whole chain.
+  - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so when the skill loads.
 
-  The decision is pure: `src/core/backend-fallback.ts`. Current wiring: every Pi-run skill falls back to `{ backend: claude, model: sonnet }`, and the learn skills fall back to `pi`.
-- **A spent usage window is not retryable** (`agentFailurePolicy`): BullMQ's minute-scale backoff can't outlast an hours-long reset. A chat reply that hits it gets "⏳ claude is out of usage (… resets 2:50pm)" instead of "Please try again", unless the chat fallback (`RECLAW_CHAT_FALLBACK_BACKEND`, see [Sessions & multi-turn](#sessions--multi-turn)) answers it first.
+  The decision is pure: `src/core/backend-fallback.ts` (ADR 0016). Current wiring: skills that follow `AGENT_BACKEND` use `[{ backend: claude, model: sonnet }, pi]`, which works under either backend; skills pinned to `backend: pi` fall back to `{ backend: claude, model: sonnet }`.
+- **A spent usage window is not retryable** (`agentFailurePolicy`): BullMQ's minute-scale backoff can't outlast an hours-long reset. A chat reply that hits it gets "⏳ claude is out of usage (… resets 2:50pm)" instead of "Please try again", unless the chat fallback (`RECLAW_CHAT_FALLBACK`, see [Sessions & multi-turn](#sessions--multi-turn)) answers it first.
 - **`promptTemplate` variables:** `{{date}}`, `{{dayOfWeek}}`, `{{scheduledPreamble}}` (the canonical "automated job / ALL_CLEAR" contract — prefer it over hand-writing that boilerplate), `{{latitude}}`/`{{longitude}}`/`{{timezone}}`/`{{locationName}}`, and `{{workspacePath}}` (a.k.a. `{{cwd}}`). Unknown `{{vars}}` are left verbatim.
 - **Personality is not a template variable.** Every run, chat and scheduled, gets `personality.md` as its system prompt (`--append-system-prompt`); a scheduled run's ends with `Reclaw scheduled skill run: <skill-id>`. A template that still names `{{personality}}` fails to load, with an error saying so. Keeping instructions out of the prompt matters because cortex's per-prompt memory recall ranks memories against the prompt text.
 - **`ALL_CLEAR` suppression is exact-match:** a scheduled run whose trimmed output is exactly `ALL_CLEAR` sends nothing. Any stray backtick or formatting defeats it and pages the user.
@@ -489,7 +491,7 @@ A curriculum learning system over the vault (`<vault>/learning/curriculum/`): ma
 
 - **One command surface:** `bun scripts/learn.ts <status|lesson|read|round|grade|suspend|unsuspend|build-next|feynman|feynman-log|validate>` — prints JSON; refuses (exit 1, nothing written) on an unknown card/round or a corrupt log. `grade … --answer -` reads the answer from stdin (skills pass it through a quoted heredoc).
 - **State:** only the append-only `<vault>/learning/curriculum/.state/study-log.jsonl` (`STUDY_LOG_PATH`). Card schedules, reading progress and stats are a pure fold (`src/core/study-plan.ts`, ts-fsrs with fuzz off → deterministic). Models grade answers; the core decides what a grade means.
-- **Skills:** `learn-lesson` (07:00), `learn-recall` (11:30/15:30/19:30), `learn-feynman` (Sun 17:00), `curriculum-builder` (02:30, builds the next note when fewer than `buildBuffer` built topics are unread). The builder follows `AGENT_BACKEND` like every other skill, with `fallback: { backend: claude, model: sonnet }`; the three learn skills pin `backend: claude` + `model: sonnet` (grading short answers) with `fallback: pi`. A missed builder night is absorbed by the 3-topic buffer. Replies to their messages resume the skill session, which then calls `learn.ts`.
+- **Skills:** `learn-lesson` (07:00), `learn-recall` (11:30/15:30/19:30), `learn-feynman` (Sun 17:00), `curriculum-builder` (02:30, builds the next note when fewer than `buildBuffer` built topics are unread). All of them follow `AGENT_BACKEND`, with `fallback: [{ backend: claude, model: sonnet }, pi]`. A missed builder night is absorbed by the 3-topic buffer. Replies to their messages resume the skill session, which then calls `learn.ts`.
 - **Notes** are validated by `parseMasterNote` (strict format, all-or-nothing). Authoring spec: `workspace/skills/shared/master-note-guide.md`. Domain MOCs are generated: `bun scripts/curriculum-mocs.ts`.
 - **Dry-run anything** against a copy: `RECLAW_VAULT_ROOT=/tmp/vault-copy bun scripts/learn.ts …`.
 
@@ -506,7 +508,7 @@ See `docs/multi-turn-sessions.md` for the full flow. Briefly:
 5. Replying to a mapped message advances a new generation from that message's backend/session.
 6. Replied-to text/captions are bounded at ingress and included as delimited historical prompt context, whether or not a session mapping exists.
 7. Only a typed `session-invalid` failure permits one fresh retry on the same backend; it does not pre-emptively delete lineage.
-8. **Chat fallback:** with `RECLAW_CHAT_FALLBACK_BACKEND` set, a turn whose backend cannot serve (unreachable, rate limited, quota spent, auth/billing, spawn) reruns once, fresh, on the fallback — the same trigger set as a skill's `fallback:`, and never on task failures such as timeouts. The answer starts with `⚠️ Fallback: ran on <backend> — <reason>`; a turn that was resuming a session also says its earlier context did not carry over. The commit moves the conversation onto the fallback backend for the rest of the generation, so later turns resume the fallback's session; `/new` returns to `AGENT_BACKEND`, and replying to an older message still resumes its original session. ADR 0015.
+8. **Chat fallback:** with `RECLAW_CHAT_FALLBACK` set, a turn whose target cannot serve reruns on the next one in the list — the same rules as a skill's `fallback:`, and never on task failures such as timeouts. The answer starts with `⚠️ Fallback: ran on <target> — <reason>`. Another model on the same backend resumes the conversation. Another backend starts fresh: the answer says the earlier context did not carry over, and the commit moves the conversation onto that backend for the rest of the generation. `/new` returns to `AGENT_BACKEND`, and replying to an older message still resumes its original session. ADRs 0015 and 0016.
 
 ---
 
@@ -530,11 +532,12 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `GOOGLE_EMAIL` + `GOOGLE_PASSWORD`             | optional   | Fallback NotebookLM auto-login                         |
 | `GEMINI_API_KEY`                 | optional               | Used by research LLM adapter                           |
 | `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude` or `pi`             |
+| `RECLAW_CLAUDE_MODEL`           | unset                  | `claude --model` for every Claude run that names no model of its own (chat, skills, research); unset means the Claude CLI default, which your interactive `/model` changes |
 | `RECLAW_PI_PROVIDER`            | unset                  | Optional Pi `--provider`; unset means use Pi defaults  |
 | `RECLAW_PI_MODEL`               | unset                  | Optional Pi `--model` (Pi runs only); unset means use Pi defaults |
 | `RECLAW_PI_SCHEDULED_MODEL`     | unset                  | Optional Pi `--model` for **scheduled skills only** (chat keeps `RECLAW_PI_MODEL`); provider shared; unset means scheduled runs use `RECLAW_PI_MODEL` |
-| `RECLAW_CHAT_FALLBACK_BACKEND`  | unset                  | `claude` or `pi`: where a chat turn reruns when its conversation's backend cannot serve. Unset means no chat fallback; naming `AGENT_BACKEND` itself is accepted and inert (logged at startup) |
-| `RECLAW_CHAT_FALLBACK_MODEL`    | unset                  | Optional `claude --model` for the chat fallback (requires `RECLAW_CHAT_FALLBACK_BACKEND=claude`); unset means the Claude CLI default |
+| `RECLAW_CHAT_FALLBACK`          | unset                  | Where a chat turn reruns when its target cannot serve: a comma-separated list of `pi`, `claude` or `claude:<model>`, tried in order, e.g. `claude:sonnet,pi`. Unset means no chat fallback; a list only on `AGENT_BACKEND` is accepted and logged as inert at startup |
+| `RECLAW_CHAT_FALLBACK_BACKEND` + `RECLAW_CHAT_FALLBACK_MODEL` | unset | Older one-target form of `RECLAW_CHAT_FALLBACK`; setting both forms is an error |
 | `LATITUDE` / `LONGITUDE` / `TZ_NAME` (else `TZ`) / `LOCATION_NAME` | Copenhagen defaults | Weather, sun-time skills |
 
 Pi model override example for trying DeepSeek v4 Flash through reclaw:

@@ -6,11 +6,11 @@ import {
   agentFailurePolicy,
   formatAgentFailure,
 } from '../core/agent-failure.js';
-import { chatFallbackNotice, planFallback, withFallbackNotice } from '../core/backend-fallback.js';
+import { chatFallbackNotice, withFallbackNotice } from '../core/backend-fallback.js';
 import { selectExecutionConversation } from '../core/chat-conversation.js';
 import { markdownToTelegramHtml } from '../core/markdown-to-telegram.js';
 import { splitHtml } from '../core/message-splitter.js';
-import { type AgentTarget, requestedModel } from '../core/model-selection.js';
+import { type AgentTarget, describeTarget, requestedModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import { buildChatPrompt, personalityInstructions } from '../core/prompt-builder.js';
 import { type StreamState, createStreamState, processChunk } from '../core/stream-state.js';
@@ -39,6 +39,7 @@ import type {
 import type { AppConfig } from '../infra/config.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { InlineButton, TelegramAdapter } from '../infra/telegram.js';
+import { runWithFallback } from './fallback-run.js';
 import type { RunningTurn, TurnStops } from './turn-stops.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -332,9 +333,10 @@ type ChatRun = {
 };
 
 /**
- * Run the turn on its conversation; when that backend cannot serve (planFallback),
- * rerun it once, fresh, on the configured chat fallback. Task failures (timeouts,
- * agent errors) are kept: they would most likely repeat elsewhere.
+ * Run the turn on its conversation, then along the configured chat fallback while the target
+ * tried cannot serve. Task failures (timeouts, agent errors) are kept: they would most likely
+ * repeat elsewhere. A fallback on the conversation's own backend (another model) resumes the
+ * session; one on another backend starts fresh, because a session cannot cross backends.
  */
 async function runChatTurn(
   job: ChatJob,
@@ -344,67 +346,54 @@ async function runChatTurn(
   status: StatusStream,
   signal: AbortSignal | undefined,
 ): Promise<ChatRun> {
-  const first = await runOnConversation(job, deps, instructions, conversation, status, signal);
-  // A stopped turn is over: no fallback run.
-  const fallback =
-    first.ok || signal?.aborted
-      ? null
-      : planFallback(conversation.backend, deps.config.chatFallback, first.failure);
-  if (first.ok || fallback === null) {
-    return { result: first, sessionBackend: conversation.backend, notice: null };
-  }
-  console.warn(
-    `[chat] chatId=${job.chatId}: ${formatAgentFailure(first.failure)} — falling back to ${fallback.backend}`,
-  );
-  status.restart();
-  const result = await deps.runAgentStreaming(
-    chatAgentOptions(deps.config, fallback, job, instructions, undefined, signal),
-    status.onChunk,
-  );
-  logFinished(fallback.backend, job.chatId, result);
+  const { result, target, primaryFailure } = await runWithFallback({
+    primary: { backend: conversation.backend },
+    chain: deps.config.chatFallback,
+    run: (candidate) => {
+      const resumeSessionId =
+        candidate.backend === conversation.backend ? conversation.sessionId : null;
+      status.restart();
+      return runOnTarget(job, deps, instructions, candidate, resumeSessionId, status, signal);
+    },
+    label: `[chat] chatId=${job.chatId}`,
+    // A stopped turn is over: no fallback run.
+    cancelled: () => signal?.aborted === true,
+  });
+  const wasResuming = conversation.sessionId !== null;
   return {
     result,
-    sessionBackend: fallback.backend,
-    notice: chatFallbackNotice(
-      first.failure,
-      fallback,
-      conversation.backend,
-      conversation.sessionId !== null,
-    ),
+    sessionBackend: target.backend,
+    notice:
+      primaryFailure === null
+        ? null
+        : chatFallbackNotice(primaryFailure, target, conversation.backend, wasResuming),
   };
 }
 
 /**
- * Run the agent on the selected conversation. A resumed turn is retried fresh
- * only when the typed failure proves the persisted session itself is unusable;
- * provider and transport failures retain lineage and are left to the chat
- * fallback, or to BullMQ, rather than causing duplicate fresh execution.
+ * Run the agent on one target. A resumed run is retried fresh only when the
+ * typed failure proves the persisted session itself is unusable; provider and
+ * transport failures retain lineage and are left to the chat fallback, or to
+ * BullMQ, rather than causing duplicate fresh execution.
  */
-async function runOnConversation(
+async function runOnTarget(
   job: ChatJob,
   deps: ChatDeps,
   instructions: string | undefined,
-  conversation: ConversationTarget,
+  target: AgentTarget,
+  resumeSessionId: AgentSessionId | null,
   status: StatusStream,
   signal: AbortSignal | undefined,
 ): Promise<AgentResult> {
-  const isResuming = conversation.sessionId !== null;
-  const target: AgentTarget = { backend: conversation.backend };
+  const isResuming = resumeSessionId !== null;
   console.info(
-    `[chat] Running ${conversation.backend} for chatId=${job.chatId} resume=${isResuming}`,
+    `[chat] Running ${describeTarget(target)} for chatId=${job.chatId} resume=${isResuming}`,
   );
   const result = await deps.runAgentStreaming(
-    chatAgentOptions(
-      deps.config,
-      target,
-      job,
-      instructions,
-      conversation.sessionId ?? undefined,
-      signal,
-    ),
+    chatAgentOptions(deps.config, target, job, instructions, resumeSessionId ?? undefined, signal),
     status.onChunk,
   );
-  logFinished(conversation.backend, job.chatId, result);
+  logFinished(target.backend, job.chatId, result);
 
   if (
     result.ok ||

@@ -8,7 +8,10 @@ import {
   it,
   vi,
 } from 'vitest';
+import { type ClaudeModel, NO_FALLBACK } from './core/model-selection.js';
 import { makeResearchJobData } from './core/research-types.js';
+import { parseSkillConfig } from './core/skill-config.js';
+import { skillRegistryFromList } from './core/types.js';
 import {
   type ChatJob,
   type JobId,
@@ -64,6 +67,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
 };
 const AUTHORIZED_USER_ID = mockConfig.authorizedUserIds[0];
@@ -493,6 +497,28 @@ describe('bootstrap', () => {
       const registry = new Map() as SkillRegistry;
       mockSkillWatcher._triggerChange(registry);
       expect(mockScheduler.reconcile).toHaveBeenCalledWith(registry);
+    });
+
+    it('names a skill with an inert fallback once, not on every reload', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const inertWarnings = () =>
+        warn.mock.calls.filter(([line]) => String(line).includes('no fallback on another backend'));
+      const parsed = parseSkillConfig(
+        'name: x\npromptTemplate: x\npermissionProfile: scheduled\nfallback: { backend: claude, model: sonnet }',
+        'inert-skill.yaml',
+      );
+      if (!parsed.ok) throw new Error(parsed.error);
+      const inert = skillRegistryFromList([parsed.value]);
+      await bootstrap(makeDeps());
+
+      mockSkillWatcher._triggerChange(inert);
+      mockSkillWatcher._triggerChange(inert);
+      expect(inertWarnings()).toEqual([[expect.stringContaining('inert-skill')]]);
+
+      // Fixed, then broken again: worth saying again.
+      mockSkillWatcher._triggerChange(new Map());
+      mockSkillWatcher._triggerChange(inert);
+      expect(inertWarnings()).toHaveLength(2);
     });
   });
 
@@ -979,6 +1005,21 @@ describe('bootstrap', () => {
       expect(runAgentMock).toHaveBeenCalledOnce();
       expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
+    });
+
+    it('runs Claude on the service model unless the run pins its own', async () => {
+      const config = { ...piConfig, claudeModel: 'claude-opus-5-5' as ClaudeModel };
+      await runScheduledAgent(config, { backend: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        modelSelection: { model: 'claude-opus-5-5' },
+      });
+
+      runAgentMock.mockClear();
+      handleScheduledJobMock.mockClear();
+      await runScheduledAgent(config, { backend: 'claude', modelSelection: { model: 'sonnet' } });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        modelSelection: { model: 'sonnet' },
+      });
     });
 
     /** Bootstrap over `config`, then return the streaming run bootstrap hands to the chat handler. */
