@@ -1,6 +1,6 @@
 # ADR 0015: Chat Backend Fallback Moves the Conversation's Backend
 
-- Status: Accepted
+- Status: Accepted; amended by ADR 0016 (an ordered chain; a fallback on the same backend resumes)
 - Date: 2026-11-28
 - Deciders: Reclaw maintainers
 - Amends: ADR 0011 (commit CAS), ADR 0010 (fallback on typed failures)

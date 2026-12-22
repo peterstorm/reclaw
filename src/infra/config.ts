@@ -6,32 +6,53 @@ import {
   agentContainmentSchema,
   rawAgentContainment,
 } from '../core/agent-containment.js';
-import { makeAgentTarget } from '../core/model-selection.js';
+import {
+  type AgentTarget,
+  type FallbackChain,
+  makeAgentTarget,
+  makeClaudeModel,
+  makeFallbackChain,
+} from '../core/model-selection.js';
 import { type Result, err, ok } from '../core/types.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
+/** RECLAW_CLAUDE_MODEL: the model of every Claude run that names none of its own. */
+const claudeModelSchema = z.string().transform((raw, ctx) => {
+  const model = makeClaudeModel(raw);
+  if (model.ok) return model.value;
+  ctx.addIssue({ code: z.ZodIssueCode.custom, message: model.error });
+  return z.NEVER;
+});
+
 /**
- * RECLAW_CHAT_FALLBACK_BACKEND (+ optional RECLAW_CHAT_FALLBACK_MODEL, Claude only) →
- * the AgentTarget a chat turn reruns on when its conversation's backend cannot serve.
- * Unset means chat has no fallback. A target naming the primary backend is legal and
- * inert (planFallback ignores it), so flipping AGENT_BACKEND alone never fails boot.
+ * The targets a chat turn reruns on, in order, when its conversation's own target cannot
+ * serve. Empty means chat has no fallback. A chain only on the primary backend is legal
+ * (the startup log says it is inert), so flipping AGENT_BACKEND alone never fails boot.
  */
 const chatFallbackSchema = z
-  .object({ backend: z.enum(['claude', 'pi']), model: z.string().min(1).optional() })
-  .strict()
-  .transform((raw, ctx) => {
-    const target = makeAgentTarget(raw.backend, raw.model);
-    if (target.ok) return target.value;
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['model'],
-      message:
-        target.error.kind === 'model-needs-claude'
-          ? 'RECLAW_CHAT_FALLBACK_MODEL requires RECLAW_CHAT_FALLBACK_BACKEND=claude — Pi uses RECLAW_PI_MODEL'
-          : target.error.detail,
-    });
-    return z.NEVER;
+  .array(
+    z.object({ backend: z.enum(['claude', 'pi']), model: z.string().min(1).optional() }).strict(),
+  )
+  .transform((entries, ctx): FallbackChain => {
+    const reject = (message: string): never => {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+      return z.NEVER;
+    };
+    const targets: AgentTarget[] = [];
+    for (const { backend, model } of entries) {
+      const target = makeAgentTarget(backend, model);
+      if (!target.ok) {
+        return reject(
+          target.error.kind === 'model-needs-claude'
+            ? 'a chat fallback model requires the claude backend — Pi uses RECLAW_PI_MODEL'
+            : target.error.detail,
+        );
+      }
+      targets.push(target.value);
+    }
+    const chain = makeFallbackChain(targets);
+    return chain.ok ? chain.value : reject(chain.error);
   });
 
 export const AppConfigSchema = z.object({
@@ -61,10 +82,11 @@ export const AppConfigSchema = z.object({
   timezone: z.string().default('Europe/Copenhagen'),
   locationName: z.string().default('Copenhagen'),
   agentBackend: z.enum(['claude', 'pi']).default('claude'),
+  claudeModel: claudeModelSchema.optional(),
   piProvider: z.string().min(1).optional(),
   piModel: z.string().min(1).optional(),
   piScheduledModel: z.string().min(1).optional(),
-  chatFallback: chatFallbackSchema.optional(),
+  chatFallback: chatFallbackSchema.default([]),
   // Where each agent run's process tree lives (RECLAW_AGENT_CONTAINMENT and
   // friends). `systemd-scope` in production; see core/agent-containment.ts.
   agentContainment: agentContainmentSchema.default(NO_CONTAINMENT),
@@ -139,16 +161,36 @@ function parseCommaSeparatedIds(
   return ids.length > 0 ? ids : undefined;
 }
 
+type RawChatTarget = Readonly<{ backend: string | undefined; model?: string }>;
+
 /**
- * The unparsed chat fallback handed to the schema: absent when neither var is set, so
- * a model without a backend still reaches the schema and is rejected by name.
+ * The unparsed chat fallback handed to the schema: RECLAW_CHAT_FALLBACK, a comma-separated
+ * list of `backend` or `backend:model`, or the older one-target pair
+ * RECLAW_CHAT_FALLBACK_BACKEND + RECLAW_CHAT_FALLBACK_MODEL. A model without a backend still
+ * reaches the schema and is rejected there.
  */
 function rawChatFallback(
-  backend: string | undefined,
-  model: string | undefined,
-): Readonly<Record<string, unknown>> | undefined {
-  if (backend === undefined && model === undefined) return undefined;
-  return { backend, ...(model !== undefined ? { model } : {}) };
+  env: Record<string, string | undefined>,
+  errors: string[],
+): readonly RawChatTarget[] | undefined {
+  const list = parseOptionalString(env.RECLAW_CHAT_FALLBACK);
+  const backend = parseOptionalString(env.RECLAW_CHAT_FALLBACK_BACKEND);
+  const model = parseOptionalString(env.RECLAW_CHAT_FALLBACK_MODEL);
+  const hasPair = backend !== undefined || model !== undefined;
+  if (list !== undefined && hasPair) {
+    errors.push(
+      'RECLAW_CHAT_FALLBACK: replaces RECLAW_CHAT_FALLBACK_BACKEND and RECLAW_CHAT_FALLBACK_MODEL; unset those',
+    );
+    return undefined;
+  }
+  if (list !== undefined) return list.split(',').map(rawChatTarget);
+  return hasPair ? [{ backend, ...(model !== undefined ? { model } : {}) }] : undefined;
+}
+
+/** `claude:sonnet` → backend and model, split at the first colon. */
+function rawChatTarget(entry: string): RawChatTarget {
+  const [backend = '', ...model] = entry.trim().split(':');
+  return { backend, ...(model.length > 0 ? { model: model.join(':') } : {}) };
 }
 
 export function parseEnvToRaw(env: Record<string, string | undefined>): {
@@ -182,13 +224,11 @@ export function parseEnvToRaw(env: Record<string, string | undefined>): {
     timezone: env.TZ_NAME ?? env.TZ,
     locationName: env.LOCATION_NAME,
     agentBackend: env.AGENT_BACKEND || undefined,
+    claudeModel: parseOptionalString(env.RECLAW_CLAUDE_MODEL),
     piProvider: parseOptionalString(env.RECLAW_PI_PROVIDER),
     piModel: parseOptionalString(env.RECLAW_PI_MODEL),
     piScheduledModel: parseOptionalString(env.RECLAW_PI_SCHEDULED_MODEL),
-    chatFallback: rawChatFallback(
-      parseOptionalString(env.RECLAW_CHAT_FALLBACK_BACKEND),
-      parseOptionalString(env.RECLAW_CHAT_FALLBACK_MODEL),
-    ),
+    chatFallback: rawChatFallback(env, errors),
     agentContainment: rawAgentContainment({
       mode: parseOptionalString(env.RECLAW_AGENT_CONTAINMENT),
       slice: parseOptionalString(env.RECLAW_AGENT_SLICE),

@@ -1,8 +1,10 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
+  type AgentTarget,
   makeAgentTarget,
   makeClaudeModel,
+  makeFallbackChain,
   resolveModelSelection,
   scheduledModelSelections,
 } from './model-selection.js';
@@ -104,6 +106,24 @@ describe('makeAgentTarget', () => {
   });
 });
 
+describe('makeFallbackChain', () => {
+  const claude: AgentTarget = { backend: 'claude' };
+  const sonnet = makeAgentTarget('claude', 'sonnet');
+  if (!sonnet.ok) throw new Error(sonnet.error.kind);
+
+  it('keeps order, and tells two models on one backend apart', () => {
+    const chain = makeFallbackChain([sonnet.value, claude, { backend: 'pi' }]);
+    expect(chain).toEqual({ ok: true, value: [sonnet.value, claude, { backend: 'pi' }] });
+  });
+
+  it('rejects a repeated target by name', () => {
+    expect(makeFallbackChain([sonnet.value, { backend: 'pi' }, sonnet.value])).toEqual({
+      ok: false,
+      error: 'names claude (sonnet) more than once',
+    });
+  });
+});
+
 describe('makeClaudeModel', () => {
   it.each([
     'sonnet',
@@ -122,6 +142,12 @@ describe('makeClaudeModel', () => {
       expect(makeClaudeModel(raw).ok).toBe(false);
     },
   );
+
+  it('rejects a dotted Claude id, which the CLI refuses on every run', () => {
+    const parsed = makeClaudeModel('claude-opus-5.5');
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.error).toContain('hyphens');
+  });
 
   it('never accepts a value the CLI could parse as a flag or a second argument', () => {
     fc.assert(

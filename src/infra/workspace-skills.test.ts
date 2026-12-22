@@ -1,12 +1,13 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { primaryTarget } from '../core/backend-fallback.js';
 import { parseSkillConfig } from '../core/skill-config.js';
 
-// The real skill files, parsed as the runtime parses them. A scheduled skill that runs on the
-// Pi backend and declares no fallback fails the whole job when the desktop vLLM box is off
-// (EHOSTUNREACH), instead of rerunning once on Claude. The three learn skills did exactly that
-// on 2026-11-26 until they were given one.
+// The real skill files, parsed as the runtime parses them. A scheduled skill with no fallback on
+// another backend fails its whole job when the one it runs on is down: on 2026-11-26 the learn
+// skills had none while Pi's desktop was off, and after AGENT_BACKEND went back to claude every
+// `fallback: claude` was inert.
 
 const SKILLS_DIR = join(import.meta.dirname, '../../workspace/skills');
 
@@ -27,10 +28,14 @@ describe('the workspace skills', () => {
     );
   });
 
-  it.each(scheduledPromptSkills.map(({ file, skill }) => [file, skill] as const))(
-    '%s reruns on Claude when its primary backend cannot serve',
-    (_file, skill) => {
-      expect(skill.fallback).toMatchObject({ backend: 'claude' });
-    },
-  );
+  it.each(
+    scheduledPromptSkills.flatMap(({ file, skill }) =>
+      (['claude', 'pi'] as const).map((serviceBackend) => [file, serviceBackend, skill] as const),
+    ),
+  )('%s has another backend to rerun on under AGENT_BACKEND=%s', (_file, serviceBackend, skill) => {
+    const primary = primaryTarget(skill, serviceBackend);
+    expect((skill.fallback ?? []).map((target) => target.backend)).toContain(
+      primary.backend === 'claude' ? 'pi' : 'claude',
+    );
+  });
 });

@@ -9,6 +9,7 @@ import {
   makeTelegramBatchDelivery,
 } from '../core/activity.js';
 import { recurringReminderJobToWire } from '../core/job-schemas.js';
+import { NO_FALLBACK } from '../core/model-selection.js';
 import { type ResearchJobData, makeResearchJobData } from '../core/research-types.js';
 import type {
   ChatJob,
@@ -52,6 +53,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
 };
 

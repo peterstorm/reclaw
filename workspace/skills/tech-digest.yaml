@@ -1,8 +1,8 @@
 name: Daily Tech Digest
 schedule: "0 8 * * *"
 permissionProfile: scheduled
-# Pi/vLLM unreachable (desktop off) or out of quota → rerun once on Claude; the message says so.
-fallback: { backend: claude, model: sonnet }
+# Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
+fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 240
 timeout: 1200
 promptTemplate: |

@@ -54,10 +54,10 @@ function boundedDetail(error: unknown): string {
   return normalizeAgentFailureDetail(String(error));
 }
 
+/** ENOENT from the spawn itself means the executable is missing: permanent, so `configuration`. */
 function spawnFailure(backend: string, error: unknown): AgentFailure {
   const detail = boundedDetail(error);
-  const classified = classifyAgentDiagnostic(backend, detail);
-  return classified.kind === 'configuration' ? classified : { kind: 'spawn', backend, detail };
+  return { kind: /\benoent\b/i.test(detail) ? 'configuration' : 'spawn', backend, detail };
 }
 
 /**

@@ -6,8 +6,8 @@ name: Curriculum Builder
 # See vault: reclaw/skills/learning-loop.md
 schedule: "30 2 * * *"
 permissionProfile: scheduled
-# Follows AGENT_BACKEND like every other skill; Pi/vLLM unreachable or out of quota → rerun once on Claude.
-fallback: { backend: claude, model: sonnet }
+# Follows AGENT_BACKEND like every other skill; when it cannot serve → rerun on the next one listed.
+fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 300
 timeout: 3600
 promptTemplate: |

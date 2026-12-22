@@ -26,7 +26,7 @@
  *                 an interactive login, so the useful thing is advance warning.
  *
  * Only backends that can actually take reclaw down are probed: the one named by
- * AGENT_BACKEND plus any pinned by a skill's `backend:` override.
+ * AGENT_BACKEND plus any a skill runs on (`backend:`) or falls back to (`fallback:`).
  *
  * Usage:
  *   bun scripts/credential-health.ts [--dry-run]
@@ -46,7 +46,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { format as formatLog, promisify } from 'node:util';
 import type { GarminConnect } from '@gooin/garmin-connect';
-import { parse as parseYaml } from 'yaml';
+import { primaryTarget } from '../src/core/backend-fallback.js';
 import {
   type CredentialCheck,
   type CredentialsFile,
@@ -64,6 +64,7 @@ import {
   resolveNotebookLMSource,
   resolvePiProviderAuth,
 } from '../src/core/credential-health.js';
+import { parseSkillConfig } from '../src/core/skill-config.js';
 import {
   type CallResult,
   type CheckContext,
@@ -311,28 +312,27 @@ async function probeGarmin(context: CheckContext): Promise<CredentialCheck> {
 type Backend = 'claude' | 'pi';
 
 /**
- * Which backends can actually take reclaw down: the configured default plus any
- * backend a skill pins with `backend:`. Probing only these keeps the report free
- * of warnings about a backend nothing runs on, without needing a hand-maintained
- * list that would silently go stale the next time AGENT_BACKEND flips.
+ * Which backends reclaw relies on: the configured default plus every backend a
+ * skill runs on or falls back to — a fallback whose login has expired is only
+ * discovered in the outage it was meant for. Probing only these keeps the report
+ * free of warnings about a backend nothing uses, without a hand-maintained list
+ * that would silently go stale the next time AGENT_BACKEND flips.
  */
 function backendsInUse(): ReadonlySet<Backend> {
   // Mirrors config.ts: the env var is an enum with a 'claude' default, so any
   // value other than 'pi' resolves to claude.
-  const backends = new Set<Backend>([process.env.AGENT_BACKEND === 'pi' ? 'pi' : 'claude']);
+  const serviceBackend: Backend = process.env.AGENT_BACKEND === 'pi' ? 'pi' : 'claude';
+  const backends = new Set<Backend>([serviceBackend]);
 
   const skillsDir = process.env.SKILLS_DIR ?? join(REPO_ROOT, 'workspace', 'skills');
   try {
     for (const entry of readdirSync(skillsDir)) {
       if (!entry.endsWith('.yaml') && !entry.endsWith('.yml')) continue;
-      try {
-        const parsed: unknown = parseYaml(readFileSync(join(skillsDir, entry), 'utf8'));
-        if (parsed === null || typeof parsed !== 'object') continue;
-        const backend = (parsed as Record<string, unknown>).backend;
-        if (backend === 'pi' || backend === 'claude') backends.add(backend);
-      } catch {
-        // A malformed skill file is the skill loader's problem to report, not ours.
-      }
+      const skill = parseSkillConfig(readFileSync(join(skillsDir, entry), 'utf8'), entry);
+      // A malformed skill file is the skill loader's problem to report, not ours.
+      if (!skill.ok || 'script' in skill.value) continue;
+      backends.add(primaryTarget(skill.value, serviceBackend).backend);
+      for (const target of skill.value.fallback ?? []) backends.add(target.backend);
     }
   } catch {
     // No skills dir: fall back to the configured backend alone.

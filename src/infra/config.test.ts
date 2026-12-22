@@ -341,7 +341,7 @@ describe('AGENT_BACKEND config', () => {
 describe('chat fallback config', () => {
   it('is off unless RECLAW_CHAT_FALLBACK_BACKEND names one', () => {
     const result = loadConfig(VALID_ENV);
-    expect(result.ok && result.value.chatFallback).toBeUndefined();
+    expect(result.ok && result.value.chatFallback).toEqual([]);
   });
 
   it('parses a bare Claude fallback: Claude then uses its CLI default model', () => {
@@ -350,7 +350,7 @@ describe('chat fallback config', () => {
       AGENT_BACKEND: 'pi',
       RECLAW_CHAT_FALLBACK_BACKEND: 'claude',
     });
-    expect(result.ok && result.value.chatFallback).toEqual({ backend: 'claude' });
+    expect(result.ok && result.value.chatFallback).toEqual([{ backend: 'claude' }]);
   });
 
   it('parses a Claude fallback with a pinned model', () => {
@@ -359,7 +359,9 @@ describe('chat fallback config', () => {
       RECLAW_CHAT_FALLBACK_BACKEND: 'claude',
       RECLAW_CHAT_FALLBACK_MODEL: 'sonnet',
     });
-    expect(result.ok && result.value.chatFallback).toEqual({ backend: 'claude', model: 'sonnet' });
+    expect(result.ok && result.value.chatFallback).toEqual([
+      { backend: 'claude', model: 'sonnet' },
+    ]);
   });
 
   it('treats blank values as unset', () => {
@@ -368,7 +370,7 @@ describe('chat fallback config', () => {
       RECLAW_CHAT_FALLBACK_BACKEND: '  ',
       RECLAW_CHAT_FALLBACK_MODEL: '',
     });
-    expect(result.ok && result.value.chatFallback).toBeUndefined();
+    expect(result.ok && result.value.chatFallback).toEqual([]);
   });
 
   it('accepts a fallback naming the primary backend: inert, so flipping AGENT_BACKEND never fails boot', () => {
@@ -377,15 +379,29 @@ describe('chat fallback config', () => {
       AGENT_BACKEND: 'claude',
       RECLAW_CHAT_FALLBACK_BACKEND: 'claude',
     });
-    expect(result.ok && result.value.chatFallback).toEqual({ backend: 'claude' });
+    expect(result.ok && result.value.chatFallback).toEqual([{ backend: 'claude' }]);
+  });
+
+  it('parses RECLAW_CHAT_FALLBACK as an ordered list', () => {
+    const result = loadConfig({ ...VALID_ENV, RECLAW_CHAT_FALLBACK: 'claude:sonnet, pi' });
+    expect(result.ok && result.value.chatFallback).toEqual([
+      { backend: 'claude', model: 'sonnet' },
+      { backend: 'pi' },
+    ]);
   });
 
   it.each([
-    [{ RECLAW_CHAT_FALLBACK_BACKEND: 'openai' }, 'chatFallback.backend'],
-    [{ RECLAW_CHAT_FALLBACK_MODEL: 'sonnet' }, 'chatFallback.backend'],
+    [{ RECLAW_CHAT_FALLBACK: 'pi,' }, 'chatFallback.1.backend'],
+    [{ RECLAW_CHAT_FALLBACK: 'pi:glm' }, 'requires the claude backend'],
+    [{ RECLAW_CHAT_FALLBACK: 'claude:' }, 'chatFallback.0.model'],
+    [{ RECLAW_CHAT_FALLBACK: 'claude:claude-opus-5.5' }, 'hyphens'],
+    [{ RECLAW_CHAT_FALLBACK: 'pi,pi' }, 'names pi more than once'],
+    [{ RECLAW_CHAT_FALLBACK: 'pi', RECLAW_CHAT_FALLBACK_BACKEND: 'claude' }, 'unset those'],
+    [{ RECLAW_CHAT_FALLBACK_BACKEND: 'openai' }, 'chatFallback.0.backend'],
+    [{ RECLAW_CHAT_FALLBACK_MODEL: 'sonnet' }, 'chatFallback.0.backend'],
     [
       { RECLAW_CHAT_FALLBACK_BACKEND: 'pi', RECLAW_CHAT_FALLBACK_MODEL: 'glm' },
-      'RECLAW_CHAT_FALLBACK_MODEL requires RECLAW_CHAT_FALLBACK_BACKEND=claude',
+      'requires the claude backend',
     ],
     [
       { RECLAW_CHAT_FALLBACK_BACKEND: 'claude', RECLAW_CHAT_FALLBACK_MODEL: '--yolo' },
@@ -443,5 +459,23 @@ describe('agent containment config', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain('RECLAW_AGENT_RUNTIME_MAX_SEC');
+  });
+});
+
+describe('RECLAW_CLAUDE_MODEL', () => {
+  it('is unset by default, blank counts as unset', () => {
+    const result = loadConfig({ ...VALID_ENV, RECLAW_CLAUDE_MODEL: ' ' });
+    expect(result.ok && result.value.claudeModel).toBeUndefined();
+  });
+
+  it('parses a Claude model id', () => {
+    const result = loadConfig({ ...VALID_ENV, RECLAW_CLAUDE_MODEL: 'claude-opus-5-5' });
+    expect(result.ok && result.value.claudeModel).toBe('claude-opus-5-5');
+  });
+
+  it('refuses to start on an id the Claude CLI rejects', () => {
+    const result = loadConfig({ ...VALID_ENV, RECLAW_CLAUDE_MODEL: 'claude-opus-5.5' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain('claudeModel: invalid Claude model');
   });
 });

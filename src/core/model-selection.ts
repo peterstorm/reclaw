@@ -9,12 +9,19 @@ export type AgentModelSelection = {
 /**
  * A Claude CLI `--model` value: an alias (`sonnet`, `opus`, `haiku`, `opus[1m]`) or a full id
  * (`claude-sonnet-5-5`). The leading alphanumeric means it can never parse as a CLI flag.
+ * Full ids are hyphenated: the Claude CLI refuses the dotted form (`claude-opus-5.5`, which is
+ * how Copilot names the model for Pi).
  */
 export type ClaudeModel = string & { readonly __brand: 'ClaudeModel' };
 
 const CLAUDE_MODEL_PATTERN = /^[a-z0-9][a-z0-9.\-[\]]*$/i;
 
+const DOTTED_CLAUDE_ID = /^claude-.*\./i;
+
 export function makeClaudeModel(raw: string): Result<ClaudeModel, string> {
+  if (DOTTED_CLAUDE_ID.test(raw)) {
+    return err(`invalid Claude model "${raw}" — Claude ids use hyphens, not dots`);
+  }
   return CLAUDE_MODEL_PATTERN.test(raw)
     ? ok(raw as ClaudeModel)
     : err(
@@ -51,6 +58,34 @@ export function makeAgentTarget(
     ? ok({ backend, model: parsed.value })
     : err({ kind: 'invalid-claude-model', detail: parsed.error });
 }
+
+/** Whether two targets name the same backend and the same model pin. */
+export function sameTarget(a: AgentTarget, b: AgentTarget): boolean {
+  return a.backend === b.backend && requestedModel(a)?.model === requestedModel(b)?.model;
+}
+
+/** `pi`, `claude` or `claude (sonnet)`: a target as logs and notices name it. */
+export function describeTarget(target: AgentTarget): string {
+  const model = requestedModel(target)?.model;
+  return model === undefined ? target.backend : `${target.backend} (${model})`;
+}
+
+/**
+ * Where a run may go when its primary target cannot serve, in order of preference. No target
+ * repeats. Minted only by makeFallbackChain.
+ */
+export type FallbackChain = readonly AgentTarget[] & { readonly __brand: 'FallbackChain' };
+
+export function makeFallbackChain(targets: readonly AgentTarget[]): Result<FallbackChain, string> {
+  const repeated = targets.find((target, index) =>
+    targets.slice(0, index).some((earlier) => sameTarget(earlier, target)),
+  );
+  return repeated === undefined
+    ? ok(targets as FallbackChain)
+    : err(`names ${describeTarget(repeated)} more than once`);
+}
+
+export const NO_FALLBACK = [] as readonly AgentTarget[] as FallbackChain;
 
 /** The per-run model request a target makes (none for Pi). */
 export function requestedModel(target: AgentTarget): AgentModelSelection | undefined {
