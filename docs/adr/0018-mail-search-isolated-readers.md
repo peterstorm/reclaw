@@ -18,12 +18,19 @@ servers and ran Cortex's hooks, which store what they see, and it left a transcr
 `/mail <question>` is a command run by code. Chat cannot call it and never receives its result.
 
 1. **Plan.** An **isolated model** sees the question and today's date and returns a mail plan. Code
-   builds the Gmail query from it; terms are reduced to letters, digits and `@ . _ + & -` and quoted, so
+   builds the Gmail queries from it; terms are reduced to letters, digits and `@ . _ + & -` and quoted, so
    they cannot add an operator.
-2. **Search.** `gmail.readonly`, at most 8 emails. If no answer comes out, code widens the search once
-   by dropping dates and attachment filter. An email never influences a search.
+2. **Search.** `gmail.readonly`. Senders and words are separate queries, plus one for bills when the
+   question is about one, and their results are read in turn. In one query, newer emails with a common
+   word bury the sender. The planner adds the short words companies put in their names (`from:"el"`),
+   because an invoice sent through a billing service often names no trade. Emails are read in rounds of
+   8, at most 40 per question, until a round gives an answer. If none does and fewer than 40 were read,
+   code widens the search once by dropping dates and attachment filter. An email never influences a
+   search; the message says when matching emails were left unread.
 3. **Read.** One isolated model per email, three at a time. Emails that look like a login code or a
-   password reset are withheld from it.
+   password reset are withheld from it: only `screenMail` makes the `ReadableMail` a reader takes. A
+   failed run costs one email; a usage limit, an expired Claude login or any other failure the next run
+   would share stops the search.
 4. **Check.** The reader's quote must be in the email, apart from spacing. `verifyQuote` is the only
    maker of a `VerifiedFinding`, and the formatter takes nothing else.
 5. **Send.** Every field is one line without links, mentions or commands. Code adds sender, date and
@@ -31,7 +38,8 @@ servers and ran Cortex's hooks, which store what they see, and it left a transcr
 
 **Isolation** is `--tools "" --strict-mcp-config --setting-sources "" --no-session-persistence
 --disable-slash-commands --system-prompt …`, in an empty directory. Each run's startup report is
-checked: a tool, an MCP server, a hook or no report discards the reply and stops the search. The planner
+checked, also when the run timed out or crashed: a tool, an MCP server or a hook stops the search, and so
+does a reply without a report. The planner
 runs first and sees no email, so a CLI update that breaks isolation is normally caught before any email
 is read. `scripts/verify-mail-isolation.ts` checks it live, including that nothing is left on disk.
 
@@ -39,7 +47,7 @@ is read. `scripts/verify-mail-isolation.ts` checks it live, including that nothi
 📬 and the questions. A reply to one becomes a follow-up mail question that carries only the questions; a
 reply with a file is chat with the quoted text removed. Nothing is stored to make this work.
 
-**Logs** get failure kinds and error names, never the question, the query or email text.
+**Logs** get failure kinds, HTTP statuses and error names, never the question, the query or email text.
 
 **The login** is a refresh token in `~/.local/state/reclaw/gmail/login.json` (0600), written by
 `scripts/gmail-login.ts`, which refuses a login with any other permission than `gmail.readonly`.
@@ -49,6 +57,8 @@ reply with a file is chat with the quoted text removed. Nothing is stored to mak
 - Claude only. Pi's isolation is unchecked, so there is no fallback.
 - The search is detached from Telegram ingress: other messages are not held back, and a restart loses it.
 - Attachments are counted, not read.
+- A question without an answer costs up to 40 reader runs.
+- Requests Gmail refuses for their rate, or because it is busy, are repeated up to four times.
 - In Google's "Testing" mode the login ends after 7 days.
 
 ## Residual risk

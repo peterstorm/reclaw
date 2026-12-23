@@ -18,6 +18,11 @@ export function visibleText(raw: string): string {
     .trim();
 }
 
+/** Visible text as one line. */
+export function visibleLine(raw: string): string {
+  return visibleText(raw).replace(/\s+/g, ' ');
+}
+
 // ─── HTML ─────────────────────────────────────────────────────────────────────
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
@@ -69,7 +74,9 @@ function decodeHtmlEntities(text: string): string {
     (entity: string, hex?: string, decimal?: string, name?: string) => {
       if (hex !== undefined) return codePointText(Number.parseInt(hex, 16));
       if (decimal !== undefined) return codePointText(Number.parseInt(decimal, 10));
-      return (name !== undefined ? NAMED_ENTITIES[name] : undefined) ?? entity;
+      return name !== undefined && Object.hasOwn(NAMED_ENTITIES, name)
+        ? (NAMED_ENTITIES[name] ?? entity)
+        : entity;
     },
   );
 }
@@ -81,6 +88,10 @@ const LINE_ELEMENTS = new Set(
   'address article blockquote br div footer h1 h2 h3 h4 h5 h6 header hr li ol p pre section table tr ul'.split(
     ' ',
   ),
+);
+/** Opening one of these ends an open `<p>` whose end tag was left out. Not tables: old mails keep those inside. */
+const ENDS_PARAGRAPH = new Set(
+  [...LINE_ELEMENTS].filter((name) => !['br', 'table', 'tr'].includes(name)),
 );
 const HIDING_STYLE = /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?!\.?\d*[1-9])/i;
 
@@ -105,8 +116,8 @@ function tagEnd(html: string, start: number): number {
 }
 
 function hidesContent(attributes: string): boolean {
-  const style = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attributes);
-  const css = decodeHtmlEntities(style?.[1] ?? style?.[2] ?? '');
+  const style = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attributes);
+  const css = decodeHtmlEntities(style?.[1] ?? style?.[2] ?? style?.[3] ?? '');
   const names = attributes.replace(/"[^"]*"|'[^']*'/g, '');
   return HIDING_STYLE.test(css) || /(?:^|\s)hidden(?:\s|=|$)/i.test(names);
 }
@@ -163,6 +174,7 @@ export function htmlToVisibleText(html: string): string {
       continue;
     }
     position = tag.end;
+    if (hidden?.name === 'p' && !tag.closing && ENDS_PARAGRAPH.has(tag.name)) hidden = null;
 
     if (!tag.closing && RAW_TEXT_ELEMENTS.has(tag.name)) {
       position = rawTextEnd(html, tag.name, position);
@@ -199,11 +211,10 @@ function defuseHost(token: string): string {
  */
 export function safeLine(raw: string, maxLength: number): string {
   // Bounded first: the patterns below are not linear, and the sender chooses the length.
-  const line = visibleText(raw.slice(0, MAX_LINE_INPUT_CHARS))
-    .replace(/\s+/g, ' ')
+  const line = visibleLine(raw.slice(0, MAX_LINE_INPUT_CHARS))
     .replace(URL_WITH_SCHEME, '[link]')
     .replace(EMAIL_OR_HOST, defuseHost)
-    .replace(/(^|[^\p{L}\d._%+-])([@/#])(?=[\p{L}_])/gu, '$1$2 ')
+    .replace(/(?<![\p{L}\d_])([@/#])(?=[\p{L}_])/gu, '$1 ')
     .trim();
   return cut(line, maxLength);
 }

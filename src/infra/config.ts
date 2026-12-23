@@ -74,9 +74,8 @@ export const AppConfigSchema = z.object({
   notebooklmCookies: z.string().optional(),
   googleEmail: z.string().email().optional(),
   googlePassword: z.string().optional(),
-  // The OAuth app /mail logs in to Gmail with; /mail is off unless both are set.
-  gmailClientId: z.string().optional(),
-  gmailClientSecret: z.string().optional(),
+  // The OAuth app /mail logs in to Gmail with; /mail is off without it.
+  gmailClient: z.object({ clientId: z.string(), clientSecret: z.string() }).optional(),
   obsidianVaultPath: z.string().optional(),
   // Location for skills that fetch weather, sun times, etc. Defaults to
   // Copenhagen so existing behavior is preserved when env vars are unset.
@@ -164,6 +163,20 @@ function parseCommaSeparatedIds(
   return ids.length > 0 ? ids : undefined;
 }
 
+/** The Gmail OAuth client, when both of its variables are set. One without the other is an error. */
+function rawGmailClient(
+  env: Record<string, string | undefined>,
+  errors: string[],
+): Readonly<{ clientId: string; clientSecret: string }> | undefined {
+  const clientId = parseOptionalString(env.GMAIL_CLIENT_ID);
+  const clientSecret = parseOptionalString(env.GMAIL_CLIENT_SECRET);
+  if (clientId !== undefined && clientSecret !== undefined) return { clientId, clientSecret };
+  if (clientId !== undefined || clientSecret !== undefined) {
+    errors.push('GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET: set both or neither');
+  }
+  return undefined;
+}
+
 type RawChatTarget = Readonly<{ backend: string | undefined; model?: string }>;
 
 /**
@@ -221,8 +234,7 @@ export function parseEnvToRaw(env: Record<string, string | undefined>): {
     notebooklmCookies: env.NOTEBOOKLM_COOKIES,
     googleEmail: env.GOOGLE_EMAIL,
     googlePassword: env.GOOGLE_PASSWORD,
-    gmailClientId: parseOptionalString(env.GMAIL_CLIENT_ID),
-    gmailClientSecret: parseOptionalString(env.GMAIL_CLIENT_SECRET),
+    gmailClient: rawGmailClient(env, errors),
     obsidianVaultPath: env.OBSIDIAN_VAULT_PATH,
     latitude: parseFloatEnv('LATITUDE', env.LATITUDE, errors),
     longitude: parseFloatEnv('LONGITUDE', env.LONGITUDE, errors),

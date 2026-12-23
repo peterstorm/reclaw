@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readGmailLogin, saveGmailLogin } from './gmail-login-store.js';
 
 describe('Gmail login store', () => {
@@ -23,12 +23,18 @@ describe('Gmail login store', () => {
     expect(await readdir(join(root, 'gmail'))).toEqual(['login.json']);
   });
 
-  it('reads a missing or damaged file as no login', async () => {
+  it('reads a missing or damaged file as no login, and logs why unless it is missing', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const path = join(root, 'login.json');
     expect(await readGmailLogin(path)).toBeNull();
+    expect(log).not.toHaveBeenCalled();
+    expect(await readGmailLogin(root)).toBeNull();
+    expect(log).toHaveBeenLastCalledWith('[gmail] stored login not readable: EISDIR');
     await writeFile(path, '{"refreshToken":""}');
     expect(await readGmailLogin(path)).toBeNull();
     await writeFile(path, 'nope');
     expect(await readGmailLogin(path)).toBeNull();
+    expect(log).toHaveBeenLastCalledWith('[gmail] stored login not readable: not JSON');
+    log.mockRestore();
   });
 });

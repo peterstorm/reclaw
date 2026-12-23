@@ -73,6 +73,11 @@ export type AgentOptions = {
    * to retry. The caller owns the signal and knows the reply is partial.
    */
   readonly signal?: AbortSignal;
+  /**
+   * Receives everything a non-streaming run wrote to stdout, however the run ended: a timeout or
+   * a nonzero exit otherwise reports none of it. For callers that must judge the run itself.
+   */
+  readonly onRawOutput?: (rawOutput: string) => void;
   readonly _spawn?: SpawnFn;
   readonly _openSandbox?: typeof openSandbox;
 };

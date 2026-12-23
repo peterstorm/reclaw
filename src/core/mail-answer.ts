@@ -6,9 +6,9 @@
 
 import { match } from 'ts-pattern';
 import { z } from 'zod';
-import type { MailMessage } from './mail-message.js';
+import type { ReadableMail } from './mail-message.js';
 import { type MailQuestion, mailHeader } from './mail-search.js';
-import { safeLine, visibleText } from './mail-text.js';
+import { cut, safeLine, visibleLine } from './mail-text.js';
 import type { GmailId, IsolatedModelFailure, MailboxFailure } from './mailbox.js';
 import { type ModelJsonError, parseModelJson } from './model-json.js';
 import { type Result, err, ok } from './types.js';
@@ -38,22 +38,20 @@ type VerifiedFinding = Readonly<{
   [verified]: true;
   answer: string;
   quote: string;
-  message: MailMessage;
+  message: ReadableMail;
 }>;
-
-/** Quotes are compared without regard to line breaks and spacing, which models do not keep. */
-const comparable = (text: string): string => visibleText(text).replace(/\s+/g, ' ');
 
 /** Shorter quotes occur in almost any email and would prove nothing. */
 const MIN_QUOTE_CHARS = 8;
 
 export function verifyQuote(
   finding: Extract<MailFinding, { kind: 'answer' }>,
-  message: MailMessage,
+  message: ReadableMail,
 ): Result<VerifiedFinding, 'quote-not-in-email'> {
-  const quote = comparable(finding.quote);
+  // One line each: models do not keep line breaks and spacing.
+  const quote = visibleLine(finding.quote);
   const isInEmail =
-    comparable(message.body).includes(quote) || comparable(message.subject).includes(quote);
+    visibleLine(message.body).includes(quote) || visibleLine(message.subject).includes(quote);
   if (quote.length < MIN_QUOTE_CHARS || !isInEmail) return err('quote-not-in-email');
   return ok({ answer: finding.answer, quote, message } as VerifiedFinding);
 }
@@ -68,24 +66,37 @@ export type EmailReading =
   | { readonly kind: 'withheld' }
   /** The reader's quote is not in the email. */
   | { readonly kind: 'rejected' }
-  | { readonly kind: 'unread' };
+  /** Gmail or the reader failed. `reason` is a status or a failure kind, never email text. */
+  | { readonly kind: 'unread'; readonly reason: string };
+
+/** What came of one email, and when it arrived; null when it could not be opened. */
+export type EmailRecord = Readonly<{ reading: EmailReading; receivedAt: Date | null }>;
 
 export type MailSearchFailure =
   | { readonly kind: 'mailbox'; readonly failure: MailboxFailure }
   | { readonly kind: 'model'; readonly failure: IsolatedModelFailure }
   | { readonly kind: 'no-plan' };
 
-/** Readings by message, so an email the wider search finds again is counted once. */
-export type EmailReadings = ReadonlyMap<GmailId, EmailReading>;
+/** By message, so an email the wider search finds again is counted once. */
+type EmailReadings = ReadonlyMap<GmailId, EmailRecord>;
+
+/** What a search read, and what it left. */
+export type MailReport = Readonly<{
+  readings: EmailReadings;
+  /** More emails match than were read. */
+  more: boolean;
+}>;
 
 export const verifiedFindings = (readings: EmailReadings): readonly VerifiedFinding[] =>
-  [...readings.values()].flatMap((reading) =>
+  [...readings.values()].flatMap(({ reading }) =>
     reading.kind === 'answered' ? [reading.finding] : [],
   );
 
 // ─── Message ──────────────────────────────────────────────────────────────────
 
 const MAX_SHOWN_ANSWERS = 3;
+/** Senders named for the answers that are not shown. */
+const MAX_NAMED_ANSWERS = 3;
 
 /** The command that logs in to Gmail, run in a terminal on the homelab. */
 const LOGIN_COMMAND = 'cd ~/dev/claude-plugins/reclaw && bun scripts/gmail-login.ts';
@@ -103,7 +114,7 @@ function formatFinding({ answer, quote, message }: VerifiedFinding, timeZone: st
   const name = safeLine(message.fromName, 60);
   const address = safeLine(message.from, 100);
   return [
-    safeLine(answer, 300),
+    safeLine(answer, 250),
     `"${safeLine(quote, 300)}"`,
     `From: ${name === '' ? address : `${name} <${address}>`}`,
     `${receivedOn(message.receivedAt, timeZone)} · ${safeLine(message.subject, 120) || '(no subject)'}`,
@@ -124,30 +135,70 @@ const READING_NOTES: Readonly<
   unread: 'could not be read',
 };
 
+/** Reasons named for the emails that could not be read. */
+const MAX_NAMED_REASONS = 2;
+
 /** What the answer leaves out, so a missing answer is never mistaken for a missing email. */
 function formatNotes(readings: EmailReadings): readonly string[] {
-  const kinds = [...readings.values()].map((reading) => reading.kind);
+  const all = [...readings.values()].map(({ reading }) => reading);
+  const reasons = [
+    ...new Set(all.flatMap((r) => (r.kind === 'unread' ? [cut(r.reason, 60)] : []))),
+  ];
   return (['withheld', 'rejected', 'unread'] as const).flatMap((kind) => {
-    const count = kinds.filter((found) => found === kind).length;
-    return count === 0 ? [] : [`${count} email(s) ${READING_NOTES[kind]}.`];
+    const count = all.filter((reading) => reading.kind === kind).length;
+    const why = kind === 'unread' ? ` (${reasons.slice(0, MAX_NAMED_REASONS).join(', ')})` : '';
+    return count === 0 ? [] : [`${count} email(s) ${READING_NOTES[kind]}${why}.`];
   });
 }
 
-function formatReadings(readings: EmailReadings, timeZone: string): string {
+/** Names the senders of the answers not shown, so the right one is not lost among newer emails. */
+function formatHidden(hidden: readonly VerifiedFinding[], timeZone: string): readonly string[] {
+  if (hidden.length === 0) return [];
+  const named = hidden.slice(0, MAX_NAMED_ANSWERS).map(({ message }) => {
+    const sender = safeLine(message.fromName, 35) || safeLine(message.from, 35);
+    return `${sender} (${receivedOn(message.receivedAt, timeZone)})`;
+  });
+  const rest = hidden.length - named.length;
+  return [`Also: ${named.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`];
+}
+
+/** Whether a reader judged the email, so that "no answer" says something about it. */
+const wasJudged = ({ reading }: EmailRecord): boolean =>
+  reading.kind !== 'unread' && reading.kind !== 'withheld';
+
+function formatNoAnswer({ readings, more }: MailReport, timeZone: string): string {
+  if (readings.size === 0) {
+    return 'No email matched. Try the sender’s name, or a word from the email.';
+  }
+  const judged = [...readings.values()].filter(wasJudged);
+  const [oldest] = judged
+    .flatMap(({ receivedAt }) => (receivedAt === null ? [] : [receivedAt]))
+    .sort((a, b) => a.getTime() - b.getTime());
+  if (oldest === undefined)
+    return `${readings.size} email(s) matched, but I could read none of them.`;
+  const scope =
+    judged.length === readings.size && !more
+      ? `any of the ${judged.length} matching email(s)`
+      : `the ${judged.length} email(s) I read`;
+  const advice = more ? ' More emails match: add a year or the sender’s name.' : '';
+  return `No answer in ${scope}, the oldest from ${receivedOn(oldest, timeZone)}.${advice}`;
+}
+
+function formatReport(report: MailReport, timeZone: string): string {
+  const { readings, more } = report;
   const found = [...verifiedFindings(readings)].sort(
     (a, b) => b.message.receivedAt.getTime() - a.message.receivedAt.getTime(),
   );
   const shown = found.slice(0, MAX_SHOWN_ANSWERS);
-  const summary =
-    readings.size === 0
-      ? 'No email matched. Try the sender’s name, or a word from the email.'
-      : `No answer in the ${readings.size} newest matching email(s).`;
   const notes = [
-    ...(found.length > shown.length ? [`${found.length - shown.length} more email(s) match.`] : []),
+    ...formatHidden(found.slice(MAX_SHOWN_ANSWERS), timeZone),
+    ...(shown.length > 0 && more ? ['More matching emails were not read.'] : []),
     ...formatNotes(readings),
   ];
   return [
-    ...(shown.length === 0 ? [summary] : shown.map((finding) => formatFinding(finding, timeZone))),
+    ...(shown.length === 0
+      ? [formatNoAnswer(report, timeZone)]
+      : shown.map((finding) => formatFinding(finding, timeZone))),
     ...(notes.length > 0 ? [notes.join('\n')] : []),
   ].join('\n\n');
 }
@@ -177,6 +228,11 @@ function formatFailure(failure: MailSearchFailure): string {
         'Stopped: the model started with tools, MCP servers or hooks, so it may not read email. A Claude CLI update may have changed its flags.',
     )
     .with(
+      { kind: 'model', failure: { kind: 'unusable' } },
+      ({ failure: { reason } }) =>
+        `Claude cannot run on the homelab (${reason}). Trying again will not help.`,
+    )
+    .with(
       { kind: 'model', failure: { kind: 'failed' } },
       ({ failure: { reason } }) => `The model run failed (${reason}). Try again.`,
     )
@@ -187,10 +243,10 @@ function formatFailure(failure: MailSearchFailure): string {
 /** The whole Telegram message for one search; always fits in one. */
 export function formatMailOutcome(
   question: MailQuestion,
-  outcome: Result<EmailReadings, MailSearchFailure>,
+  outcome: Result<MailReport, MailSearchFailure>,
   timeZone: string,
 ): string {
-  const text = outcome.ok ? formatReadings(outcome.value, timeZone) : formatFailure(outcome.error);
+  const text = outcome.ok ? formatReport(outcome.value, timeZone) : formatFailure(outcome.error);
   return `${mailHeader(question)}\n\n${text}`;
 }
 
@@ -208,12 +264,13 @@ or
 - "answer": the answer in at most 25 words, in the language of the question. Work out relative dates ("tomorrow") from the email's date. When the question asks to find an email or a contact, say who the sender is and what the email is about, with phone number or address if the email has them.
 - "quote": the one passage that supports the answer, copied character for character from the email's text or subject, at most 250 characters. No ellipsis, no joining of separate passages.
 - "irrelevant": the email does not answer the question, or only mentions a word from it. Never guess.
+- Details the question is unsure of ("probably a bill for ...") need not be in the email. A sender whose company name shows the trade asked for is an answer; quote a line that names the company, or else the subject.
 - If the email only says that the answer is in an attachment, answer that, and quote it.
 - Earlier questions, when given, only explain what the current one refers to.`;
 
 export function readerInput(
   question: MailQuestion,
-  message: MailMessage,
+  message: ReadableMail,
   timeZone: string,
 ): string {
   return JSON.stringify({

@@ -4,11 +4,12 @@ import { defined } from './__fixtures__/defined.js';
 import { makePlan, rawPlan } from './__fixtures__/mail.js';
 import {
   type MailQuestion,
+  interleave,
   isMailReply,
   mailHeader,
   parseMailPlan,
   parseMailQuestion,
-  toGmailQuery,
+  toGmailQueries,
   widenPlan,
 } from './mail-search.js';
 import { type ReplyContext, makeReplyContext } from './types.js';
@@ -87,12 +88,35 @@ describe('parseMailPlan', () => {
   });
 });
 
-describe('toGmailQuery', () => {
-  it('ORs senders and words and narrows by date and attachment', () => {
-    const plan = makePlan({ after: '2026-11-01', before: '2026-12-01', hasAttachment: true });
-    expect(toGmailQuery(plan)).toBe(
-      '{from:"elektriker" "eltavle"} after:2026/11/01 before:2026/12/01 has:attachment',
-    );
+describe('toGmailQueries', () => {
+  it('searches senders and words apart, each narrowed by date and attachment', () => {
+    const plan = makePlan({
+      from: ['el', 'elektriker'],
+      after: '2026-11-01',
+      before: '2026-12-01',
+      hasAttachment: true,
+    });
+    const narrowing = 'after:2026/11/01 before:2026/12/01 has:attachment';
+    expect(toGmailQueries(plan)).toEqual([
+      `{from:"el" from:"elektriker"} ${narrowing}`,
+      `{"eltavle"} ${narrowing}`,
+    ]);
+  });
+
+  it('can ask for mail without attachments', () => {
+    for (const query of toGmailQueries(makePlan({ hasAttachment: false })))
+      expect(query).toMatch(/ -has:attachment$/);
+  });
+
+  it('puts a search for bills first when the question is about one', () => {
+    const [bills, ...rest] = toGmailQueries(makePlan({ bill: true }));
+    expect(bills).toMatch(/^\{from:"elektriker" "eltavle"\} \{faktura .*receipt\}$/);
+    expect(rest).toEqual(toGmailQueries(makePlan()));
+  });
+
+  it('leaves out an empty group', () => {
+    expect(toGmailQueries(makePlan({ from: [] }))).toEqual(['{"eltavle"}']);
+    expect(toGmailQueries(makePlan({ words: [] }))).toEqual(['{from:"elektriker"}']);
   });
 
   it('cannot be extended by a term, whatever it contains', () => {
@@ -106,14 +130,47 @@ describe('toGmailQuery', () => {
           { minLength: 1, maxLength: 5 },
         ),
         (terms) => {
-          const plan = parseMailPlan(rawPlan({ from: terms, words: ['ok'] }));
+          const plan = parseMailPlan(rawPlan({ from: terms, words: terms }));
           fc.pre(plan.ok);
           if (!plan.ok) return;
           // What is left after the quoted terms is exactly the skeleton the code wrote.
-          const skeleton = toGmailQuery(plan.value).replace(/"[^"]*"/g, '_');
-          expect(skeleton).toMatch(/^\{(?:from:_ )*_\}$/);
+          const [senders, words] = toGmailQueries(plan.value).map((query) =>
+            query.replace(/"[^"]*"/g, '_'),
+          );
+          expect(senders).toMatch(/^\{from:_(?: from:_)*\}$/);
+          expect(words).toMatch(/^\{_(?: _)*\}$/);
         },
       ),
+    );
+  });
+});
+
+describe('interleave', () => {
+  const lists = fc.array(fc.array(fc.nat(20), { maxLength: 15 }), { maxLength: 4 });
+
+  it('takes the lists in order within a turn', () => {
+    expect(interleave([[1, 2], [3], [2, 4]])).toEqual([1, 3, 2, 4]);
+  });
+
+  it('keeps every item exactly once', () => {
+    fc.assert(
+      fc.property(lists, (input) => {
+        const merged = interleave(input);
+        expect(new Set(merged)).toEqual(new Set(input.flat()));
+        expect(merged).toHaveLength(new Set(merged).size);
+      }),
+    );
+  });
+
+  it('never lets a long list hold back a short one', () => {
+    fc.assert(
+      fc.property(lists, (input) => {
+        const merged = interleave(input);
+        for (const list of input)
+          list.forEach((item, turn) => {
+            expect(merged.indexOf(item)).toBeLessThan((turn + 1) * input.length);
+          });
+      }),
     );
   });
 });

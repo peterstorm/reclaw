@@ -33,10 +33,11 @@ async function setting(variable: string, secret: string): Promise<string> {
   const value = process.env[variable]?.trim();
   if (value) return value;
   const path = `/run/secrets/${secret}`;
-  return readFile(path, 'utf8').then(
+  const stored = await readFile(path, 'utf8').then(
     (text) => text.trim(),
     () => fail(`${variable} is not set and ${path} cannot be read.`),
   );
+  return stored !== '' ? stored : fail(`${variable} is not set and ${path} is empty.`);
 }
 
 function fail(message: string): never {
@@ -58,7 +59,9 @@ function awaitLoginCode(state: string): Promise<string> {
     response.setHeader('Content-Type', 'text/plain; charset=utf-8');
     response.end(accept(request.url ?? ''));
   })
-    .on('error', () => console.log(`(Port ${PORT} is in use, so paste the address instead.)`))
+    .on('error', ({ code }: NodeJS.ErrnoException) =>
+      console.log(`(Cannot listen on port ${PORT}: ${code}. Paste the address instead.)`),
+    )
     .listen(PORT, '127.0.0.1');
 
   createInterface({ input: process.stdin }).on('line', (line) => {

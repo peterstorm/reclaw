@@ -1,6 +1,6 @@
-import { type MailMessage, gmailIdSchema } from '../mail-message.js';
+import { type MailMessage, type ReadableMail, screenMail } from '../mail-message.js';
 import { type MailPlan, parseMailPlan } from '../mail-search.js';
-import type { GmailId } from '../mailbox.js';
+import { type GmailId, gmailIdSchema } from '../mailbox.js';
 import { defined } from './defined.js';
 
 export const gmailId = (raw: string): GmailId => gmailIdSchema.parse(raw);
@@ -17,6 +17,11 @@ export const makeMailMessage = (overrides: Partial<MailMessage> = {}): MailMessa
   ...overrides,
 });
 
+export const makeReadableMail = (overrides: Partial<MailMessage> = {}): ReadableMail => {
+  const screened = screenMail(makeMailMessage(overrides));
+  return defined(screened.ok ? screened.value : null, 'a readable mail');
+};
+
 /** A plan as the planner returns it, before parsing. */
 export const rawPlan = (overrides: Record<string, unknown> = {}): string =>
   JSON.stringify({
@@ -25,6 +30,7 @@ export const rawPlan = (overrides: Record<string, unknown> = {}): string =>
     after: null,
     before: null,
     hasAttachment: null,
+    bill: false,
     ...overrides,
   });
 
