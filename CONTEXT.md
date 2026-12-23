@@ -100,6 +100,24 @@ Decision: `docs/adr/0017-web-reader-sandbox.md`.
 | **Egress proxy** | The sandbox's only way out: a per-run HTTP proxy that connects to public addresses on ports 80 and 443. | The host's network |
 | **Run login** | The access token a sandboxed run is given, without the refresh token. | The host CLI's own login |
 
+## Mail search (/mail)
+
+Code: `src/core/mail-{search,message,answer,text}.ts`, `src/core/mailbox.ts` (ports),
+`src/infra/{gmail-client,gmail-login-store,isolated-model}.ts`, `src/orchestration/mail-handler.ts`.
+Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Mail question** | What the user asked with `/mail` or by replying to a mail answer, plus up to two earlier questions of that thread. Never holds email text. | A chat message |
+| **Planner** | The isolated model run that turns a mail question into a mail plan. Sees no email. | A study *plan* |
+| **Mail plan** | Senders, words, dates and attachment filter, parsed. Code turns it into the Gmail query. | The query itself |
+| **Widening** | One more search without dates and attachment filter, when the first gave no verified finding. | A retry |
+| **Reader** | The isolated model run that sees one email and the question. | A web reader |
+| **Finding** | What a reader says about its email: `irrelevant`, or an answer with a quote. Not trusted. | A verified finding |
+| **Verified finding** | A finding whose quote is in the email. The only kind that is shown. It proves where the text came from, not that the email is honest. | A true answer |
+| **Withheld** | An email that looks like a login code or password reset; no model reads it. | Irrelevant |
+| **Isolated model** | A Claude run with no tools, MCP servers, hooks, settings, session or transcript, checked against the run's own startup report. | `allowedTools: []`, which still runs MCP servers and Cortex hooks |
+
 ## Instagram ingest (posts → vault notes)
 
 Code: `src/core/instagram-*.ts`, `src/orchestration/instagram-ingest.ts`,

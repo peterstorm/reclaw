@@ -9,6 +9,8 @@ export type InlineButton = { readonly text: string; readonly callbackData: strin
 export type SendOptions = {
   readonly html?: boolean;
   readonly plain?: boolean;
+  /** No preview card. Telegram fetches a previewed link, which tells its owner it was sent. */
+  readonly noPreview?: boolean;
   /**
    * One row of inline buttons. On an edit, omitting it removes the keyboard the
    * message had, so a status edit must repeat it and the final edit drops it.
@@ -43,6 +45,14 @@ function keyboardOf(buttons: readonly InlineButton[] | undefined) {
           inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.callbackData }))],
         },
       };
+}
+
+/** What `options` add to a send or an edit besides the text itself. */
+function extrasOf(options: SendOptions | undefined) {
+  return {
+    ...keyboardOf(options?.buttons),
+    ...(options?.noPreview ? { link_preview_options: { is_disabled: true } } : {}),
+  };
 }
 
 /** Telegram's maximum message length. */
@@ -120,10 +130,10 @@ async function sendMessage(
   text: string,
   options?: SendOptions,
 ): Promise<number> {
-  const keyboard = keyboardOf(options?.buttons);
+  const extras = extrasOf(options);
   const sendPlain = async (): Promise<number> => {
     const sent = await withRateLimitRetry('sendMessage', () =>
-      api.sendMessage(chatId, text, keyboard),
+      api.sendMessage(chatId, text, extras),
     );
     return sent.message_id;
   };
@@ -135,7 +145,7 @@ async function sendMessage(
       return await sendPlain();
     }
     const sent = await withRateLimitRetry('sendMessage', () =>
-      api.sendMessage(chatId, html, { parse_mode: 'HTML', ...keyboard }),
+      api.sendMessage(chatId, html, { parse_mode: 'HTML', ...extras }),
     );
     return sent.message_id;
   } catch (err) {
@@ -155,9 +165,9 @@ async function editMessage(
   text: string,
   options?: SendOptions,
 ): Promise<void> {
-  const keyboard = keyboardOf(options?.buttons);
+  const extras = extrasOf(options);
   const editPlain = () =>
-    withRateLimitRetry('editMessage', () => api.editMessageText(chatId, messageId, text, keyboard));
+    withRateLimitRetry('editMessage', () => api.editMessageText(chatId, messageId, text, extras));
   const editPlainUnlessUnchanged = async (): Promise<void> => {
     try {
       await editPlain();
@@ -174,7 +184,7 @@ async function editMessage(
       return;
     }
     await withRateLimitRetry('editMessage', () =>
-      api.editMessageText(chatId, messageId, html, { parse_mode: 'HTML', ...keyboard }),
+      api.editMessageText(chatId, messageId, html, { parse_mode: 'HTML', ...extras }),
     );
   } catch (err) {
     if (isNotModified(err)) return;

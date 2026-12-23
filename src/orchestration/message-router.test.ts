@@ -995,4 +995,105 @@ describe('routeMessage', () => {
       expect(deps.queues.enqueueResearch).not.toHaveBeenCalled();
     });
   });
+
+  describe('/mail command', () => {
+    const PLAIN = { plain: true, noPreview: true };
+    const answer = '📬 when is the plumber coming?\n\nTuesday. EMAIL TEXT';
+    const replyContext = {
+      kind: 'text',
+      messageId: 9,
+      author: 'assistant',
+      text: answer,
+      truncated: false,
+    } as const;
+
+    it('acknowledges, then sends the answer as plain text without previews', async () => {
+      const searchMail = vi.fn().mockResolvedValue(answer);
+      const deps = makeDeps({ searchMail });
+      await routeMessage(makeMsg({ text: '/mail when is the plumber coming?' }), deps);
+
+      expect(deps.telegram.sendMessage).toHaveBeenNthCalledWith(
+        1,
+        456,
+        expect.stringContaining('Searching'),
+        PLAIN,
+      );
+      await vi.waitFor(() =>
+        expect(deps.telegram.sendMessage).toHaveBeenNthCalledWith(2, 456, answer, PLAIN),
+      );
+      expect(searchMail).toHaveBeenCalledWith({
+        earlier: [],
+        current: 'when is the plumber coming?',
+      });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('does not hold back other messages while it searches', async () => {
+      const deps = makeDeps({ searchMail: () => new Promise(() => {}) });
+      await expect(routeMessage(makeMsg({ text: '/mail q' }), deps)).resolves.toBeUndefined();
+    });
+
+    it('turns a reply to a mail answer into a mail question, never a chat job', async () => {
+      const searchMail = vi.fn().mockResolvedValue('x');
+      const deps = makeDeps({ searchMail });
+      await routeMessage(makeMsg({ text: 'and the price?', replyContext }), deps);
+
+      expect(searchMail).toHaveBeenCalledWith({
+        earlier: ['when is the plumber coming?'],
+        current: 'and the price?',
+      });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('keeps the email text out of the chat job when the reply carries a file', async () => {
+      const deps = makeDeps({ searchMail: vi.fn() });
+      await routeMessage(
+        makeMsg({ text: 'see this', replyContext, imagePaths: ['/tmp/a.jpg'] }),
+        deps,
+      );
+
+      const job = vi.mocked(deps.queues.enqueueChat).mock.calls[0]?.[0];
+      expect(job?.replyContext).toEqual({ kind: 'non-text', messageId: 9, author: 'assistant' });
+      expect(JSON.stringify(job)).not.toContain('EMAIL TEXT');
+    });
+
+    it('still routes a reply to a mail answer away from chat when mail search is off', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: 'and the price?', replyContext }), deps);
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+      expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
+        456,
+        expect.stringContaining('not set up'),
+      );
+    });
+
+    it('explains usage without a question', async () => {
+      const deps = makeDeps({ searchMail: vi.fn() });
+      await routeMessage(makeMsg({ text: '/mail' }), deps);
+      expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
+        456,
+        expect.stringContaining('Usage: /mail'),
+      );
+    });
+
+    it('reports a crashed search by error name only', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const deps = makeDeps({ searchMail: () => Promise.reject(new TypeError('EMAIL TEXT')) });
+      await routeMessage(makeMsg({ text: '/mail q' }), deps);
+      await vi.waitFor(() =>
+        expect(deps.telegram.sendMessage).toHaveBeenLastCalledWith(
+          456,
+          expect.stringContaining('(TypeError)'),
+          PLAIN,
+        ),
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('EMAIL TEXT');
+    });
+
+    it('leaves words that only start with /mail to chat', async () => {
+      const deps = makeDeps({ searchMail: vi.fn() });
+      await routeMessage(makeMsg({ text: '/mailbox' }), deps);
+      expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
+    });
+  });
 });

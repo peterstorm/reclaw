@@ -198,6 +198,18 @@ describe('loadConfig', () => {
     }
   });
 
+  it('reads the Gmail OAuth client, treating blank values as unset', () => {
+    const base = { TELEGRAM_TOKEN: 'tok', AUTHORIZED_USER_IDS: '1' };
+    expect(
+      loadConfig({ ...base, GMAIL_CLIENT_ID: 'id', GMAIL_CLIENT_SECRET: 'secret' }),
+    ).toMatchObject({
+      ok: true,
+      value: { gmailClientId: 'id', gmailClientSecret: 'secret' },
+    });
+    const blank = loadConfig({ ...base, GMAIL_CLIENT_ID: ' ' });
+    expect(blank.ok && blank.value.gmailClientId).toBeUndefined();
+  });
+
   it('parses NOTEBOOKLM_AUTH_TOKEN', () => {
     const result = loadConfig({ ...VALID_ENV, NOTEBOOKLM_AUTH_TOKEN: 'my-auth-token' });
     expect(result.ok).toBe(true);

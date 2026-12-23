@@ -763,6 +763,32 @@ describe('bootstrap', () => {
     });
   });
 
+  describe('/mail wiring', () => {
+    const askWithoutQuestion = async (): Promise<string> => {
+      mockTelegram._triggerMessage({ userId: AUTHORIZED_USER_ID, chatId: 1, text: '/mail' });
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(1, expect.any(String)),
+      );
+      return String(mockTelegram.sendMessage.mock.calls.find((call) => call[0] === 1)?.[1]);
+    };
+
+    it('is on with a complete Gmail OAuth client', async () => {
+      const deps = makeDeps();
+      const config = loadConfigMock();
+      loadConfigMock.mockReturnValue({
+        ok: true,
+        value: { ...(config.ok ? config.value : {}), gmailClientId: 'id', gmailClientSecret: 's' },
+      });
+      await bootstrap(deps);
+      expect(await askWithoutQuestion()).toContain('Usage: /mail');
+    });
+
+    it('is off without one', async () => {
+      await bootstrap(makeDeps());
+      expect(await askWithoutQuestion()).toContain('not set up');
+    });
+  });
+
   describe('NotebookLM adapter wiring (AD-5)', () => {
     it('fails a NotebookLM job when no credentials are configured', async () => {
       await bootstrap(makeDeps());
