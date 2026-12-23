@@ -232,3 +232,26 @@ describe('createTelegramSender — inline buttons', () => {
     }
   });
 });
+
+describe('createTelegramSender — link previews', () => {
+  const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
+
+  it('turns previews off on sends and edits, HTML and plain, only when asked', async () => {
+    const { api, sendMessage, editMessageText } = fakeApi();
+    sendMessage.mockResolvedValue({ message_id: 1 });
+    editMessageText.mockResolvedValue(true);
+    const sender = createTelegramSender(api);
+
+    await sender.sendMessage(1, 'a', { plain: true, noPreview: true });
+    await sender.sendMessage(1, 'a', { noPreview: true });
+    await sender.editMessage(1, 2, 'a', { plain: true, noPreview: true });
+    await sender.sendMessage(1, 'a', { plain: true });
+
+    expect(sendMessage.mock.calls.map((call) => call[2])).toEqual([
+      NO_PREVIEW,
+      { parse_mode: 'HTML', ...NO_PREVIEW },
+      {},
+    ]);
+    expect(editMessageText).toHaveBeenCalledWith(1, 2, 'a', NO_PREVIEW);
+  });
+});

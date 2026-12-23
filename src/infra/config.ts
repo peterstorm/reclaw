@@ -74,6 +74,9 @@ export const AppConfigSchema = z.object({
   notebooklmCookies: z.string().optional(),
   googleEmail: z.string().email().optional(),
   googlePassword: z.string().optional(),
+  // The OAuth app /mail logs in to Gmail with; /mail is off unless both are set.
+  gmailClientId: z.string().optional(),
+  gmailClientSecret: z.string().optional(),
   obsidianVaultPath: z.string().optional(),
   // Location for skills that fetch weather, sun times, etc. Defaults to
   // Copenhagen so existing behavior is preserved when env vars are unset.
@@ -218,6 +221,8 @@ export function parseEnvToRaw(env: Record<string, string | undefined>): {
     notebooklmCookies: env.NOTEBOOKLM_COOKIES,
     googleEmail: env.GOOGLE_EMAIL,
     googlePassword: env.GOOGLE_PASSWORD,
+    gmailClientId: parseOptionalString(env.GMAIL_CLIENT_ID),
+    gmailClientSecret: parseOptionalString(env.GMAIL_CLIENT_SECRET),
     obsidianVaultPath: env.OBSIDIAN_VAULT_PATH,
     latitude: parseFloatEnv('LATITUDE', env.LATITUDE, errors),
     longitude: parseFloatEnv('LONGITUDE', env.LONGITUDE, errors),

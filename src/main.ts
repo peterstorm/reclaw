@@ -34,6 +34,7 @@ import type { SkillWatcher } from './infra/skill-watcher.js';
 import type { TelegramAdapter } from './infra/telegram.js';
 import type { createTelegramAdapter } from './infra/telegram.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
+import type { MailSearch } from './orchestration/mail-handler.js';
 import { routeMessage } from './orchestration/message-router.js';
 import type { handlePodcastJob } from './orchestration/podcast-handler.js';
 import type {
@@ -140,6 +141,8 @@ type NotebookLMConfig = Pick<
 >;
 
 type Components = {
+  /** Undefined when no Gmail OAuth client is configured. */
+  readonly searchMail: MailSearch | undefined;
   readonly telegram: TelegramAdapter;
   readonly queues: Queues;
   readonly sessionStore: SessionStore;
@@ -355,15 +358,17 @@ function describeContainment(containment: AgentRunnerConfig['agentContainment'])
 }
 
 /**
- * Serialize backend-neutral chat agent runs that share conversation state.
- * Scheduled jobs run independently on disjoint activity/session lineages.
+ * One call at a time, in order. Chat runs need it because they share conversation state;
+ * scheduled jobs run independently on disjoint activity/session lineages.
  */
-function serialized(run: StreamingAgentRun): StreamingAgentRun {
+function serialized<Args extends readonly unknown[], T>(
+  run: (...args: Args) => Promise<T>,
+): (...args: Args) => Promise<T> {
   const mutex = createAsyncMutex();
-  return async (options, onChunk) => {
+  return async (...args) => {
     const release = await mutex.acquire();
     try {
-      return await run(options, onChunk);
+      return await run(...args);
     } finally {
       release();
     }
@@ -395,6 +400,7 @@ async function openSkillQualityLog(): Promise<SkillQualityRecorder> {
 // ─── Components ───────────────────────────────────────────────────────────────
 
 type ComponentConfig = NotebookLMConfig &
+  MailConfig &
   Pick<
     AppConfig,
     'telegramToken' | 'authorizedUserIds' | 'redisHost' | 'redisPort' | 'skillsDir' | 'agentBackend'
@@ -435,7 +441,41 @@ async function buildComponents(
     skillWatcher,
     scheduler,
     notebookLM: lazyNotebookLM(config, injected.createNotebookLMAdapterFn ?? loadNotebookLMAdapter),
+    searchMail: await mailSearch(config),
   };
+}
+
+type MailConfig = Pick<
+  AppConfig,
+  'gmailClientId' | 'gmailClientSecret' | 'agentContainment' | 'timezone'
+>;
+
+/** /mail, or undefined without a Gmail OAuth client. Searches run one at a time. */
+async function mailSearch(config: MailConfig): Promise<MailSearch | undefined> {
+  const { gmailClientId: clientId, gmailClientSecret: clientSecret } = config;
+  if (clientId === undefined || clientSecret === undefined) {
+    console.info('[main] Mail search: off (GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET not both set)');
+    return undefined;
+  }
+  const [{ createGmailClient }, loginStore, { createIsolatedModel }, { createMailSearch }] =
+    await Promise.all([
+      import('./infra/gmail-client.js'),
+      import('./infra/gmail-login-store.js'),
+      import('./infra/isolated-model.js'),
+      import('./orchestration/mail-handler.js'),
+    ]);
+  console.info('[main] Mail search: on');
+  return serialized(
+    createMailSearch({
+      mailbox: createGmailClient({
+        client: { clientId, clientSecret },
+        readLogin: () => loginStore.readGmailLogin(loginStore.GMAIL_LOGIN_PATH),
+      }),
+      model: createIsolatedModel({ containment: config.agentContainment }),
+      timeZone: config.timezone,
+      now: () => new Date(),
+    }),
+  );
 }
 
 /** Exits on the first invalid id: Telegram must never run with a partial allow-list. */
@@ -716,10 +756,17 @@ function routeTelegramMessages(
   config: Pick<AppConfig, 'agentBackend' | 'obsidianVaultPath' | 'workspacePath'>,
   components: Pick<
     Components,
-    'telegram' | 'sessionStore' | 'queues' | 'quotaTracker' | 'skillWatcher' | 'notebookLM'
+    | 'telegram'
+    | 'sessionStore'
+    | 'queues'
+    | 'quotaTracker'
+    | 'skillWatcher'
+    | 'notebookLM'
+    | 'searchMail'
   >,
 ): void {
   const { telegram, sessionStore, queues, quotaTracker, skillWatcher, notebookLM } = components;
+  const { searchMail } = components;
   telegram.onMessage((msg) =>
     routeMessage(msg, {
       telegram,
@@ -730,6 +777,7 @@ function routeTelegramMessages(
       getSkillRegistry: skillWatcher.getRegistry,
       getNotebookLM: notebookLM.get,
       vaultBasePath: config.obsidianVaultPath ?? config.workspacePath,
+      ...(searchMail !== undefined ? { searchMail } : {}),
     }),
   );
 }

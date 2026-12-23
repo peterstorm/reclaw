@@ -7,6 +7,8 @@ import {
   resolveAnswerCitations,
 } from '../core/citation-resolver.js';
 import { parseDlqCommand } from '../core/dead-letter.js';
+import { errorMessage } from '../core/error-message.js';
+import { isMailReply, mailHeader, parseMailQuestion } from '../core/mail-search.js';
 import { splitMessage } from '../core/message-splitter.js';
 import {
   audioFormatToCode,
@@ -36,6 +38,7 @@ import type { ConversationLineage } from '../core/session.js';
 import {
   type AgentBackendName,
   type JobId,
+  type ReplyContext,
   type Result,
   type SkillConfig,
   type SkillRegistry,
@@ -63,6 +66,7 @@ import type {
   TelegramIncomingMessage,
 } from '../infra/telegram.js';
 import { runDlqCommand } from './dlq-command.js';
+import type { MailSearch } from './mail-handler.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -80,6 +84,8 @@ export type MessageRouterDeps = {
   readonly getNotebookLM?: () => Promise<NotebookLMAdapter | null>;
   /** Vault root path used by /ask to locate hub notes. */
   readonly vaultBasePath?: string;
+  /** Answers /mail; absent when no Gmail OAuth client is configured. */
+  readonly searchMail?: MailSearch;
 };
 
 // ─── Command Discriminated Union ─────────────────────────────────────────────
@@ -91,6 +97,7 @@ type Command =
   | { readonly kind: 'research' }
   | { readonly kind: 'podcast' }
   | { readonly kind: 'ask' }
+  | { readonly kind: 'mail' }
   | { readonly kind: 'status' }
   | { readonly kind: 'run' }
   | { readonly kind: 'dlq' }
@@ -109,9 +116,20 @@ function parseCommandKind(text: string): Command {
   if (lower.startsWith('/research')) return { kind: 'research' };
   if (lower.startsWith('/podcast')) return { kind: 'podcast' };
   if (lower.startsWith('/ask')) return { kind: 'ask' };
+  if (/^\/mail(?:\s|$)/.test(lower)) return { kind: 'mail' };
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
+}
+
+/**
+ * What an update asks for. An update carrying files is always chat. A plain reply to a mail
+ * answer is another mail question: as chat it would hand the email's text to an agent with tools.
+ */
+function commandOf(msg: IncomingMessage): Command {
+  if (hasAttachments(msg)) return { kind: 'chat' };
+  const command = parseCommandKind(msg.text);
+  return command.kind === 'chat' && isMailReply(msg.replyContext) ? { kind: 'mail' } : command;
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
@@ -143,9 +161,7 @@ export async function routeMessage(
     return;
   }
 
-  const command = hasAttachments(msg) ? ({ kind: 'chat' } as const) : parseCommandKind(msg.text);
-
-  return match(command)
+  return match(commandOf(msg))
     .with({ kind: 'new' }, () => complete(routeNewCommand(msg, deps)))
     .with({ kind: 'help' }, () => complete(routeHelpCommand(msg, deps)))
     .with({ kind: 'remind' }, () => complete(routeRemindCommand(msg, deps)))
@@ -153,6 +169,7 @@ export async function routeMessage(
     .with({ kind: 'research' }, () => complete(routeResearchCommand(msg, deps)))
     .with({ kind: 'podcast' }, () => complete(routePodcastCommand(msg, deps)))
     .with({ kind: 'ask' }, () => complete(runAsk(msg, deps)))
+    .with({ kind: 'mail' }, () => complete(routeMailCommand(msg, deps)))
     .with({ kind: 'status' }, () => complete(routeStatusCommand(msg, deps)))
     .with({ kind: 'run' }, () => complete(routeRunCommand(msg, deps)))
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
@@ -165,7 +182,6 @@ function nonEmpty<T>(list: readonly T[] | undefined): list is readonly T[] {
   return list !== undefined && list.length > 0;
 }
 
-/** An update carrying files is always chat, whatever its caption says. */
 function hasAttachments(msg: IncomingMessage): boolean {
   return nonEmpty(msg.imagePaths) || nonEmpty(msg.documentPaths) || nonEmpty(msg.storedUploads);
 }
@@ -209,7 +225,7 @@ async function routeChatMessage(
       backend: lineage.backend,
       sessionId: lineage.sessionId,
     },
-    ...(msg.replyContext !== undefined ? { replyContext: msg.replyContext } : {}),
+    ...(msg.replyContext !== undefined ? { replyContext: chatReplyContext(msg.replyContext) } : {}),
     ...(nonEmpty(msg.imagePaths) ? { imagePaths: msg.imagePaths } : {}),
     ...(nonEmpty(msg.documentPaths) ? { documentPaths: msg.documentPaths } : {}),
     ...(nonEmpty(msg.storedUploads) ? { storedUploads: msg.storedUploads } : {}),
@@ -224,6 +240,13 @@ async function routeChatMessage(
   return disposition === 'terminal-duplicate'
     ? ({ kind: 'remove-source-files' } as const)
     : ({ kind: 'retain-source-files' } as const);
+}
+
+/** A file sent as a reply to a mail answer is chat, but the answer's text stays out of the prompt. */
+function chatReplyContext(reply: ReplyContext): ReplyContext {
+  return isMailReply(reply)
+    ? { kind: 'non-text', messageId: reply.messageId, author: reply.author }
+    : reply;
 }
 
 /**
@@ -439,6 +462,9 @@ const HELP_TEXT = [
   '  One-shot question against an existing research notebook.',
   '  Slug = leaf folder under research/runs/ (e.g. code-execution-with-mcp).',
   '',
+  '/mail <question>',
+  '  Answer a question from Gmail (read-only). Reply to the answer to follow up.',
+  '',
   '/podcast <vault-path> [--format deep-dive|brief|critique|debate] [--length short|default|long]',
   '  Generate audio podcast from a vault note',
   '  Vault path: use Obsidian "Copy vault path" (e.g. reclaw/core/architecture)',
@@ -561,6 +587,44 @@ function formatAskReply(
   const hubLink = `\n\n→ ${lookup.hubVaultPath.replace(/\.md$/, '')}`;
 
   return `${resolvedText}${sourcesSection}${hubLink}`;
+}
+
+// ─── /mail <question> ────────────────────────────────────────────────────────
+
+/** Text from emails goes out as plain text without previews, so an email cannot add either. */
+const MAIL_SEND_OPTIONS = { plain: true, noPreview: true } as const;
+
+async function routeMailCommand(msg: IncomingMessage, deps: MessageRouterDeps): Promise<void> {
+  const { searchMail, telegram } = deps;
+  if (searchMail === undefined) {
+    await telegram.sendMessage(
+      msg.chatId,
+      'Mail search is not set up: GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET are missing.',
+    );
+    return;
+  }
+  const question = parseMailQuestion(msg.text, msg.replyContext);
+  if (!question.ok) {
+    await telegram.sendMessage(msg.chatId, question.error);
+    return;
+  }
+
+  const header = mailHeader(question.value);
+  await telegram.sendMessage(msg.chatId, `${header}\n\nSearching…`, MAIL_SEND_OPTIONS);
+
+  // Detached: a search can take minutes and would hold back every other message. It only
+  // reads, so one lost to a restart can simply be asked again.
+  void searchMail(question.value)
+    .catch((thrown: unknown) => {
+      // The name only: a message could quote an email.
+      const name = thrown instanceof Error ? thrown.name : typeof thrown;
+      console.error(`[router] /mail search failed: ${name}`);
+      return `${header}\n\nThe search failed unexpectedly (${name}). Try again.`;
+    })
+    .then((answer) => telegram.sendMessage(msg.chatId, answer, MAIL_SEND_OPTIONS))
+    .catch((thrown: unknown) => {
+      console.error(`[router] /mail answer not delivered: ${errorMessage(thrown)}`);
+    });
 }
 
 // ─── /podcast <vault-path> ──────────────────────────────────────────────────

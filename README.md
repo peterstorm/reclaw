@@ -532,6 +532,7 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `OBSIDIAN_VAULT_PATH`            | optional               | Canonical root for research, `/ask`, and `/podcast`; falls back to workspace path |
 | `NOTEBOOKLM_AUTH_TOKEN` + `NOTEBOOKLM_COOKIES` | optional   | Token-based NotebookLM auth                            |
 | `GOOGLE_EMAIL` + `GOOGLE_PASSWORD`             | optional   | Fallback NotebookLM auto-login                         |
+| `GMAIL_CLIENT_ID` + `GMAIL_CLIENT_SECRET`      | optional   | OAuth client for `/mail` (read-only Gmail). `/mail` is off unless both are set. Log in with `bun scripts/gmail-login.ts`; Google ends the login after 7 days while the app is in "Testing" mode. ADR 0018 |
 | `GEMINI_API_KEY`                 | optional               | Used by research LLM adapter                           |
 | `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude` or `pi`             |
 | `RECLAW_CLAUDE_MODEL`           | unset                  | `claude --model` for every Claude run that names no model of its own (chat, skills, research); unset means the Claude CLI default, which your interactive `/model` changes |
@@ -652,12 +653,16 @@ src/
     skill-watcher.ts          # chokidar on skills/*.yaml + per-file debounce/ready settle tracker
     agent-backends/           # claude + pi backends behind one runner (spawn, parse, stream)
     notebooklm-client.ts      # research/podcast adapter
+    gmail-client.ts           # read-only Gmail: token renewal, search, read one (ADR 0018)
+    gmail-login-store.ts      # the 0600 login file scripts/gmail-login.ts writes
+    isolated-model.ts         # Claude runs without tools, MCP, hooks or transcript, for untrusted text
     research-llm-client.ts    # Gemini for research summarization
     vault-writer.ts           # write notes into Obsidian vault
     cortex-extract.ts         # post-session cortex extraction trigger
     skill-quality.ts          # cortex-recorded skill outcome metrics
   orchestration/              # glue between infra + core
     message-router.ts         # Telegram message → command or ChatJob
+    mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution
     worker.ts                 # BullMQ workers + activity/outbox/dead-letter wiring
