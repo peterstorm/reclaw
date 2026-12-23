@@ -204,10 +204,15 @@ describe('loadConfig', () => {
       loadConfig({ ...base, GMAIL_CLIENT_ID: 'id', GMAIL_CLIENT_SECRET: 'secret' }),
     ).toMatchObject({
       ok: true,
-      value: { gmailClientId: 'id', gmailClientSecret: 'secret' },
+      value: { gmailClient: { clientId: 'id', clientSecret: 'secret' } },
     });
     const blank = loadConfig({ ...base, GMAIL_CLIENT_ID: ' ' });
-    expect(blank.ok && blank.value.gmailClientId).toBeUndefined();
+    expect(blank.ok && blank.value.gmailClient).toBeUndefined();
+  });
+
+  it.each(['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET'])('refuses %s without the other', (key) => {
+    const config = loadConfig({ TELEGRAM_TOKEN: 'tok', AUTHORIZED_USER_IDS: '1', [key]: 'x' });
+    expect(config).toEqual({ ok: false, error: expect.stringContaining('set both or neither') });
   });
 
   it('parses NOTEBOOKLM_AUTH_TOKEN', () => {

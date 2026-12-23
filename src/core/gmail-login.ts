@@ -38,6 +38,9 @@ export function consentUrl({ clientId, redirectUri, state, codeChallenge }: Logi
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
 }
 
+/** Google's error code, such as `access_denied`, without anything that could be markup. */
+const refusedWith = (code: string): string => `Google refused: ${code.replace(/[^\w ]/g, '')}`;
+
 /** The authorization code in the address Google redirected to, if it belongs to this attempt. */
 export function parseLoginRedirect(address: string, state: string): Result<string, string> {
   let params: URLSearchParams;
@@ -48,15 +51,18 @@ export function parseLoginRedirect(address: string, state: string): Result<strin
   }
   if (params.get('state') !== state) return err('that address is not from this login attempt');
   const refusal = params.get('error');
-  if (refusal !== null) return err(`Google refused: ${refusal.replace(/[^\w ]/g, '')}`);
+  if (refusal !== null) return err(refusedWith(refusal));
   const code = params.get('code');
   return code === null || code === '' ? err('that address has no login code') : ok(code);
 }
 
+const refusalSchema = z.object({ error: z.string() });
 const grantSchema = z.object({ refresh_token: z.string().min(1), scope: z.string() });
 
 /** Parse Google's answer to a code. A login that can do more than read mail is refused. */
 export function parseLoginGrant(raw: unknown): Result<GmailLogin, string> {
+  const refusal = refusalSchema.safeParse(raw);
+  if (refusal.success) return err(refusedWith(refusal.data.error));
   const parsed = grantSchema.safeParse(raw);
   if (!parsed.success) return err('Google returned no lasting login');
   if (parsed.data.scope !== GMAIL_SCOPE) {

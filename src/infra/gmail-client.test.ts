@@ -112,6 +112,13 @@ describe('createGmailClient', () => {
     expect(tokenCalls()).toBe(3);
   });
 
+  it('asks for a new access token after Gmail refused one', async () => {
+    const { mailbox, tokenCalls } = setup({ busy: [[401, {}]] });
+    expect((await mailbox.search(query, 1)).ok).toBe(false);
+    expect((await mailbox.search(query, 1)).ok).toBe(true);
+    expect(tokenCalls()).toBe(2);
+  });
+
   it('asks for nothing without a login', async () => {
     const { mailbox, calls } = setup({}, null);
     expect(await mailbox.search(query, 1)).toEqual({ ok: false, error: { kind: 'not-logged-in' } });

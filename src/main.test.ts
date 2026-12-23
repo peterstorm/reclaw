@@ -777,7 +777,10 @@ describe('bootstrap', () => {
       const config = loadConfigMock();
       loadConfigMock.mockReturnValue({
         ok: true,
-        value: { ...(config.ok ? config.value : {}), gmailClientId: 'id', gmailClientSecret: 's' },
+        value: {
+          ...(config.ok ? config.value : {}),
+          gmailClient: { clientId: 'id', clientSecret: 's' },
+        },
       });
       await bootstrap(deps);
       expect(await askWithoutQuestion()).toContain('Usage: /mail');

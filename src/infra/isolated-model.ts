@@ -1,28 +1,32 @@
 // ─── Isolated model runs ──────────────────────────────────────────────────────
 //
-// The one place that starts a model for text a stranger wrote. An ordinary run with
-// `allowedTools: []` is not enough: MCP servers still start, Cortex's hooks store what they see,
-// and the transcript stays on disk (ADR 0018). These flags switch all of that off, and the run's
-// own startup report is checked, so a CLI that changes its flags fails instead of leaking.
+// The one place that starts a model on an email. (Web pages go to the web-reader sandbox, ADR
+// 0017.) An ordinary run with `allowedTools: []` is not enough: MCP servers still start, Cortex's
+// hooks store what they see, and the transcript stays on disk (ADR 0018). These flags switch all
+// of that off. Tools, MCP servers and hooks are also checked against each run's own startup
+// report. That nothing is written to disk is checked only by scripts/verify-mail-isolation.ts, so
+// run it after a CLI update.
 
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentContainment } from '../core/agent-containment.js';
-import type { AgentFailure } from '../core/agent-failure.js';
+import {
+  type AgentFailure,
+  agentFailurePolicy,
+  classifyAgentDiagnostic,
+} from '../core/agent-failure.js';
 import { isRecord } from '../core/is-record.js';
 import type { IsolatedModel, IsolatedModelFailure } from '../core/mailbox.js';
-import { err, ok } from '../core/types.js';
+import { type Result, err, ok } from '../core/types.js';
 import { claudeBackend } from './agent-backends/claude-backend.js';
 import { runAgent } from './agent-backends/runner.js';
-import type { AgentBackend, SpawnFn } from './agent-backends/types.js';
+import type { AgentBackend, AgentResult, SpawnFn } from './agent-backends/types.js';
 
 const MODEL = 'sonnet';
 const RUN_TIMEOUT_MS = 90_000;
 
-const NOT_ISOLATED = 'reclaw: run was not isolated';
-/** Wording that core/agent-failure classifies as an exhausted usage window. */
-const QUOTA_EXHAUSTED = 'reclaw: usage limit reached';
+/** Stands in for the CLI's error text, which may quote the input and which the runner logs. */
 const REPORTED = 'reclaw: model run reported an error';
 
 function parseLine(line: string): unknown {
@@ -55,11 +59,19 @@ function isolationOf(rawOutput: string): Isolation {
     : 'broken';
 }
 
-/** The CLI's error text may quote the input, and the runner logs it: keep only what it means. */
-function redactedDiagnostic(message: string): string {
-  return /hit your|usage limit|weekly limit|out of extra usage/i.test(message)
-    ? QUOTA_EXHAUSTED
-    : REPORTED;
+/** What a run's output says about the run, whether or not it ended well. */
+type RunReport = Readonly<{
+  isolation: Isolation;
+  /** What the error the CLI reported means; null when it reported none. */
+  failure: AgentFailure | null;
+}>;
+
+function readReport(rawOutput: string): RunReport {
+  const { errorMessage } = claudeBackend.parseResult(rawOutput);
+  return {
+    isolation: isolationOf(rawOutput),
+    failure: errorMessage ? classifyAgentDiagnostic(claudeBackend.name, errorMessage) : null,
+  };
 }
 
 function isolatedClaudeBackend(instructions: string): AgentBackend {
@@ -88,13 +100,8 @@ function isolatedClaudeBackend(instructions: string): AgentBackend {
     ],
     parseResult: (rawOutput) => {
       const { text, errorMessage } = claudeBackend.parseResult(rawOutput);
-      const isolation = isolationOf(rawOutput);
-      // A run that crashed before its report has no text either: that is an ordinary failure.
-      if (isolation === 'broken' || (isolation === 'unknown' && text !== null)) {
-        return { text: null, sessionId: null, errorMessage: NOT_ISOLATED };
-      }
       return errorMessage
-        ? { text: null, sessionId: null, errorMessage: redactedDiagnostic(errorMessage) }
+        ? { text: null, sessionId: null, errorMessage: REPORTED }
         : { text, sessionId: null };
     },
   };
@@ -103,8 +110,22 @@ function isolatedClaudeBackend(instructions: string): AgentBackend {
 /** Only the failure's kind leaves this module: its detail can hold the tail of the output. */
 function toModelFailure(failure: AgentFailure): IsolatedModelFailure {
   if (failure.kind === 'provider-quota-exhausted') return { kind: 'quota-exhausted' };
-  if ('detail' in failure && failure.detail.includes(NOT_ISOLATED)) return { kind: 'not-isolated' };
-  return { kind: 'failed', reason: failure.kind };
+  // One garbled reply says nothing about the next run.
+  const isLasting = failure.kind !== 'protocol' && !agentFailurePolicy(failure).retryable;
+  return { kind: isLasting ? 'unusable' : 'failed', reason: failure.kind };
+}
+
+/**
+ * The run's reply, if the run was isolated. A broken isolation outranks every other outcome. A
+ * run that crashed before its startup report gave no reply either: that is an ordinary failure.
+ */
+function judgeRun(result: AgentResult, report: RunReport): Result<string, IsolatedModelFailure> {
+  if (report.isolation === 'broken' || (result.ok && report.isolation === 'unknown')) {
+    return err({ kind: 'not-isolated' });
+  }
+  if (result.ok) return ok(result.output);
+  const reported = report.failure?.kind === 'backend-reported' ? null : report.failure;
+  return err(toModelFailure(reported ?? result.failure));
 }
 
 type IsolatedModelDeps = Readonly<{
@@ -116,6 +137,7 @@ export function createIsolatedModel({ containment, spawn }: IsolatedModelDeps): 
   return async (instructions, input) => {
     // An empty directory, so no project file can add instructions to the run.
     const cwd = await mkdtemp(join(tmpdir(), 'reclaw-isolated-'));
+    let report: RunReport = { isolation: 'unknown', failure: null };
     try {
       const result = await runAgent(isolatedClaudeBackend(instructions), {
         prompt: input,
@@ -123,9 +145,12 @@ export function createIsolatedModel({ containment, spawn }: IsolatedModelDeps): 
         allowedTools: [],
         timeoutMs: RUN_TIMEOUT_MS,
         containment,
+        onRawOutput: (rawOutput) => {
+          report = readReport(rawOutput);
+        },
         ...(spawn !== undefined ? { _spawn: spawn } : {}),
       });
-      return result.ok ? ok(result.output) : err(toModelFailure(result.failure));
+      return judgeRun(result, report);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

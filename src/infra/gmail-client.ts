@@ -5,8 +5,8 @@
 
 import { z } from 'zod';
 import type { GmailLogin, GmailOAuthClient } from '../core/gmail-login.js';
-import { gmailIdSchema, parseGmailMessage } from '../core/mail-message.js';
-import type { Mailbox, MailboxFailure } from '../core/mailbox.js';
+import { parseGmailMessage } from '../core/mail-message.js';
+import { type Mailbox, type MailboxFailure, gmailIdSchema } from '../core/mailbox.js';
 import { type Result, err, ok } from '../core/types.js';
 import type { HttpFetch } from './http-fetch.js';
 
@@ -91,16 +91,22 @@ type GmailClientDeps = Readonly<{
   wait?: (ms: number) => Promise<void>;
 }>;
 
-export function createGmailClient({
+type AccessTokens = Readonly<{
+  current: () => Promise<Result<string, MailboxFailure>>;
+  /** Drop the kept token: Gmail refused it. */
+  forget: () => void;
+}>;
+
+/** Access tokens for the stored login, each kept until shortly before it expires. */
+function createAccessTokens({
   client,
   readLogin,
-  fetchFn = fetch,
-  now = Date.now,
-  wait = sleep,
-}: GmailClientDeps): Mailbox {
+  fetchFn,
+  now,
+}: Required<Omit<GmailClientDeps, 'wait'>>): AccessTokens {
   let cached: AccessToken | null = null;
 
-  async function accessToken(): Promise<Result<string, MailboxFailure>> {
+  async function current(): Promise<Result<string, MailboxFailure>> {
     const login = await readLogin();
     if (login === null) return err({ kind: 'not-logged-in' });
     const { refreshToken } = login;
@@ -125,6 +131,23 @@ export function createGmailClient({
     return ok(cached.value);
   }
 
+  return {
+    current,
+    forget: () => {
+      cached = null;
+    },
+  };
+}
+
+export function createGmailClient({
+  client,
+  readLogin,
+  fetchFn = fetch,
+  now = Date.now,
+  wait = sleep,
+}: GmailClientDeps): Mailbox {
+  const accessTokens = createAccessTokens({ client, readLogin, fetchFn, now });
+
   /** GET, tried again while the failure is temporary. Reading changes nothing, so that is safe. */
   async function requestGmail(
     path: string,
@@ -142,12 +165,12 @@ export function createGmailClient({
   }
 
   async function get(path: string): Promise<Result<unknown, MailboxFailure>> {
-    const token = await accessToken();
+    const token = await accessTokens.current();
     if (!token.ok) return token;
     const reply = await requestGmail(path, token.value);
     if (!reply.ok) return reply;
     if (reply.value.status === 401) {
-      cached = null;
+      accessTokens.forget();
       return err({ kind: 'login-expired' });
     }
     return reply.value.status === 200

@@ -6,6 +6,7 @@
 import { localDate } from '../core/clock.js';
 import {
   type EmailReading,
+  type EmailRecord,
   type MailReport,
   type MailSearchFailure,
   READER_INSTRUCTIONS,
@@ -15,7 +16,7 @@ import {
   verifiedFindings,
   verifyQuote,
 } from '../core/mail-answer.js';
-import { type MailMessage, isAccountSecurityMail } from '../core/mail-message.js';
+import { type MailMessage, screenMail } from '../core/mail-message.js';
 import {
   type MailPlan,
   type MailQuestion,
@@ -57,50 +58,52 @@ async function planSearch(
   return plan.ok ? plan : err({ kind: 'no-plan' });
 }
 
+/** Logged too: when Gmail or the CLI changes, only the reason shows it. */
+function unread(reason: string): EmailReading {
+  console.warn(`[mail] email not read: ${reason}`);
+  return { kind: 'unread', reason };
+}
+
 async function readMessage(
   deps: MailSearchDeps,
   question: MailQuestion,
   message: MailMessage,
 ): Promise<Result<EmailReading, MailSearchFailure>> {
-  if (isAccountSecurityMail(message)) return ok({ kind: 'withheld' });
+  const readable = screenMail(message);
+  if (!readable.ok) return ok({ kind: 'withheld' });
   const reply = await deps.model(
     READER_INSTRUCTIONS,
-    readerInput(question, message, deps.timeZone),
+    readerInput(question, readable.value, deps.timeZone),
   );
   if (!reply.ok) {
-    // A usage limit or a broken isolation stops the search; any other failure costs one email.
+    // A failed run costs one email. Every other failure would hit the next run too.
     return reply.error.kind === 'failed'
-      ? ok({ kind: 'unread' })
+      ? ok(unread(reply.error.reason))
       : err({ kind: 'model', failure: reply.error });
   }
   const finding = parseMailFinding(reply.value);
-  if (!finding.ok) return ok({ kind: 'unread' });
+  if (!finding.ok) return ok(unread(`reader reply ${finding.error.kind}`));
   if (finding.value.kind === 'irrelevant') return ok({ kind: 'irrelevant' });
-  const verified = verifyQuote(finding.value, message);
+  const verified = verifyQuote(finding.value, readable.value);
   return ok(verified.ok ? { kind: 'answered', finding: verified.value } : { kind: 'rejected' });
 }
-
-type OpenedEmail = Readonly<{ id: GmailId; reading: EmailReading; receivedAt: Date | null }>;
 
 async function readEmail(
   deps: MailSearchDeps,
   question: MailQuestion,
   id: GmailId,
-): Promise<Result<OpenedEmail, MailSearchFailure>> {
+): Promise<Result<EmailRecord, MailSearchFailure>> {
   const message = await deps.mailbox.read(id);
   if (!message.ok) {
     return message.error.kind === 'unavailable'
-      ? ok({ id, reading: { kind: 'unread' }, receivedAt: null })
+      ? ok({ reading: unread(message.error.detail), receivedAt: null })
       : err({ kind: 'mailbox', failure: message.error });
   }
   const reading = await readMessage(deps, question, message.value);
   return reading.ok
-    ? ok({ id, reading: reading.value, receivedAt: message.value.receivedAt })
+    ? ok({ reading: reading.value, receivedAt: message.value.receivedAt })
     : reading;
 }
-
-const older = (a: Date | null, b: Date | null): Date | null =>
-  a === null || (b !== null && b < a) ? b : a;
 
 /** Read the given emails, a few at a time, and add them to the report. */
 async function readRound(
@@ -110,18 +113,18 @@ async function readRound(
   before: MailReport,
 ): Promise<Result<MailReport, MailSearchFailure>> {
   const readings = new Map(before.readings);
-  let oldest = before.oldest;
   for (let start = 0; start < ids.length; start += PARALLEL_READERS) {
     const batch = await Promise.all(
-      ids.slice(start, start + PARALLEL_READERS).map((id) => readEmail(deps, question, id)),
+      ids
+        .slice(start, start + PARALLEL_READERS)
+        .map(async (id) => ({ id, record: await readEmail(deps, question, id) })),
     );
-    for (const opened of batch) {
-      if (!opened.ok) return opened;
-      readings.set(opened.value.id, opened.value.reading);
-      oldest = older(oldest, opened.value.receivedAt);
+    for (const { id, record } of batch) {
+      if (!record.ok) return record;
+      readings.set(id, record.value);
     }
   }
-  return ok({ ...before, readings, oldest });
+  return ok({ ...before, readings });
 }
 
 const isAnswered = (report: MailReport): boolean => verifiedFindings(report.readings).length > 0;
@@ -144,18 +147,17 @@ async function searchWith(
     lists.push(found.value);
   }
 
-  const unread = interleave(lists).filter((id) => !before.readings.has(id));
-  const readable = unread.slice(0, MAX_EMAILS - before.readings.size);
+  const candidates = interleave(lists).filter((id) => !before.readings.has(id));
+  const readable = candidates.slice(0, MAX_EMAILS - before.readings.size);
   let report = before;
-  let read = 0;
-  while (read < readable.length && !isAnswered(report)) {
-    const round = readable.slice(read, read + ROUND_SIZE);
+  for (let start = 0; start < readable.length && !isAnswered(report); start += ROUND_SIZE) {
+    const round = readable.slice(start, start + ROUND_SIZE);
     const next = await readRound(deps, question, round, report);
     if (!next.ok) return next;
     report = next.value;
-    read += round.length;
   }
-  return ok({ ...report, more: read < unread.length });
+  const { readings } = report;
+  return ok({ readings, more: candidates.some((id) => !readings.has(id)) });
 }
 
 async function search(
@@ -165,7 +167,7 @@ async function search(
   const plan = await planSearch(deps, question);
   if (!plan.ok) return plan;
 
-  const nothingRead: MailReport = { readings: new Map(), oldest: null, more: false };
+  const nothingRead: MailReport = { readings: new Map(), more: false };
   const first = await searchWith(deps, question, plan.value, nothingRead);
   // `more` without an answer means MAX_EMAILS were read: nothing is left for a wider search.
   if (!first.ok || isAnswered(first.value) || first.value.more) return first;

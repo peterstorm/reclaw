@@ -445,16 +445,13 @@ async function buildComponents(
   };
 }
 
-type MailConfig = Pick<
-  AppConfig,
-  'gmailClientId' | 'gmailClientSecret' | 'agentContainment' | 'timezone'
->;
+type MailConfig = Pick<AppConfig, 'gmailClient' | 'agentContainment' | 'timezone'>;
 
 /** /mail, or undefined without a Gmail OAuth client. Searches run one at a time. */
 async function mailSearch(config: MailConfig): Promise<MailSearch | undefined> {
-  const { gmailClientId: clientId, gmailClientSecret: clientSecret } = config;
-  if (clientId === undefined || clientSecret === undefined) {
-    console.info('[main] Mail search: off (GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET not both set)');
+  const { gmailClient } = config;
+  if (gmailClient === undefined) {
+    console.info('[main] Mail search: off (GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET not set)');
     return undefined;
   }
   const [{ createGmailClient }, loginStore, { createIsolatedModel }, { createMailSearch }] =
@@ -468,7 +465,7 @@ async function mailSearch(config: MailConfig): Promise<MailSearch | undefined> {
   return serialized(
     createMailSearch({
       mailbox: createGmailClient({
-        client: { clientId, clientSecret },
+        client: gmailClient,
         readLogin: () => loginStore.readGmailLogin(loginStore.GMAIL_LOGIN_PATH),
       }),
       model: createIsolatedModel({ containment: config.agentContainment }),

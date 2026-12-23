@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gmailId, makeMailMessage, rawPlan } from '../core/__fixtures__/mail.js';
 import type { MailMessage } from '../core/mail-message.js';
 import { PLANNER_INSTRUCTIONS } from '../core/mail-search.js';
-import type { IsolatedModelFailure, MailboxFailure } from '../core/mailbox.js';
+import type { GmailId, IsolatedModelFailure, MailboxFailure } from '../core/mailbox.js';
 import { type Result, err, ok } from '../core/types.js';
 import { MAX_EMAILS, ROUND_SIZE, createMailSearch } from './mail-handler.js';
 
@@ -20,6 +20,7 @@ function setup({
   senders = [],
   reader = () => ok(ANSWER),
   readFailure,
+  lost = [],
 }: {
   plan?: string;
   narrow: Result<readonly MailMessage[], MailboxFailure>;
@@ -28,6 +29,8 @@ function setup({
   senders?: readonly MailMessage[];
   reader?: Reader;
   readFailure?: MailboxFailure;
+  /** Found by a search, but Gmail does not hand them out. */
+  lost?: readonly GmailId[];
 }) {
   const queries: string[] = [];
   const plannerInputs: string[] = [];
@@ -45,7 +48,7 @@ function setup({
         return result.ok ? ok(result.value.slice(0, limit).map(({ id }) => id)) : result;
       },
       read: async (id) => {
-        const message = all.find((candidate) => candidate.id === id);
+        const message = all.find((candidate) => candidate.id === id && !lost.includes(id));
         if (readFailure !== undefined || message === undefined)
           return err(readFailure ?? { kind: 'unavailable', detail: 'HTTP 404' });
         return ok(message);
@@ -72,6 +75,11 @@ const mail = (n: number, overrides: Partial<MailMessage> = {}): MailMessage =>
   makeMailMessage({ id: gmailId(n.toString(16)), ...overrides });
 
 describe('createMailSearch', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   it('answers from an email, planning with the local date and no email text', async () => {
     const { ask, plannerInputs, readerInputs } = setup({ narrow: ok([mail(1)]) });
     expect(await ask()).toContain(`Tuesday 5 January\n"${QUOTE}"`);
@@ -187,6 +195,17 @@ describe('createMailSearch', () => {
       expect(readerInputs).toHaveLength(2);
     });
 
+    it('shares the cap with the first search', async () => {
+      const { ask, readerInputs } = setup({
+        plan,
+        narrow: ok(many(30)),
+        wide: ok(many(60)),
+        reader: () => ok(IRRELEVANT),
+      });
+      expect(await ask()).toContain('More emails match');
+      expect(readerInputs).toHaveLength(MAX_EMAILS);
+    });
+
     it('is skipped when the first search answered', async () => {
       const { ask, queries } = setup({ plan, narrow: ok([mail(1)]) });
       await ask();
@@ -208,16 +227,34 @@ describe('createMailSearch', () => {
     });
     const answer = await ask();
     expect(answer).toContain('Tuesday 5 January');
-    expect(answer).toContain('1 email(s) could not be read.');
+    expect(answer).toContain('1 email(s) could not be read (timeout).');
   });
 
-  it('stops reading when a run was not isolated', async () => {
-    const mails = Array.from({ length: 8 }, (_, n) => mail(n));
-    const { ask, readerInputs } = setup({
-      narrow: ok(mails),
-      reader: () => err({ kind: 'not-isolated' }),
+  it('goes on when Gmail does not hand out an email, and logs why', async () => {
+    const { ask } = setup({ narrow: ok([mail(1), mail(2)]), lost: [gmailId('1')] });
+    const answer = await ask();
+    expect(answer).toContain('Tuesday 5 January');
+    expect(answer).toContain('1 email(s) could not be read (HTTP 404).');
+    expect(console.warn).toHaveBeenCalledWith('[mail] email not read: HTTP 404');
+  });
+
+  it('names the date of the oldest email it read', async () => {
+    const received = (n: number, date: string) => mail(n, { receivedAt: new Date(date) });
+    const { ask } = setup({
+      narrow: ok([received(1, '2026-05-01'), received(2, '2019-02-03'), received(3, '2024-05-01')]),
+      reader: () => ok(IRRELEVANT),
     });
-    expect(await ask()).toContain('may not read email');
+    expect(await ask()).toContain('the oldest from 3 Feb 2019');
+  });
+
+  it.each<[IsolatedModelFailure, string]>([
+    [{ kind: 'not-isolated' }, 'may not read email'],
+    [{ kind: 'quota-exhausted' }, 'usage limit'],
+    [{ kind: 'unusable', reason: 'provider-authentication' }, 'provider-authentication'],
+  ])('stops reading after a failure every run would share: %j', async (failure, expected) => {
+    const mails = Array.from({ length: 8 }, (_, n) => mail(n));
+    const { ask, readerInputs } = setup({ narrow: ok(mails), reader: () => err(failure) });
+    expect(await ask()).toContain(expected);
     expect(readerInputs).toHaveLength(3);
   });
 

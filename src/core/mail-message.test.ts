@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defined } from './__fixtures__/defined.js';
-import { gmailResponse } from './__fixtures__/mail.js';
-import {
-  MAX_BODY_CHARS,
-  type MailMessage,
-  isAccountSecurityMail,
-  parseGmailMessage,
-} from './mail-message.js';
+import { gmailResponse, makeMailMessage } from './__fixtures__/mail.js';
+import { MAX_BODY_CHARS, type MailMessage, parseGmailMessage, screenMail } from './mail-message.js';
 
 const parse = (response: unknown): MailMessage => {
   const parsed = parseGmailMessage(response);
@@ -52,17 +47,39 @@ describe('parseGmailMessage', () => {
     expect(parse(gmailResponse({ headers })).from).toBe('evil@evil.example');
   });
 
+  it('does not take an address from a comment after the real one', () => {
+    const headers = { From: 'evil@evil.example (<bank@bank.dk>)' };
+    expect(parse(gmailResponse({ headers })).from).toContain('evil@evil.example');
+  });
+
+  it('refuses a message whose text Gmail left out, unless another version has it', () => {
+    const large = { mimeType: 'text/html', body: { attachmentId: 'x' } };
+    const plain = { mimeType: 'text/plain', body: { data: 'aGVq' } };
+    const raw = (parts: readonly unknown[]) => ({
+      id: 'a1',
+      internalDate: '1',
+      payload: { parts },
+    });
+    expect(parseGmailMessage(raw([large]))).toEqual({ ok: false, error: 'text left out by Gmail' });
+    expect(parse(raw([large, plain])).body).toBe('hej');
+  });
+
   it('cuts a very long body', () => {
     expect(parse(gmailResponse({ plain: 'x'.repeat(50_000) })).body).toHaveLength(MAX_BODY_CHARS);
   });
 
   it.each([
-    ['another shape', { hello: 1 }],
-    ['an id that is not a Gmail id', { id: '../x', internalDate: '1', payload: {} }],
-  ])('rejects %s without quoting it', (_name, raw) => {
+    ['no object', 'SECRET', 'the top'],
+    ['an id that is not a Gmail id', { id: '../x', internalDate: '1', payload: {} }, 'id'],
+    [
+      'a part of another type',
+      { id: 'a', internalDate: '1', payload: { parts: [7] } },
+      'payload.parts.0',
+    ],
+  ])('rejects %s, naming the place and not the value', (_name, raw, place) => {
     expect(parseGmailMessage(raw)).toEqual({
       ok: false,
-      error: 'message has an unexpected shape',
+      error: `unexpected message shape at ${place}`,
     });
   });
 
@@ -77,12 +94,22 @@ describe('parseGmailMessage', () => {
     expect(parse(gmailResponse({ headers })).senderFailedChecks).toBe(expected);
   });
 
+  it('believes only the topmost result, which Gmail wrote', () => {
+    const result = (value: string) => ({ name: 'Authentication-Results', value });
+    const headers = [result('mx.google.com; dmarc=fail'), result('mx.google.com; dmarc=pass')];
+    const raw = { id: 'a1', internalDate: '1', payload: { headers } };
+    expect(parse(raw).senderFailedChecks).toBe(true);
+  });
+
   it('does not flag a message without checks, such as one the user sent', () => {
     expect(parse(gmailResponse({})).senderFailedChecks).toBe(false);
   });
 });
 
-describe('isAccountSecurityMail', () => {
+describe('screenMail', () => {
+  const isWithheld = (mail: Pick<MailMessage, 'subject' | 'body'>): boolean =>
+    !screenMail(makeMailMessage(mail)).ok;
+
   it.each([
     'Your verification code is 123456',
     'Reset your password',
@@ -91,19 +118,21 @@ describe('isAccountSecurityMail', () => {
     'New sign-in to your account',
     'G-123456 is your login code',
   ])('withholds "%s"', (subject) => {
-    expect(isAccountSecurityMail({ subject, body: '' })).toBe(true);
+    expect(isWithheld({ subject, body: '' })).toBe(true);
+  });
+
+  it('sees through a line break inside the phrase', () => {
+    expect(isWithheld({ subject: 'Hej', body: 'Here is your verification\ncode: 1' })).toBe(true);
   });
 
   it('looks at the start of the body too', () => {
-    expect(isAccountSecurityMail({ subject: 'Hej', body: 'Use this one-time password: 1' })).toBe(
-      true,
-    );
+    expect(isWithheld({ subject: 'Hej', body: 'Use this one-time password: 1' })).toBe(true);
   });
 
   it.each(['Besøg på tirsdag', 'Faktura 1234', 'Your order number is 5512', 'Rabatkode til dig'])(
     'lets "%s" through',
     (subject) => {
-      expect(isAccountSecurityMail({ subject, body: 'Mvh Example VVS' })).toBe(false);
+      expect(isWithheld({ subject, body: 'Mvh Example VVS' })).toBe(false);
     },
   );
 });

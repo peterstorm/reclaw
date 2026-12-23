@@ -350,11 +350,13 @@ The `>=` comparison is important — `failed` fires on every retryable attempt, 
 Chat handlers spawn the agent CLI (Claude or Pi), which writes to the conversation's session file. Two concurrent spawns could corrupt it. So `main.ts` resolves the backend, model and containment for every chat run, then serializes the runs through an `AsyncMutex`:
 
 ```ts
-function serialized(run: StreamingAgentRun): StreamingAgentRun {
+function serialized<Args extends readonly unknown[], T>(
+  run: (...args: Args) => Promise<T>,
+): (...args: Args) => Promise<T> {
   const mutex = createAsyncMutex();
-  return async (options, onChunk) => {
+  return async (...args) => {
     const release = await mutex.acquire();
-    try { return await run(options, onChunk); }
+    try { return await run(...args); }
     finally { release(); }
   };
 }
@@ -364,7 +366,7 @@ runChatStreaming: serialized((opts, onChunk) =>
   runStreaming(...forBackend(serviceSelections)(opts), onChunk)),
 ```
 
-This is **on top of** `concurrency: 1`. Queue concurrency only protects within one queue; the mutex protects across handlers. Scheduled jobs deliberately don't take the mutex — they spawn independent agent runs on disjoint activity/session lineages, so concurrency there is safe.
+This is **on top of** `concurrency: 1`. Queue concurrency only protects within one queue; the mutex protects across handlers. Scheduled jobs deliberately don't take the mutex — they spawn independent agent runs on disjoint activity/session lineages, so concurrency there is safe. `/mail` searches run one at a time through the same helper, with a mutex of their own, so they never wait for chat.
 
 ### Lifecycle
 
@@ -532,7 +534,7 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `OBSIDIAN_VAULT_PATH`            | optional               | Canonical root for research, `/ask`, and `/podcast`; falls back to workspace path |
 | `NOTEBOOKLM_AUTH_TOKEN` + `NOTEBOOKLM_COOKIES` | optional   | Token-based NotebookLM auth                            |
 | `GOOGLE_EMAIL` + `GOOGLE_PASSWORD`             | optional   | Fallback NotebookLM auto-login                         |
-| `GMAIL_CLIENT_ID` + `GMAIL_CLIENT_SECRET`      | optional   | OAuth client for `/mail` (read-only Gmail). `/mail` is off unless both are set. Log in with `bun scripts/gmail-login.ts`; Google ends the login after 7 days while the app is in "Testing" mode. ADR 0018 |
+| `GMAIL_CLIENT_ID` + `GMAIL_CLIENT_SECRET`      | optional   | OAuth client for `/mail` (read-only Gmail). `/mail` is off without them; setting only one stops startup. Log in with `bun scripts/gmail-login.ts`; Google ends the login after 7 days while the app is in "Testing" mode. ADR 0018 |
 | `GEMINI_API_KEY`                 | optional               | Used by research LLM adapter                           |
 | `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude` or `pi`             |
 | `RECLAW_CLAUDE_MODEL`           | unset                  | `claude --model` for every Claude run that names no model of its own (chat, skills, research); unset means the Claude CLI default, which your interactive `/model` changes |

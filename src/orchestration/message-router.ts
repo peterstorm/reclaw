@@ -623,7 +623,14 @@ async function routeMailCommand(msg: IncomingMessage, deps: MessageRouterDeps): 
     })
     .then((answer) => telegram.sendMessage(msg.chatId, answer, MAIL_SEND_OPTIONS))
     .catch((thrown: unknown) => {
-      console.error(`[router] /mail answer not delivered: ${errorMessage(thrown)}`);
+      console.error(
+        `[router] /mail answer not delivered to ${msg.chatId}: ${errorMessage(thrown)}`,
+      );
+      const notice = `${header}\n\nThe search finished, but its answer could not be sent. Ask again.`;
+      return telegram.sendMessage(msg.chatId, notice, MAIL_SEND_OPTIONS);
+    })
+    .catch((thrown: unknown) => {
+      console.error(`[router] /mail notice not delivered: ${errorMessage(thrown)}`);
     });
 }
 

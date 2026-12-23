@@ -401,6 +401,7 @@ async function collectRun(
     return failed({ kind: 'output-read', backend: backend.name, detail: boundedDetail(stdoutErr) });
   }
 
+  options.onRawOutput?.(rawOutput);
   const exited = await awaitCleanExit(backend, run, options.timeoutMs, rawOutput);
   if (!exited.ok) return failed(exited.error);
   const { durationMs } = exited.value;

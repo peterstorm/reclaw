@@ -17,7 +17,7 @@ const INIT = { type: 'system', subtype: 'init', tools: [], mcp_servers: [], plug
 const RESULT = { type: 'result', subtype: 'success', result: 'the reply', session_id: 's' };
 
 /** A fake CLI printing `stdout`; records how it was started. */
-function fakeCli(stdout: string, exitCode = 0) {
+function fakeCli(stdout: string, exitCode = 0, stderr = '') {
   const seen = { args: [] as string[], cwd: '', stdin: '', env: {} as Record<string, unknown> };
   const spawn: SpawnFn = (args, { cwd, env }) => {
     Object.assign(seen, { args, cwd, env });
@@ -31,7 +31,7 @@ function fakeCli(stdout: string, exitCode = 0) {
         flush: () => {},
       },
       stdout: stream(stdout),
-      stderr: stream(''),
+      stderr: stream(stderr),
       exited: Promise.resolve(exitCode),
       kill: () => {},
     };
@@ -101,6 +101,68 @@ describe('createIsolatedModel', () => {
     const { model } = fakeCli(frames(INIT, { type: 'result', is_error: true, result: message }));
     expect(await model('i', 'x')).toEqual({ ok: false, error });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET');
+  });
+
+  it.each(['', 'a warning'])(
+    'judges a run that exits 1 with stderr "%s" by its output',
+    async (stderr) => {
+      const errorFrame = {
+        type: 'result',
+        is_error: true,
+        result: "You've hit your session limit",
+      };
+      expect(await fakeCli(frames(INIT, errorFrame), 1, stderr).model('i', 'x')).toEqual({
+        ok: false,
+        error: { kind: 'quota-exhausted' },
+      });
+      const withTool = frames({ ...INIT, tools: ['Bash'] }, errorFrame);
+      expect(await fakeCli(withTool, 1, stderr).model('i', 'x')).toEqual({
+        ok: false,
+        error: { kind: 'not-isolated' },
+      });
+    },
+  );
+
+  it('judges a run that timed out by its startup report', async () => {
+    vi.useFakeTimers();
+    try {
+      let end = (): void => {};
+      const spawn: SpawnFn = () => ({
+        stdin: { write: (data) => data.length, end: () => {}, flush: () => {} },
+        stdout: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(frames({ ...INIT, tools: ['Bash'] })));
+            end = () => controller.close();
+          },
+        }),
+        stderr: stream(''),
+        exited: Promise.resolve(143),
+        kill: () => end(),
+      });
+      const run = createIsolatedModel({ containment: { kind: 'none' }, spawn })('i', 'x');
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(await run).toEqual({ ok: false, error: { kind: 'not-isolated' } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['401 Unauthorized', { kind: 'unusable', reason: 'provider-authentication' }],
+    ['Overloaded', { kind: 'failed', reason: 'provider-unavailable' }],
+  ])('tells whether "%s" would hit the next run too', async (message, error) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const output = frames(INIT, { type: 'result', is_error: true, result: message });
+    expect(await fakeCli(output).model('i', 'x')).toEqual({ ok: false, error });
+  });
+
+  it('counts a run without a reply as one failed run', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await fakeCli(frames(INIT)).model('i', 'x')).toEqual({
+      ok: false,
+      error: { kind: 'failed', reason: 'protocol' },
+    });
   });
 
   it('keeps the output of a crashed run out of the failure', async () => {

@@ -1,8 +1,8 @@
 // ─── MailMessage: one Gmail message, reduced to what /mail reads ──────────────
 
 import { z } from 'zod';
-import { cut, htmlToVisibleText, visibleText } from './mail-text.js';
-import type { GmailId } from './mailbox.js';
+import { cut, htmlToVisibleText, visibleLine, visibleText } from './mail-text.js';
+import { type GmailId, gmailIdSchema } from './mailbox.js';
 import { type Result, err, ok } from './types.js';
 
 export type MailMessage = Readonly<{
@@ -34,7 +34,7 @@ type MailPart = Readonly<{
   mimeType?: string | undefined;
   filename?: string | undefined;
   headers?: readonly Header[] | undefined;
-  body?: Readonly<{ data?: string | undefined }> | undefined;
+  body?: Readonly<{ data?: string | undefined; attachmentId?: string | undefined }> | undefined;
   parts?: readonly MailPart[] | undefined;
 }>;
 
@@ -43,15 +43,10 @@ const partSchema: z.ZodType<MailPart> = z.lazy(() =>
     mimeType: z.string().optional(),
     filename: z.string().optional(),
     headers: z.array(headerSchema).optional(),
-    body: z.object({ data: z.string().optional() }).optional(),
+    body: z.object({ data: z.string().optional(), attachmentId: z.string().optional() }).optional(),
     parts: z.array(partSchema).optional(),
   }),
 );
-
-export const gmailIdSchema = z
-  .string()
-  .regex(/^[0-9a-f]{1,32}$/i)
-  .transform((raw) => raw as GmailId);
 
 const messageSchema = z.object({
   id: gmailIdSchema,
@@ -96,12 +91,19 @@ function bodyText(parts: readonly MailPart[]): string {
   return cut(html !== '' ? html : visibleText(textOf(parts, 'text/plain')), MAX_BODY_CHARS);
 }
 
+/** Gmail names a large part by id instead of sending its content. */
+const isTextLeftOut = (part: MailPart): boolean =>
+  /^text\/(?:plain|html)$/.test(part.mimeType ?? '') &&
+  !isAttachment(part) &&
+  part.body?.data === undefined &&
+  part.body?.attachmentId !== undefined;
+
 // ─── Sender ───────────────────────────────────────────────────────────────────
 
 function parseSender(header: string): Pick<MailMessage, 'from' | 'fromName'> {
-  const from = visibleText(header.slice(0, 1_000)).replace(/\s+/g, ' ');
-  // The last <…> is the address: a display name may contain one of its own.
-  const angled = /^(.*)<([^<>\s]+)>[^<>]*$/.exec(from);
+  const from = visibleLine(header.slice(0, 1_000));
+  // The address is the <…> at the very end: a display name or a comment may contain another.
+  const angled = /^(.*)<([^<>\s]+)>$/.exec(from);
   if (angled === null) return { from, fromName: '' };
   const [, name = '', address = ''] = angled;
   return { from: address, fromName: name.replace(/"/g, '').trim() };
@@ -120,10 +122,8 @@ function failedSenderChecks(headers: readonly Header[] | undefined): boolean {
     .map((entry) => /^\s*(dmarc|spf|dkim)=(\w+)/i.exec(entry))
     .filter((found) => found !== null)
     .map(([, method = '', verdict = '']) => `${method}=${verdict}`.toLowerCase());
-  const dmarc = verdicts.filter((verdict) => verdict.startsWith('dmarc='));
-  if (dmarc.some((verdict) => verdict === 'dmarc=pass' || verdict === 'dmarc=fail')) {
-    return dmarc.includes('dmarc=fail');
-  }
+  if (verdicts.includes('dmarc=fail')) return true;
+  if (verdicts.includes('dmarc=pass')) return false;
   return !verdicts.includes('spf=pass') && !verdicts.includes('dkim=pass');
 }
 
@@ -132,15 +132,21 @@ function failedSenderChecks(headers: readonly Header[] | undefined): boolean {
 /** Parse a Gmail `messages.get` response with `format=full`. The error never quotes the message. */
 export function parseGmailMessage(raw: unknown): Result<MailMessage, string> {
   const parsed = messageSchema.safeParse(raw);
-  if (!parsed.success) return err('message has an unexpected shape');
+  if (!parsed.success) {
+    return err(
+      `unexpected message shape at ${parsed.error.issues[0]?.path.join('.') || 'the top'}`,
+    );
+  }
   const { id, internalDate, payload } = parsed.data;
   const parts = flattenParts(payload);
+  const body = bodyText(parts);
+  if (body === '' && parts.some(isTextLeftOut)) return err('text left out by Gmail');
   return ok({
     id,
     ...parseSender(headerValue(payload.headers, 'from')),
-    subject: visibleText(headerValue(payload.headers, 'subject')).replace(/\s+/g, ' '),
+    subject: visibleLine(headerValue(payload.headers, 'subject')),
     receivedAt: new Date(Number(internalDate)),
-    body: bodyText(parts),
+    body,
     attachmentCount: parts.filter(isAttachment).length,
     senderFailedChecks: failedSenderChecks(payload.headers),
   });
@@ -154,14 +160,17 @@ const ACCOUNT_SECURITY =
 /** How far into the body to look: these mails say what they are at once. */
 const SECURITY_OPENING_CHARS = 600;
 
+/** A message a model may read. Only `screenMail` makes one. */
+export type ReadableMail = MailMessage & { readonly __brand: 'ReadableMail' };
+
 /**
- * Whether a mail looks like a login code or a password reset. Such a mail is never shown to a
+ * Refuses a mail that looks like a login code or a password reset, so it is never shown to a
  * model or in an answer. Matching on wording misses some, so this lowers the damage of a stolen
  * answer; it does not rule it out.
  */
-export function isAccountSecurityMail({
-  subject,
-  body,
-}: Pick<MailMessage, 'subject' | 'body'>): boolean {
-  return ACCOUNT_SECURITY.test(`${subject}\n${body.slice(0, SECURITY_OPENING_CHARS)}`);
+export function screenMail(message: MailMessage): Result<ReadableMail, 'account-security'> {
+  const opening = visibleLine(
+    `${message.subject}\n${message.body.slice(0, SECURITY_OPENING_CHARS)}`,
+  );
+  return ACCOUNT_SECURITY.test(opening) ? err('account-security') : ok(message as ReadableMail);
 }

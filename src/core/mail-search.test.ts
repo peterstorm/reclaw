@@ -103,6 +103,11 @@ describe('toGmailQueries', () => {
     ]);
   });
 
+  it('can ask for mail without attachments', () => {
+    for (const query of toGmailQueries(makePlan({ hasAttachment: false })))
+      expect(query).toMatch(/ -has:attachment$/);
+  });
+
   it('puts a search for bills first when the question is about one', () => {
     const [bills, ...rest] = toGmailQueries(makePlan({ bill: true }));
     expect(bills).toMatch(/^\{from:"elektriker" "eltavle"\} \{faktura .*receipt\}$/);
@@ -142,6 +147,10 @@ describe('toGmailQueries', () => {
 
 describe('interleave', () => {
   const lists = fc.array(fc.array(fc.nat(20), { maxLength: 15 }), { maxLength: 4 });
+
+  it('takes the lists in order within a turn', () => {
+    expect(interleave([[1, 2], [3], [2, 4]])).toEqual([1, 3, 2, 4]);
+  });
 
   it('keeps every item exactly once', () => {
     fc.assert(

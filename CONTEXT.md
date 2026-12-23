@@ -112,10 +112,11 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 | **Planner** | The isolated model run that turns a mail question into a mail plan. Sees no email. | A study *plan* |
 | **Mail plan** | Senders, words, dates and attachment filter, and whether it is about a bill, parsed. Code turns it into the Gmail queries. | The queries themselves |
 | **Round** | Up to 8 emails read before checking for a verified finding. A question gets at most 40 emails. | Widening, which changes the search |
-| **Widening** | One more search without dates and attachment filter, when the first gave no verified finding. | A retry |
+| **Widening** | One more search without dates and attachment filter, when the first gave no verified finding and read every match. | A retry |
 | **Reader** | The isolated model run that sees one email and the question. | A web reader |
 | **Finding** | What a reader says about its email: `irrelevant`, or an answer with a quote. Not trusted. | A verified finding |
 | **Verified finding** | A finding whose quote is in the email. The only kind that is shown. It proves where the text came from, not that the email is honest. | A true answer |
+| **Readable mail** | An email that passed the screening for login codes and password resets. The only kind a reader is given. | Any mail message |
 | **Withheld** | An email that looks like a login code or password reset; no model reads it. | Irrelevant |
 | **Isolated model** | A Claude run with no tools, MCP servers, hooks, settings, session or transcript, checked against the run's own startup report. | `allowedTools: []`, which still runs MCP servers and Cortex hooks |
 

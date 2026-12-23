@@ -1090,6 +1090,26 @@ describe('routeMessage', () => {
       expect(JSON.stringify(log.mock.calls)).not.toContain('EMAIL TEXT');
     });
 
+    it('says so when the answer could not be sent, and survives when that fails too', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const deps = makeDeps({ searchMail: vi.fn().mockResolvedValue(answer) });
+      vi.mocked(deps.telegram.sendMessage)
+        .mockResolvedValueOnce(1)
+        .mockRejectedValueOnce(new Error('network'))
+        .mockRejectedValueOnce(new Error('still down'));
+      await routeMessage(makeMsg({ text: '/mail q' }), deps);
+      await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(2));
+
+      expect(deps.telegram.sendMessage).toHaveBeenLastCalledWith(
+        456,
+        expect.stringMatching(/^📬 q\n\n.*could not be sent/),
+        PLAIN,
+      );
+      expect(log.mock.calls.flat().join('\n')).toMatch(
+        /not delivered to 456: network[\s\S]*still down/,
+      );
+    });
+
     it('leaves words that only start with /mail to chat', async () => {
       const deps = makeDeps({ searchMail: vi.fn() });
       await routeMessage(makeMsg({ text: '/mailbox' }), deps);
