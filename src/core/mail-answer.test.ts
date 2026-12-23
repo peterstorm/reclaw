@@ -4,6 +4,7 @@ import { defined } from './__fixtures__/defined.js';
 import { gmailId, makeMailMessage } from './__fixtures__/mail.js';
 import {
   type EmailReading,
+  type MailReport,
   type MailSearchFailure,
   READER_INSTRUCTIONS,
   formatMailOutcome,
@@ -12,7 +13,7 @@ import {
   verifyQuote,
 } from './mail-answer.js';
 import type { MailMessage } from './mail-message.js';
-import type { GmailId } from './mailbox.js';
+import type { MailQuestion } from './mail-search.js';
 import { type Result, err, ok } from './types.js';
 
 const QUOTE = 'Vi kommer tirsdag den 5. januar mellem 8 og 10';
@@ -28,11 +29,21 @@ const answered = (
   return { kind: 'answered', finding: defined(verified.ok ? verified.value : null) };
 };
 
-const format = (readings: readonly EmailReading[] | MailSearchFailure): string => {
-  const outcome: Result<Map<GmailId, EmailReading>, MailSearchFailure> = 'kind' in readings
-    ? err(readings)
-    : ok(new Map(readings.map((reading, i) => [gmailId(i.toString(16)), reading])));
-  return formatMailOutcome(question, outcome, ZONE);
+const OLDEST = new Date('2022-11-23T09:00:00Z');
+
+const format = (
+  readings: readonly EmailReading[] | MailSearchFailure,
+  { more = false, asked = question }: { more?: boolean; asked?: MailQuestion } = {},
+): string => {
+  const outcome: Result<MailReport, MailSearchFailure> =
+    'kind' in readings
+      ? err(readings)
+      : ok({
+          readings: new Map(readings.map((reading, i) => [gmailId(i.toString(16)), reading])),
+          oldest: readings.length === 0 ? null : OLDEST,
+          more,
+        });
+  return formatMailOutcome(asked, outcome, ZONE);
 };
 
 describe('parseMailFinding', () => {
@@ -76,18 +87,27 @@ describe('formatMailOutcome', () => {
     );
   });
 
-  it('puts the newest first, shows three and counts the rest', () => {
-    const readings = [1, 4, 2, 3].map((day) =>
+  it('puts the newest first, shows three and names the senders of the rest', () => {
+    const readings = [1, 4, 2, 3, 5, 6, 7].map((day) =>
       answered(
         makeMailMessage({
           receivedAt: new Date(`2026-12-0${day}T09:00:00Z`),
           subject: `mail ${day}`,
+          fromName: day === 1 ? '' : `Firm ${day}`,
         }),
       ),
     );
     const text = format(readings);
-    expect(text.match(/mail \d/g)).toEqual(['mail 4', 'mail 3', 'mail 2']);
-    expect(text).toContain('1 more email(s) match.');
+    expect(text.match(/mail \d/g)).toEqual(['mail 7', 'mail 6', 'mail 5']);
+    expect(text).toContain(
+      'Also: Firm 4 (4 Dec 2026), Firm 3 (3 Dec 2026), Firm 2 (2 Dec 2026) and 1 more',
+    );
+  });
+
+  it('says when it stopped with matching emails left', () => {
+    const reading = answered(makeMailMessage());
+    expect(format([reading], { more: true })).toContain('More matching emails were not read.');
+    expect(format([reading])).not.toContain('not read');
   });
 
   it('warns about attachments and failed sender checks', () => {
@@ -105,14 +125,18 @@ describe('formatMailOutcome', () => {
       { kind: 'rejected' },
       { kind: 'unread' },
     ]);
-    expect(text).toContain('No answer in the 4 newest matching email(s).');
+    expect(text).toContain(
+      'No answer in any of the 4 matching email(s), the oldest from 23 Nov 2022.',
+    );
     expect(text).toContain('1 email(s) skipped as a login code or password reset.');
     expect(text).toContain('1 email(s) dropped because the quoted text is not in the email.');
     expect(text).toContain('1 email(s) could not be read.');
   });
 
-  it('tells an empty search from an unanswered one', () => {
+  it('tells an empty search from an unanswered one, and an unfinished one from both', () => {
     expect(format([])).toContain('No email matched');
+    const unfinished = format([{ kind: 'irrelevant' }], { more: true });
+    expect(unfinished).toContain('the oldest from 23 Nov 2022. More emails match: add a year');
   });
 
   it.each<[MailSearchFailure, string]>([
@@ -155,11 +179,22 @@ describe('formatMailOutcome', () => {
           senderFailedChecks: true,
         });
         const reading = answered(message, body, body);
-        const text = format([reading, reading, reading, reading]);
+        const text = format(
+          [
+            ...Array(8).fill(reading),
+            { kind: 'withheld' },
+            { kind: 'rejected' },
+            { kind: 'unread' },
+          ],
+          {
+            more: true,
+            asked: { earlier: ['q'.repeat(200), 'q'.repeat(200)], current: 'q'.repeat(200) },
+          },
+        );
         expect(text.length).toBeLessThanOrEqual(4096);
         expect(text).not.toMatch(/:\/\/|[\p{L}\d]\.\p{L}/u);
-        // Header, three findings of six lines each, and the count: no line the email added.
-        expect(text.split('\n')).toHaveLength(2 + 3 * 7 + 1);
+        // Header, three findings of six lines each, and five notes: no line the email added.
+        expect(text.split('\n')).toHaveLength(2 + 3 * 7 + 5);
       }),
     );
   });

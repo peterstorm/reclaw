@@ -1,7 +1,7 @@
 // ─── /mail: from question to Gmail query ──────────────────────────────────────
 //
 // The planner model sees the user's question and today's date, never an email. It returns a
-// MailPlan; code turns that into the query, so model output cannot add Gmail operators.
+// MailPlan; code turns that into the queries, so model output cannot add Gmail operators.
 
 import { z } from 'zod';
 import { cut, visibleText } from './mail-text.js';
@@ -109,6 +109,7 @@ const mailPlanSchema = z
     after: isoDateSchema.nullable(),
     before: isoDateSchema.nullable(),
     hasAttachment: z.boolean().nullable(),
+    bill: z.boolean(),
   })
   .refine((plan) => plan.from.length + plan.words.length > 0, 'a plan needs a sender or a word');
 
@@ -118,6 +119,8 @@ export type MailPlan = Readonly<{
   after: IsoDate | null;
   before: IsoDate | null;
   hasAttachment: boolean | null;
+  /** The question is about a bill or receipt, whose email often names no trade or job. */
+  bill: boolean;
 }>;
 
 export function parseMailPlan(reply: string): Result<MailPlan, ModelJsonError> {
@@ -130,39 +133,68 @@ export function widenPlan(plan: MailPlan): MailPlan | null {
   return { ...plan, after: null, before: null, hasAttachment: null };
 }
 
-// ─── The query ────────────────────────────────────────────────────────────────
+// ─── The queries ──────────────────────────────────────────────────────────────
 
 export type GmailQuery = string & { readonly __brand: 'GmailQuery' };
 
 const gmailDate = (date: IsoDate): string => date.replaceAll('-', '/');
 
-/** Any sender or word matches (`{a b}` is Gmail's OR); dates and attachment narrow that. */
-export function toGmailQuery(plan: MailPlan): GmailQuery {
-  const anyOf = [
-    ...plan.from.map((term) => `from:"${term}"`),
-    ...plan.words.map((term) => `"${term}"`),
-  ].join(' ');
-  return [
-    `{${anyOf}}`,
+/** `{a b}` is Gmail's OR. */
+const anyOf = (terms: readonly string[]): string => `{${terms.join(' ')}}`;
+
+const BILL_WORDS = anyOf([
+  'faktura',
+  'fakturaen',
+  'regning',
+  'regningen',
+  'kvittering',
+  'invoice',
+  'receipt',
+]);
+
+/**
+ * One query for bills when the question is about one, one for the senders and one for the words.
+ * They are separate so that a common word cannot bury a sender under newer emails. Dates and
+ * attachment narrow each of them.
+ */
+export function toGmailQueries(plan: MailPlan): readonly GmailQuery[] {
+  const from = plan.from.map((term) => `from:"${term}"`);
+  const words = plan.words.map((term) => `"${term}"`);
+  const narrowing = [
     ...(plan.after !== null ? [`after:${gmailDate(plan.after)}`] : []),
     ...(plan.before !== null ? [`before:${gmailDate(plan.before)}`] : []),
     ...(plan.hasAttachment === null ? [] : [`${plan.hasAttachment ? '' : '-'}has:attachment`]),
-  ].join(' ') as GmailQuery;
+  ];
+  return [
+    ...(plan.bill ? [`${anyOf([...from, ...words])} ${BILL_WORDS}`] : []),
+    ...[from, words].filter((terms) => terms.length > 0).map(anyOf),
+  ].map((terms) => [terms, ...narrowing].join(' ') as GmailQuery);
+}
+
+/** The first of every list, then the second of every list, and so on, each item once. */
+export function interleave<T>(lists: readonly (readonly T[])[]): readonly T[] {
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  const turns = Array.from({ length: longest }, (_, turn) =>
+    lists.flatMap((list) => list.slice(turn, turn + 1)),
+  );
+  return [...new Set(turns.flat())];
 }
 
 // ─── Planner prompt ───────────────────────────────────────────────────────────
 
 export const PLANNER_INSTRUCTIONS = `You turn a question about someone's mailbox into search terms for Gmail.
 Reply with one JSON object and nothing else:
-{"from": string[], "words": string[], "after": "YYYY-MM-DD" or null, "before": "YYYY-MM-DD" or null, "hasAttachment": true, false or null}
+{"from": string[], "words": string[], "after": "YYYY-MM-DD" or null, "before": "YYYY-MM-DD" or null, "hasAttachment": true, false or null, "bill": true or false}
 
 - An email matches when ANY entry of "from" or "words" matches. Gmail matches whole words only.
 - "from": names, companies or domains the sender may have. "words": words likely to be in the email.
+- When the sender is a trade or a kind of business, "from" also needs the short words such companies put in their names, because their emails often name no trade: for an electrician "el", "elteknik", "elservice"; for a plumber "vvs". Short words belong in "from", never in "words".
 - The mailbox is mostly Danish, some English. Give terms in both, with the inflected forms and compound words people really write (elektriker, elektrikeren, el-installatør, electrician).
 - Only specific terms. Never words found in most mail, such as time, date, meeting, email, tid, dato, hej.
 - At most 6 entries in "from" and 10 in "words".
 - Set a date only when the question names or clearly implies a period; "before" is exclusive. An email about a coming event was usually sent weeks before it.
 - Set "hasAttachment" only when the question asks for a file.
+- Set "bill" to true when the email may be a bill, an invoice or a receipt.
 - Earlier questions, when given, only explain what the current one refers to.`;
 
 export function plannerInput(question: MailQuestion, today: string): string {

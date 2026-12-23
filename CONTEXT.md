@@ -110,7 +110,8 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 |---|---|---|
 | **Mail question** | What the user asked with `/mail` or by replying to a mail answer, plus up to two earlier questions of that thread. Never holds email text. | A chat message |
 | **Planner** | The isolated model run that turns a mail question into a mail plan. Sees no email. | A study *plan* |
-| **Mail plan** | Senders, words, dates and attachment filter, parsed. Code turns it into the Gmail query. | The query itself |
+| **Mail plan** | Senders, words, dates and attachment filter, and whether it is about a bill, parsed. Code turns it into the Gmail queries. | The queries themselves |
+| **Round** | Up to 8 emails read before checking for a verified finding. A question gets at most 40 emails. | Widening, which changes the search |
 | **Widening** | One more search without dates and attachment filter, when the first gave no verified finding. | A retry |
 | **Reader** | The isolated model run that sees one email and the question. | A web reader |
 | **Finding** | What a reader says about its email: `irrelevant`, or an answer with a quote. Not trusted. | A verified finding |

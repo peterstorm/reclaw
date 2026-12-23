@@ -4,7 +4,7 @@ import type { MailMessage } from '../core/mail-message.js';
 import { PLANNER_INSTRUCTIONS } from '../core/mail-search.js';
 import type { IsolatedModelFailure, MailboxFailure } from '../core/mailbox.js';
 import { type Result, err, ok } from '../core/types.js';
-import { MAX_EMAILS, createMailSearch } from './mail-handler.js';
+import { MAX_EMAILS, ROUND_SIZE, createMailSearch } from './mail-handler.js';
 
 const QUOTE = 'Vi kommer tirsdag den 5. januar';
 const ANSWER = JSON.stringify({ kind: 'answer', answer: 'Tuesday 5 January', quote: QUOTE });
@@ -14,15 +14,18 @@ type Reader = (emailInput: string) => Result<string, IsolatedModelFailure>;
 
 /** A mailbox and a model in memory. `reader` stands in for the model that sees an email. */
 function setup({
-  plan = rawPlan(),
+  plan = rawPlan({ from: [] }),
   narrow,
   wide = narrow,
+  senders = [],
   reader = () => ok(ANSWER),
   readFailure,
 }: {
   plan?: string;
   narrow: Result<readonly MailMessage[], MailboxFailure>;
   wide?: Result<readonly MailMessage[], MailboxFailure>;
+  /** What a search for senders only finds. */
+  senders?: readonly MailMessage[];
   reader?: Reader;
   readFailure?: MailboxFailure;
 }) {
@@ -30,13 +33,14 @@ function setup({
   const plannerInputs: string[] = [];
   const readerInputs: string[] = [];
   const load = { running: 0, most: 0 };
-  const all = [narrow, wide].flatMap((result) => (result.ok ? result.value : []));
+  const all = [narrow, wide].flatMap((result) => (result.ok ? result.value : [])).concat(senders);
   const search = createMailSearch({
     timeZone: 'Europe/Copenhagen',
     now: () => new Date('2026-12-23T23:30:00Z'),
     mailbox: {
       search: async (query, limit) => {
         queries.push(query);
+        if (/^\{from:[^}]*\}$/.test(query)) return ok(senders.map(({ id }) => id));
         const result = query.includes('after:') ? narrow : wide;
         return result.ok ? ok(result.value.slice(0, limit).map(({ id }) => id)) : result;
       },
@@ -77,13 +81,50 @@ describe('createMailSearch', () => {
     expect(readerInputs).toHaveLength(1);
   });
 
-  it('gives each reader exactly one email, a few at a time, up to the cap', async () => {
-    const mails = Array.from({ length: 12 }, (_, n) => mail(n, { body: `body-${n}. ${QUOTE}` }));
-    const { ask, readerInputs, load } = setup({ narrow: ok(mails) });
-    await ask();
-    expect(readerInputs).toHaveLength(MAX_EMAILS);
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, n) => mail(n, { body: `body-${n}. ${QUOTE}` }));
+
+  it('gives each reader exactly one email, a few at a time, and stops after a round that answers', async () => {
+    const { ask, readerInputs, load } = setup({ narrow: ok(many(12)) });
+    expect(await ask()).toContain('More matching emails were not read.');
+    expect(readerInputs).toHaveLength(ROUND_SIZE);
     for (const input of readerInputs) expect(input.match(/body-\d+/g)).toHaveLength(1);
     expect(load.most).toBe(3);
+  });
+
+  it('goes on to older emails until one answers', async () => {
+    const { ask, readerInputs } = setup({
+      narrow: ok(many(30)),
+      reader: (input) => ok(input.includes('body-20.') ? ANSWER : IRRELEVANT),
+    });
+    expect(await ask()).toContain('Tuesday 5 January');
+    expect(readerInputs).toHaveLength(3 * ROUND_SIZE);
+  });
+
+  it.each([
+    ['stops at the cap and says more match', MAX_EMAILS + 5, 'More emails match'],
+    ['says when it read every match', MAX_EMAILS, `any of the ${MAX_EMAILS} matching`],
+  ])('%s', async (_name, count, expected) => {
+    const { ask, readerInputs } = setup({
+      narrow: ok(many(count)),
+      reader: () => ok(IRRELEVANT),
+    });
+    const answer = await ask();
+    expect(readerInputs).toHaveLength(MAX_EMAILS);
+    expect(answer).toContain(expected);
+    expect(answer).toContain('the oldest from 18 Dec 2026');
+  });
+
+  it('reads a match on the sender in the first round, however many emails match a word', async () => {
+    const invoice = mail(99, { fromName: 'THK El ApS', body: `Faktura. ${QUOTE}` });
+    const { ask, readerInputs } = setup({
+      plan: rawPlan({ from: ['el'], words: ['stikkontakt'], bill: true }),
+      narrow: ok(many(30)),
+      senders: [invoice],
+      reader: (input) => ok(input.includes('THK El') ? ANSWER : IRRELEVANT),
+    });
+    expect(await ask()).toContain('From: THK El ApS');
+    expect(readerInputs).toHaveLength(ROUND_SIZE);
   });
 
   it('drops an answer whose quote is not in that email', async () => {
@@ -129,7 +170,7 @@ describe('createMailSearch', () => {
   });
 
   describe('widening', () => {
-    const plan = rawPlan({ after: '2026-12-01' });
+    const plan = rawPlan({ from: [], after: '2026-12-01' });
 
     it('searches once more without dates, and does not read an email twice', async () => {
       const { ask, queries, readerInputs } = setup({

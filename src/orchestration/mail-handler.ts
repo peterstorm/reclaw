@@ -6,7 +6,7 @@
 import { localDate } from '../core/clock.js';
 import {
   type EmailReading,
-  type EmailReadings,
+  type MailReport,
   type MailSearchFailure,
   READER_INSTRUCTIONS,
   formatMailOutcome,
@@ -20,16 +20,19 @@ import {
   type MailPlan,
   type MailQuestion,
   PLANNER_INSTRUCTIONS,
+  interleave,
   parseMailPlan,
   plannerInput,
-  toGmailQuery,
+  toGmailQueries,
   widenPlan,
 } from '../core/mail-search.js';
 import type { GmailId, IsolatedModel, Mailbox } from '../core/mailbox.js';
 import { type Result, err, ok } from '../core/types.js';
 
-/** Emails read per search. */
-export const MAX_EMAILS = 8;
+/** Emails read for one question. */
+export const MAX_EMAILS = 40;
+/** Emails read before checking whether the question is answered. */
+export const ROUND_SIZE = 8;
 /** Reader runs at once; each is a CLI process of a few hundred MB in the shared agents slice. */
 const PARALLEL_READERS = 3;
 
@@ -77,53 +80,95 @@ async function readMessage(
   return ok(verified.ok ? { kind: 'answered', finding: verified.value } : { kind: 'rejected' });
 }
 
+type OpenedEmail = Readonly<{ id: GmailId; reading: EmailReading; receivedAt: Date | null }>;
+
 async function readEmail(
   deps: MailSearchDeps,
   question: MailQuestion,
   id: GmailId,
-): Promise<Result<EmailReading, MailSearchFailure>> {
+): Promise<Result<OpenedEmail, MailSearchFailure>> {
   const message = await deps.mailbox.read(id);
-  if (message.ok) return readMessage(deps, question, message.value);
-  return message.error.kind === 'unavailable'
-    ? ok({ kind: 'unread' })
-    : err({ kind: 'mailbox', failure: message.error });
+  if (!message.ok) {
+    return message.error.kind === 'unavailable'
+      ? ok({ id, reading: { kind: 'unread' }, receivedAt: null })
+      : err({ kind: 'mailbox', failure: message.error });
+  }
+  const reading = await readMessage(deps, question, message.value);
+  return reading.ok
+    ? ok({ id, reading: reading.value, receivedAt: message.value.receivedAt })
+    : reading;
 }
 
-/** Search with one plan and read what it finds, except emails already read. */
+const older = (a: Date | null, b: Date | null): Date | null =>
+  a === null || (b !== null && b < a) ? b : a;
+
+/** Read the given emails, a few at a time, and add them to the report. */
+async function readRound(
+  deps: MailSearchDeps,
+  question: MailQuestion,
+  ids: readonly GmailId[],
+  before: MailReport,
+): Promise<Result<MailReport, MailSearchFailure>> {
+  const readings = new Map(before.readings);
+  let oldest = before.oldest;
+  for (let start = 0; start < ids.length; start += PARALLEL_READERS) {
+    const batch = await Promise.all(
+      ids.slice(start, start + PARALLEL_READERS).map((id) => readEmail(deps, question, id)),
+    );
+    for (const opened of batch) {
+      if (!opened.ok) return opened;
+      readings.set(opened.value.id, opened.value.reading);
+      oldest = older(oldest, opened.value.receivedAt);
+    }
+  }
+  return ok({ ...before, readings, oldest });
+}
+
+const isAnswered = (report: MailReport): boolean => verifiedFindings(report.readings).length > 0;
+
+/**
+ * Search with one plan and read what it finds, except emails already read, in rounds: until a
+ * round answers the question, nothing is left, or MAX_EMAILS are read.
+ */
 async function searchWith(
   deps: MailSearchDeps,
   question: MailQuestion,
   plan: MailPlan,
-  before: EmailReadings,
-): Promise<Result<EmailReadings, MailSearchFailure>> {
-  const found = await deps.mailbox.search(toGmailQuery(plan), MAX_EMAILS);
-  if (!found.ok) return err({ kind: 'mailbox', failure: found.error });
-
-  const unread = found.value.filter((id) => !before.has(id));
-  const readings = new Map(before);
-  for (let start = 0; start < unread.length; start += PARALLEL_READERS) {
-    const batch = await Promise.all(
-      unread
-        .slice(start, start + PARALLEL_READERS)
-        .map(async (id) => ({ id, reading: await readEmail(deps, question, id) })),
-    );
-    for (const { id, reading } of batch) {
-      if (!reading.ok) return reading;
-      readings.set(id, reading.value);
-    }
+  before: MailReport,
+): Promise<Result<MailReport, MailSearchFailure>> {
+  const lists: (readonly GmailId[])[] = [];
+  for (const query of toGmailQueries(plan)) {
+    // One more than can be read, to know whether any are left.
+    const found = await deps.mailbox.search(query, MAX_EMAILS + 1);
+    if (!found.ok) return err({ kind: 'mailbox', failure: found.error });
+    lists.push(found.value);
   }
-  return ok(readings);
+
+  const unread = interleave(lists).filter((id) => !before.readings.has(id));
+  const readable = unread.slice(0, MAX_EMAILS - before.readings.size);
+  let report = before;
+  let read = 0;
+  while (read < readable.length && !isAnswered(report)) {
+    const round = readable.slice(read, read + ROUND_SIZE);
+    const next = await readRound(deps, question, round, report);
+    if (!next.ok) return next;
+    report = next.value;
+    read += round.length;
+  }
+  return ok({ ...report, more: read < unread.length });
 }
 
 async function search(
   deps: MailSearchDeps,
   question: MailQuestion,
-): Promise<Result<EmailReadings, MailSearchFailure>> {
+): Promise<Result<MailReport, MailSearchFailure>> {
   const plan = await planSearch(deps, question);
   if (!plan.ok) return plan;
 
-  const first = await searchWith(deps, question, plan.value, new Map());
-  if (!first.ok || verifiedFindings(first.value).length > 0) return first;
+  const nothingRead: MailReport = { readings: new Map(), oldest: null, more: false };
+  const first = await searchWith(deps, question, plan.value, nothingRead);
+  // `more` without an answer means MAX_EMAILS were read: nothing is left for a wider search.
+  if (!first.ok || isAnswered(first.value) || first.value.more) return first;
 
   // Widened once, by code. An email never suggests the next search.
   const wider = widenPlan(plan.value);

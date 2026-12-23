@@ -15,6 +15,8 @@ const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const REQUEST_TIMEOUT_MS = 20_000;
 /** Renew this long before Google's own expiry. */
 const EXPIRY_MARGIN_MS = 60_000;
+/** Waits before each new attempt when Gmail is busy or limits the request rate. */
+const RETRY_WAITS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
 
 type HttpReply = Readonly<{ status: number; body: unknown }>;
 
@@ -60,6 +62,22 @@ const accessTokenSchema = z.object({
   expires_in: z.number().positive(),
 });
 const refusalSchema = z.object({ error: z.string() });
+const rateLimitSchema = z.object({
+  error: z.object({
+    errors: z
+      .array(z.object({ reason: z.string() }))
+      .refine((errors) =>
+        errors.some(({ reason }) => /^(?:user)?rateLimitExceeded$/i.test(reason)),
+      ),
+  }),
+});
+
+/** Whether the same request may work in a moment. Gmail also reports its rate limit as a 403. */
+const isTemporary = ({ status, body }: HttpReply): boolean =>
+  status === 429 || status >= 500 || (status === 403 && rateLimitSchema.safeParse(body).success);
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 const listSchema = z.object({ messages: z.array(z.object({ id: gmailIdSchema })).optional() });
 
 type AccessToken = Readonly<{ value: string; expiresAt: number; refreshToken: string }>;
@@ -70,6 +88,7 @@ type GmailClientDeps = Readonly<{
   readLogin: () => Promise<GmailLogin | null>;
   fetchFn?: HttpFetch;
   now?: () => number;
+  wait?: (ms: number) => Promise<void>;
 }>;
 
 export function createGmailClient({
@@ -77,6 +96,7 @@ export function createGmailClient({
   readLogin,
   fetchFn = fetch,
   now = Date.now,
+  wait = sleep,
 }: GmailClientDeps): Mailbox {
   let cached: AccessToken | null = null;
 
@@ -105,12 +125,26 @@ export function createGmailClient({
     return ok(cached.value);
   }
 
+  /** GET, tried again while the failure is temporary. Reading changes nothing, so that is safe. */
+  async function requestGmail(
+    path: string,
+    token: string,
+  ): Promise<Result<HttpReply, MailboxFailure>> {
+    const attempt = () =>
+      request(fetchFn, `${API}${path}`, { headers: { Authorization: `Bearer ${token}` } });
+    let reply = await attempt();
+    for (const ms of RETRY_WAITS_MS) {
+      if (!reply.ok || !isTemporary(reply.value)) return reply;
+      await wait(ms);
+      reply = await attempt();
+    }
+    return reply;
+  }
+
   async function get(path: string): Promise<Result<unknown, MailboxFailure>> {
     const token = await accessToken();
     if (!token.ok) return token;
-    const reply = await request(fetchFn, `${API}${path}`, {
-      headers: { Authorization: `Bearer ${token.value}` },
-    });
+    const reply = await requestGmail(path, token.value);
     if (!reply.ok) return reply;
     if (reply.value.status === 401) {
       cached = null;

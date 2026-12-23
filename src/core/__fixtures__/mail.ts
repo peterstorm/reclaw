@@ -25,6 +25,7 @@ export const rawPlan = (overrides: Record<string, unknown> = {}): string =>
     after: null,
     before: null,
     hasAttachment: null,
+    bill: false,
     ...overrides,
   });
 

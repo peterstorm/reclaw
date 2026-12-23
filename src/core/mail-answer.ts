@@ -78,6 +78,15 @@ export type MailSearchFailure =
 /** Readings by message, so an email the wider search finds again is counted once. */
 export type EmailReadings = ReadonlyMap<GmailId, EmailReading>;
 
+/** What a search read, and what it left. */
+export type MailReport = Readonly<{
+  readings: EmailReadings;
+  /** When the oldest email that was opened arrived; null when none was. */
+  oldest: Date | null;
+  /** More emails match than were read. */
+  more: boolean;
+}>;
+
 export const verifiedFindings = (readings: EmailReadings): readonly VerifiedFinding[] =>
   [...readings.values()].flatMap((reading) =>
     reading.kind === 'answered' ? [reading.finding] : [],
@@ -86,6 +95,8 @@ export const verifiedFindings = (readings: EmailReadings): readonly VerifiedFind
 // ─── Message ──────────────────────────────────────────────────────────────────
 
 const MAX_SHOWN_ANSWERS = 3;
+/** Senders named for the answers that are not shown. */
+const MAX_NAMED_ANSWERS = 3;
 
 /** The command that logs in to Gmail, run in a terminal on the homelab. */
 const LOGIN_COMMAND = 'cd ~/dev/claude-plugins/reclaw && bun scripts/gmail-login.ts';
@@ -103,7 +114,7 @@ function formatFinding({ answer, quote, message }: VerifiedFinding, timeZone: st
   const name = safeLine(message.fromName, 60);
   const address = safeLine(message.from, 100);
   return [
-    safeLine(answer, 300),
+    safeLine(answer, 250),
     `"${safeLine(quote, 300)}"`,
     `From: ${name === '' ? address : `${name} <${address}>`}`,
     `${receivedOn(message.receivedAt, timeZone)} · ${safeLine(message.subject, 120) || '(no subject)'}`,
@@ -133,21 +144,42 @@ function formatNotes(readings: EmailReadings): readonly string[] {
   });
 }
 
-function formatReadings(readings: EmailReadings, timeZone: string): string {
+/** Names the senders of the answers not shown, so the right one is not lost among newer emails. */
+function formatHidden(hidden: readonly VerifiedFinding[], timeZone: string): readonly string[] {
+  if (hidden.length === 0) return [];
+  const named = hidden.slice(0, MAX_NAMED_ANSWERS).map(({ message }) => {
+    const sender = safeLine(message.fromName, 35) || safeLine(message.from, 35);
+    return `${sender} (${receivedOn(message.receivedAt, timeZone)})`;
+  });
+  const rest = hidden.length - named.length;
+  return [`Also: ${named.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`];
+}
+
+function formatNoAnswer({ readings, oldest, more }: MailReport, timeZone: string): string {
+  if (readings.size === 0) {
+    return 'No email matched. Try the sender’s name, or a word from the email.';
+  }
+  const reach = oldest === null ? '' : `, the oldest from ${receivedOn(oldest, timeZone)}`;
+  return more
+    ? `No answer in the ${readings.size} emails I read${reach}. More emails match: add a year or the sender’s name.`
+    : `No answer in any of the ${readings.size} matching email(s)${reach}.`;
+}
+
+function formatReport(report: MailReport, timeZone: string): string {
+  const { readings, more } = report;
   const found = [...verifiedFindings(readings)].sort(
     (a, b) => b.message.receivedAt.getTime() - a.message.receivedAt.getTime(),
   );
   const shown = found.slice(0, MAX_SHOWN_ANSWERS);
-  const summary =
-    readings.size === 0
-      ? 'No email matched. Try the sender’s name, or a word from the email.'
-      : `No answer in the ${readings.size} newest matching email(s).`;
   const notes = [
-    ...(found.length > shown.length ? [`${found.length - shown.length} more email(s) match.`] : []),
+    ...formatHidden(found.slice(MAX_SHOWN_ANSWERS), timeZone),
+    ...(shown.length > 0 && more ? ['More matching emails were not read.'] : []),
     ...formatNotes(readings),
   ];
   return [
-    ...(shown.length === 0 ? [summary] : shown.map((finding) => formatFinding(finding, timeZone))),
+    ...(shown.length === 0
+      ? [formatNoAnswer(report, timeZone)]
+      : shown.map((finding) => formatFinding(finding, timeZone))),
     ...(notes.length > 0 ? [notes.join('\n')] : []),
   ].join('\n\n');
 }
@@ -187,10 +219,10 @@ function formatFailure(failure: MailSearchFailure): string {
 /** The whole Telegram message for one search; always fits in one. */
 export function formatMailOutcome(
   question: MailQuestion,
-  outcome: Result<EmailReadings, MailSearchFailure>,
+  outcome: Result<MailReport, MailSearchFailure>,
   timeZone: string,
 ): string {
-  const text = outcome.ok ? formatReadings(outcome.value, timeZone) : formatFailure(outcome.error);
+  const text = outcome.ok ? formatReport(outcome.value, timeZone) : formatFailure(outcome.error);
   return `${mailHeader(question)}\n\n${text}`;
 }
 
@@ -208,6 +240,7 @@ or
 - "answer": the answer in at most 25 words, in the language of the question. Work out relative dates ("tomorrow") from the email's date. When the question asks to find an email or a contact, say who the sender is and what the email is about, with phone number or address if the email has them.
 - "quote": the one passage that supports the answer, copied character for character from the email's text or subject, at most 250 characters. No ellipsis, no joining of separate passages.
 - "irrelevant": the email does not answer the question, or only mentions a word from it. Never guess.
+- Details the question is unsure of ("probably a bill for ...") need not be in the email. A sender whose company name shows the trade asked for is an answer; quote a line that names the company, or else the subject.
 - If the email only says that the answer is in an attachment, answer that, and quote it.
 - Earlier questions, when given, only explain what the current one refers to.`;
 
