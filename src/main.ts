@@ -878,12 +878,13 @@ function superviseProcess(stop: () => Promise<void>, fatal: FatalErrorRelay): ()
     await stop();
     console.info('[main] Shutdown complete');
   });
-  const handleSignal = exitAfterShutdown(shutdown);
-  // A fatal Telegram polling failure now drains queues and closes Redis like any
-  // other shutdown, rather than the adapter calling process.exit() mid-flight.
+  const handleSignal = exitAfterShutdown(shutdown, 0);
+  // A fatal Telegram polling failure drains queues and closes Redis like any other shutdown,
+  // but exits 1: the unit has Restart=on-failure, and that restart is the recovery (ADR 0007).
+  const handleFatalError = exitAfterShutdown(shutdown, 1);
   fatal.routeTo((err) => {
     console.error('[main] Telegram polling failed fatally — initiating graceful shutdown:', err);
-    handleSignal();
+    handleFatalError();
   });
   const removeProcessListeners = installProcessListeners(handleSignal);
   return shutdown;
@@ -898,7 +899,8 @@ function once(run: () => Promise<void>): () => Promise<void> {
   };
 }
 
-function exitAfterShutdown(shutdown: () => Promise<void>): () => void {
+/** Shuts down, then exits with `exitCode`, or with 1 when the shutdown fails or hangs. */
+function exitAfterShutdown(shutdown: () => Promise<void>, exitCode: 0 | 1): () => void {
   return () => {
     // Force-exit after 15s if graceful shutdown hangs (e.g. BullMQ/Redis handles keeping event loop alive)
     const forceExitTimer = setTimeout(() => {
@@ -908,7 +910,7 @@ function exitAfterShutdown(shutdown: () => Promise<void>): () => void {
     forceExitTimer.unref();
 
     shutdown()
-      .then(() => process.exit(0))
+      .then(() => process.exit(exitCode))
       .catch((err: unknown) => {
         console.error('[main] Shutdown error:', err);
         process.exit(1);

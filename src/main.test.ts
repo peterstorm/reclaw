@@ -905,12 +905,13 @@ describe('bootstrap', () => {
   });
 
   describe('Telegram fatal-error relay', () => {
-    it('a fatal polling error after bootstrap runs the graceful shutdown', async () => {
+    it('a fatal polling error after bootstrap shuts down gracefully and exits 1, so systemd restarts it', async () => {
       await bootstrap(makeDeps());
       processExitSpy.mockImplementation(() => undefined as never);
 
       capturedOnFatalError()(new Error('polling conflict'));
-      await vi.waitFor(() => expect(processExitSpy).toHaveBeenCalledWith(0));
+      await vi.waitFor(() => expect(processExitSpy).toHaveBeenCalled());
+      expect(processExitSpy.mock.calls).toEqual([[1]]);
 
       expect(mockWorkers.stop).toHaveBeenCalledOnce();
       expect(mockTelegram.stop).toHaveBeenCalledOnce();
