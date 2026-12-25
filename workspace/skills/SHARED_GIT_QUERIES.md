@@ -49,26 +49,35 @@ For each active repo, enumerate **all branches** and collect commits per
 branch since the cutoff, deduping by SHA. This captures feature branches
 that have no open PR yet — default-branch-only queries miss them.
 
+Run one repo per Bash call with a 300000 ms timeout: a repo with ~280 branches
+takes 30-60 s. The calls run 8 at a time because one at a time would take over
+5 minutes. If the pipeline exits non-zero, at least one branch query failed or
+timed out, so the result is incomplete: re-run it, and say so if it fails again.
+
 ### `OUTPUT_FMT=messages` (sha + title per commit, grouped by branch)
 
 ```bash
-for branch in $(gh api "repos/peterstorm/REPO/branches?per_page=100" --jq '.[].name'); do
-  gh api "repos/peterstorm/REPO/commits?sha=$branch&since=$CUTOFF&per_page=$PER_PAGE" \
-    --jq ".[] | \"$branch\\t\\(.sha[0:7])\\t\\(.commit.message | split(\"\\n\")[0])\""
-done | sort -u -k2,2
+set -o pipefail
+gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
+  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$CUTOFF&per_page=$PER_PAGE" \
+    --jq '.[] | "{}\t\(.sha[0:7])\t\(.commit.message | split("\n")[0])"' |
+  sort | sort -u -k2,2
 ```
 
 ### `OUTPUT_FMT=counts` (per-branch commit counts after cross-branch dedup)
 
 ```bash
-for branch in $(gh api "repos/peterstorm/REPO/branches?per_page=100" --jq '.[].name'); do
-  gh api "repos/peterstorm/REPO/commits?sha=$branch&since=$CUTOFF&per_page=$PER_PAGE" \
-    --jq ".[] | \"$branch\\t\\(.sha)\""
-done | sort -u -k2,2 | awk -F'\t' '{print $1}' | sort | uniq -c
+set -o pipefail
+gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
+  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$CUTOFF&per_page=$PER_PAGE" \
+    --jq '.[] | "{}\t\(.sha)"' |
+  sort | sort -u -k2,2 | awk -F'\t' '{print $1}' | sort | uniq -c
 ```
 
-Replace `REPO` with each repo name from Step A. The branch list is capped
-at 100 per repo (paginate manually if a repo has more — none currently do).
+Replace `REPO` with each repo name from Step A. `--paginate` is required: loom
+and fugue have more than 100 branches, and without it the rest are dropped
+silently. The first plain `sort` keeps the output stable: calls finish in random
+order, and a commit on several branches is credited to the first one by name.
 
 ---
 
