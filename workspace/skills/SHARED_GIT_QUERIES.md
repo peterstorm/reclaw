@@ -59,7 +59,7 @@ timed out, so the result is incomplete: re-run it, and say so if it fails again.
 ```bash
 set -o pipefail
 gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
-  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$CUTOFF&per_page=$PER_PAGE" \
+  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=${CUTOFF/+/%2B}&per_page=$PER_PAGE" \
     --jq '.[] | "{}\t\(.sha[0:7])\t\(.commit.message | split("\n")[0])"' |
   sort | sort -u -k2,2
 ```
@@ -69,7 +69,7 @@ gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' 
 ```bash
 set -o pipefail
 gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
-  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$CUTOFF&per_page=$PER_PAGE" \
+  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=${CUTOFF/+/%2B}&per_page=$PER_PAGE" \
     --jq '.[] | "{}\t\(.sha)"' |
   sort | sort -u -k2,2 | awk -F'\t' '{print $1}' | sort | uniq -c
 ```
@@ -114,5 +114,7 @@ branches found in Step B with what's already in review.
 - The branch list call (`repos/.../branches`) doesn't expose deleted
   branches. Recently deleted feature branches won't appear even if their
   commits are in the cutoff window.
+- `${CUTOFF/+/%2B}` encodes the `+` of a `+01:00` offset. Unencoded, GitHub reads
+  the local time as UTC and drops the first 1-2 hours of the period.
 - `gh api` uses the `gh` CLI's stored auth — the reclaw runtime relies on
   that being configured. No fallback if auth is missing.
