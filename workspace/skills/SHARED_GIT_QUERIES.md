@@ -3,9 +3,8 @@
 Reusable procedure for the GitHub-API git-activity gathering pattern used by
 `evening-journal`, `weekly-review`, `monthly-review`, and `insights-engine`.
 
-These four skills used to embed near-identical query blocks (~25 lines each).
-They now reference this file. To run the procedure, read the file with the
-`Read` tool, then substitute the parameters listed below.
+To run the procedure, read the file with the `Read` tool, then substitute the
+parameters listed below.
 
 ---
 
@@ -14,7 +13,7 @@ They now reference this file. To run the procedure, read the file with the
 | Param        | Used in                                                     |
 |--------------|-------------------------------------------------------------|
 | `CUTOFF`     | ISO timestamp; lower bound for "active" repos and commits.  |
-| `PER_PAGE`   | Commits per page for branch sweep (20 / 50 / 100).          |
+| `PER_PAGE`   | Page size for the branch sweep (20 / 50 / 100). Every page is read, so it affects speed, not results. |
 | `OUTPUT_FMT` | `messages` (sha+title), `counts` (per-branch counts), or both. |
 
 Skill-specific recipes:
@@ -27,8 +26,8 @@ Skill-specific recipes:
 Every block below that takes a cutoff first converts it to UTC (`SINCE`). GitHub
 returns UTC times, and it reads the `+` of an unencoded `+01:00` offset wrongly,
 which drops the first 1-2 hours of the period. Shell variables do not survive
-between Bash calls, so set `CUTOFF` and `PER_PAGE` in each call; an unset one
-stops the block with an error.
+between Bash calls, so set `CUTOFF` and `PER_PAGE` in each call; an unset or
+unreadable one stops the block with an error.
 
 ---
 
@@ -38,7 +37,8 @@ Find repos pushed since the cutoff:
 
 ```bash
 : "${CUTOFF:?}"
-export SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ)
+SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ) || exit 1
+export SINCE
 gh api "user/repos?sort=pushed&per_page=30&type=owner" \
   --jq '.[] | select(.pushed_at >= env.SINCE) | .name'
 ```
@@ -51,39 +51,40 @@ For each active repo, enumerate **all branches** and collect commits per
 branch since the cutoff, deduping by SHA. This captures feature branches
 that have no open PR yet — default-branch-only queries miss them.
 
-Run one repo per Bash call with a 300000 ms timeout: a repo with ~280 branches
-takes 30-60 s. The calls run 8 at a time because one at a time would take over
-5 minutes. If the pipeline exits non-zero, at least one branch query failed or
-timed out, so the result is incomplete: re-run it, and say so if it fails again.
+Run one repo per Bash call, one call after another, with a 300000 ms timeout: a
+repo with ~280 branches takes 30-60 s. Inside the call, `xargs -P 8` queries eight
+branches at a time; one by one would take over 5 minutes. If the pipeline exits
+non-zero, at least one branch query failed or timed out, so the result is
+incomplete: re-run it, and say so if it fails again.
 
-### `OUTPUT_FMT=messages` (sha + title per commit, grouped by branch)
-
-```bash
-: "${CUTOFF:?}" "${PER_PAGE:?}"
-set -o pipefail
-SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ)
-gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
-  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$SINCE&per_page=$PER_PAGE" \
-    --jq '.[] | "{}\t\(.sha[0:7])\t\(.commit.message | split("\n")[0])"' |
-  sort | sort -u -k2,2
-```
-
-### `OUTPUT_FMT=counts` (per-branch commit counts after cross-branch dedup)
+### `OUTPUT_FMT=messages` (branch, sha and title per commit, sorted by branch)
 
 ```bash
 : "${CUTOFF:?}" "${PER_PAGE:?}"
 set -o pipefail
-SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ)
+SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ) || exit 1
 gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
-  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$SINCE&per_page=$PER_PAGE" \
-    --jq '.[] | "{}\t\(.sha)"' |
-  sort | sort -u -k2,2 | awk -F'\t' '{print $1}' | sort | uniq -c
+  xargs -d '\n' -P 8 -I{} env BRANCH={} timeout 60 \
+    gh api -X GET "repos/peterstorm/REPO/commits" --paginate \
+    -f sha={} -f since="$SINCE" -f per_page="$PER_PAGE" \
+    --jq '.[] | [(if env.BRANCH == "main" or env.BRANCH == "master" then 0 else 1 end),
+      env.BRANCH, .sha[0:7], (.commit.message | split("\n")[0])] | @tsv' |
+  sort | sort -t $'\t' -u -k3,3 | cut -f2- | sort
 ```
 
-Replace `REPO` with each repo name from Step A. `--paginate` is required: loom
-and fugue have more than 100 branches, and without it the rest are dropped
-silently. The first plain `sort` keeps the output stable: calls finish in random
-order, and a commit on several branches is credited to the first one by name.
+### `OUTPUT_FMT=counts` (commits per branch after cross-branch dedup)
+
+Run the same block with this added to the end of its last line:
+
+```bash
+ | cut -f1 | uniq -c
+```
+
+Replace `REPO` with each repo name from Step A. Both `--paginate` flags are
+required: loom and fugue have more than 100 branches, busy branches have more than
+one page of commits, and the rest would be dropped silently. A commit on several
+branches is credited to `main` (or `master`) if it is there, otherwise to the first
+branch by name, so the other branches show unmerged work.
 
 ---
 
@@ -115,8 +116,6 @@ branches found in Step B with what's already in review.
 
 - The `peterstorm/REPO` org/owner is hardcoded — all reclaw skills run
   against this account.
-- `--per_page` matters: too low and weekly/monthly sweeps drop commits
-  silently.
 - The branch list call (`repos/.../branches`) doesn't expose deleted
   branches. Recently deleted feature branches won't appear even if their
   commits are in the cutoff window.

@@ -19,9 +19,7 @@ promptTemplate: |
 
   **Git activity (via GitHub API):**
   Read `~/dev/claude-plugins/reclaw/workspace/skills/SHARED_GIT_QUERIES.md`
-  and follow the procedure with parameters (emit the cutoff with the local UTC offset so commits made
-  after local midnight aren't excluded — a bare `{{date}}T00:00:00` is read as UTC and drops the first
-  1-2 hours of the local day):
+  and follow the procedure with parameters:
   - `CUTOFF=$(date -d "{{date}} 00:00" --iso-8601=seconds)`
   - `PER_PAGE=20`
   - `OUTPUT_FMT=messages`
