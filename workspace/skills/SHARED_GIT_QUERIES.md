@@ -19,10 +19,16 @@ They now reference this file. To run the procedure, read the file with the
 
 Skill-specific recipes:
 
-- **evening-journal** → `CUTOFF="{{date}}T00:00:00"`, `PER_PAGE=20`, `OUTPUT_FMT=messages`
+- **evening-journal** → `CUTOFF=$(date -d "{{date}} 00:00" --iso-8601=seconds)`, `PER_PAGE=20`, `OUTPUT_FMT=messages`
 - **weekly-review** → `CUTOFF=$(date -d '7 days ago' --iso-8601=seconds)`, `PER_PAGE=50`, `OUTPUT_FMT=messages`
-- **monthly-review** → `CUTOFF=$(date -d '1 month ago' --iso-8601=seconds)`, `PER_PAGE=100`, `OUTPUT_FMT=messages`
+- **monthly-review** → `CUTOFF=$(date -d "$(date +%Y-%m-01) -1 month" --iso-8601=seconds)`, `PER_PAGE=100`, `OUTPUT_FMT=messages`
 - **insights-engine** → `CUTOFF=$(date -d '14 days ago' --iso-8601=seconds)`, `PER_PAGE=100`, `OUTPUT_FMT=counts`
+
+Every block below that takes a cutoff first converts it to UTC (`SINCE`). GitHub
+returns UTC times, and it reads the `+` of an unencoded `+01:00` offset wrongly,
+which drops the first 1-2 hours of the period. Shell variables do not survive
+between Bash calls, so set `CUTOFF` and `PER_PAGE` in each call; an unset one
+stops the block with an error.
 
 ---
 
@@ -31,14 +37,10 @@ Skill-specific recipes:
 Find repos pushed since the cutoff:
 
 ```bash
+: "${CUTOFF:?}"
+export SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ)
 gh api "user/repos?sort=pushed&per_page=30&type=owner" \
-  --jq --arg cutoff "$CUTOFF" '.[] | select(.pushed_at >= $cutoff) | .name'
-```
-
-For evening-journal specifically (date-only cutoff), use:
-```bash
-gh api "user/repos?sort=pushed&per_page=10&type=owner" \
-  --jq '.[] | select(.pushed_at >= "{{date}}") | .name'
+  --jq '.[] | select(.pushed_at >= env.SINCE) | .name'
 ```
 
 ---
@@ -57,9 +59,11 @@ timed out, so the result is incomplete: re-run it, and say so if it fails again.
 ### `OUTPUT_FMT=messages` (sha + title per commit, grouped by branch)
 
 ```bash
+: "${CUTOFF:?}" "${PER_PAGE:?}"
 set -o pipefail
+SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ)
 gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
-  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=${CUTOFF/+/%2B}&per_page=$PER_PAGE" \
+  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$SINCE&per_page=$PER_PAGE" \
     --jq '.[] | "{}\t\(.sha[0:7])\t\(.commit.message | split("\n")[0])"' |
   sort | sort -u -k2,2
 ```
@@ -67,9 +71,11 @@ gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' 
 ### `OUTPUT_FMT=counts` (per-branch commit counts after cross-branch dedup)
 
 ```bash
+: "${CUTOFF:?}" "${PER_PAGE:?}"
 set -o pipefail
+SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ)
 gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
-  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=${CUTOFF/+/%2B}&per_page=$PER_PAGE" \
+  xargs -P 8 -I{} timeout 30 gh api "repos/peterstorm/REPO/commits?sha={}&since=$SINCE&per_page=$PER_PAGE" \
     --jq '.[] | "{}\t\(.sha)"' |
   sort | sort -u -k2,2 | awk -F'\t' '{print $1}' | sort | uniq -c
 ```
@@ -114,7 +120,5 @@ branches found in Step B with what's already in review.
 - The branch list call (`repos/.../branches`) doesn't expose deleted
   branches. Recently deleted feature branches won't appear even if their
   commits are in the cutoff window.
-- `${CUTOFF/+/%2B}` encodes the `+` of a `+01:00` offset. Unencoded, GitHub reads
-  the local time as UTC and drops the first 1-2 hours of the period.
 - `gh api` uses the `gh` CLI's stored auth — the reclaw runtime relies on
   that being configured. No fallback if auth is missing.

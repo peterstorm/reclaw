@@ -26,8 +26,7 @@ promptTemplate: |
   - `PER_PAGE=20`
   - `OUTPUT_FMT=messages`
 
-  Run Step A (find repos pushed today — use the `evening-journal` variant
-  with the date-only cutoff), then Step B for each active repo, then
+  Run Step A (find repos pushed today), then Step B for each active repo, then
   Step C for open PRs. Group commits by branch in the journal entry;
   include feature-branch work even without a PR.
 
