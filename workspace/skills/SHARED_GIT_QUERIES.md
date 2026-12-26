@@ -3,9 +3,8 @@
 Reusable procedure for the GitHub-API git-activity gathering pattern used by
 `evening-journal`, `weekly-review`, `monthly-review`, and `insights-engine`.
 
-These four skills used to embed near-identical query blocks (~25 lines each).
-They now reference this file. To run the procedure, read the file with the
-`Read` tool, then substitute the parameters listed below.
+To run the procedure, read the file with the `Read` tool, then substitute the
+parameters listed below.
 
 ---
 
@@ -14,15 +13,21 @@ They now reference this file. To run the procedure, read the file with the
 | Param        | Used in                                                     |
 |--------------|-------------------------------------------------------------|
 | `CUTOFF`     | ISO timestamp; lower bound for "active" repos and commits.  |
-| `PER_PAGE`   | Commits per page for branch sweep (20 / 50 / 100).          |
+| `PER_PAGE`   | Page size for the branch sweep (20 / 50 / 100). Every page is read, so it affects speed, not results. |
 | `OUTPUT_FMT` | `messages` (sha+title), `counts` (per-branch counts), or both. |
 
 Skill-specific recipes:
 
-- **evening-journal** → `CUTOFF="{{date}}T00:00:00"`, `PER_PAGE=20`, `OUTPUT_FMT=messages`
+- **evening-journal** → `CUTOFF=$(date -d "{{date}} 00:00" --iso-8601=seconds)`, `PER_PAGE=20`, `OUTPUT_FMT=messages`
 - **weekly-review** → `CUTOFF=$(date -d '7 days ago' --iso-8601=seconds)`, `PER_PAGE=50`, `OUTPUT_FMT=messages`
-- **monthly-review** → `CUTOFF=$(date -d '1 month ago' --iso-8601=seconds)`, `PER_PAGE=100`, `OUTPUT_FMT=messages`
+- **monthly-review** → `CUTOFF=$(date -d "$(date +%Y-%m-01) -1 month" --iso-8601=seconds)`, `PER_PAGE=100`, `OUTPUT_FMT=messages`
 - **insights-engine** → `CUTOFF=$(date -d '14 days ago' --iso-8601=seconds)`, `PER_PAGE=100`, `OUTPUT_FMT=counts`
+
+Every block below that takes a cutoff first converts it to UTC (`SINCE`). GitHub
+returns UTC times, and it reads the `+` of an unencoded `+01:00` offset wrongly,
+which drops the first 1-2 hours of the period. Shell variables do not survive
+between Bash calls, so set `CUTOFF` and `PER_PAGE` in each call; an unset or
+unreadable one stops the block with an error.
 
 ---
 
@@ -31,14 +36,11 @@ Skill-specific recipes:
 Find repos pushed since the cutoff:
 
 ```bash
+: "${CUTOFF:?}"
+SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ) || exit 1
+export SINCE
 gh api "user/repos?sort=pushed&per_page=30&type=owner" \
-  --jq --arg cutoff "$CUTOFF" '.[] | select(.pushed_at >= $cutoff) | .name'
-```
-
-For evening-journal specifically (date-only cutoff), use:
-```bash
-gh api "user/repos?sort=pushed&per_page=10&type=owner" \
-  --jq '.[] | select(.pushed_at >= "{{date}}") | .name'
+  --jq '.[] | select(.pushed_at >= env.SINCE) | .name'
 ```
 
 ---
@@ -49,26 +51,41 @@ For each active repo, enumerate **all branches** and collect commits per
 branch since the cutoff, deduping by SHA. This captures feature branches
 that have no open PR yet — default-branch-only queries miss them.
 
-### `OUTPUT_FMT=messages` (sha + title per commit, grouped by branch)
+Run one repo per Bash call, one call after another, with a 300000 ms timeout: a
+repo with ~280 branches takes 30-60 s. Inside the call, `xargs -P 8` queries eight
+branches at a time; one by one would take over 5 minutes. If the pipeline exits
+non-zero, at least one branch query failed or timed out, so the result is
+incomplete: re-run it, and say so if it fails again.
+
+### `OUTPUT_FMT=messages` (branch, sha and title per commit, sorted by branch)
 
 ```bash
-for branch in $(gh api "repos/peterstorm/REPO/branches?per_page=100" --jq '.[].name'); do
-  gh api "repos/peterstorm/REPO/commits?sha=$branch&since=$CUTOFF&per_page=$PER_PAGE" \
-    --jq ".[] | \"$branch\\t\\(.sha[0:7])\\t\\(.commit.message | split(\"\\n\")[0])\""
-done | sort -u -k2,2
+: "${CUTOFF:?}" "${PER_PAGE:?}"
+set -o pipefail
+export LC_ALL=C   # byte order, so each branch stays in one group
+SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ) || exit 1
+gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
+  xargs -d '\n' -P 8 -I{} env BRANCH={} timeout 60 \
+    gh api -X GET "repos/peterstorm/REPO/commits" --paginate \
+    -f sha={} -f since="$SINCE" -f per_page="$PER_PAGE" \
+    --jq '.[] | [(if env.BRANCH == "main" or env.BRANCH == "master" then 0 else 1 end),
+      env.BRANCH, .sha[0:7], (.commit.message | split("\n")[0])] | @tsv' |
+  sort | sort -t $'\t' -u -k3,3 | cut -f2- | sort
 ```
 
-### `OUTPUT_FMT=counts` (per-branch commit counts after cross-branch dedup)
+### `OUTPUT_FMT=counts` (commits per branch after cross-branch dedup)
+
+Run the same block with this added to the end of its last line:
 
 ```bash
-for branch in $(gh api "repos/peterstorm/REPO/branches?per_page=100" --jq '.[].name'); do
-  gh api "repos/peterstorm/REPO/commits?sha=$branch&since=$CUTOFF&per_page=$PER_PAGE" \
-    --jq ".[] | \"$branch\\t\\(.sha)\""
-done | sort -u -k2,2 | awk -F'\t' '{print $1}' | sort | uniq -c
+ | cut -f1 | uniq -c
 ```
 
-Replace `REPO` with each repo name from Step A. The branch list is capped
-at 100 per repo (paginate manually if a repo has more — none currently do).
+Replace `REPO` with each repo name from Step A. Both `--paginate` flags are
+required: loom and fugue have more than 100 branches, busy branches have more than
+one page of commits, and the rest would be dropped silently. A commit on several
+branches is credited to `main` (or `master`) if it is there, otherwise to the first
+branch by name, so the other branches show unmerged work.
 
 ---
 
@@ -100,8 +117,6 @@ branches found in Step B with what's already in review.
 
 - The `peterstorm/REPO` org/owner is hardcoded — all reclaw skills run
   against this account.
-- `--per_page` matters: too low and weekly/monthly sweeps drop commits
-  silently.
 - The branch list call (`repos/.../branches`) doesn't expose deleted
   branches. Recently deleted feature branches won't appear even if their
   commits are in the cutoff window.
