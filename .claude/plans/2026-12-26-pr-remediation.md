@@ -31,3 +31,16 @@ The commands were extracted from the Markdown file and run as written against Gi
 - Page size 5 and 50 give identical output on reclaw.
 - An unset or invalid `CUTOFF` and a missing repo all exit non-zero.
 - Branch names with `'`, `#` and `&` reach GitHub encoded.
+
+## Round 2: Fix Review (`run.gitsweep-2-fixreview`)
+
+One surviving critical, upheld by all three verifiers. No advisories, none refuted.
+
+- `code-reviewer-1`, repaired: a locale-collated sort let `feat/x` and `feat/x-y` interleave, so
+  `uniq -c` could print one branch on several rows. Root cause: the grouping relied on the locale's
+  collation. Invariant: all lines of a branch are adjacent. Repair: `export LC_ALL=C` in the block.
+- Evidence: with a stand-in `gh` under `en_US.UTF-8`, the old block prints `feat/mail-search` twice
+  and the new one once. Real 14-day runs on reclaw and loom have one row per branch.
+- Deviation: this repair was committed directly, not through a registered remediation. That needs an
+  enrolled check with a report file, and reclaw has no Loom verification manifest. No automated test
+  was added: the desktop, where tests run, was off.

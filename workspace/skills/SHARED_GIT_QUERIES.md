@@ -62,6 +62,7 @@ incomplete: re-run it, and say so if it fails again.
 ```bash
 : "${CUTOFF:?}" "${PER_PAGE:?}"
 set -o pipefail
+export LC_ALL=C   # byte order, so each branch stays in one group
 SINCE=$(date -u -d "$CUTOFF" +%Y-%m-%dT%H:%M:%SZ) || exit 1
 gh api "repos/peterstorm/REPO/branches?per_page=100" --paginate --jq '.[].name' |
   xargs -d '\n' -P 8 -I{} env BRANCH={} timeout 60 \
