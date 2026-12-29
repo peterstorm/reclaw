@@ -11,16 +11,18 @@ import { parseSkillConfig } from '../core/skill-config.js';
 
 const SKILLS_DIR = join(import.meta.dirname, '../../workspace/skills');
 
-const scheduledPromptSkills = readdirSync(SKILLS_DIR)
+const promptSkills = readdirSync(SKILLS_DIR)
   .filter((file) => file.endsWith('.yaml'))
   .flatMap((file) => {
     const parsed = parseSkillConfig(readFileSync(join(SKILLS_DIR, file), 'utf8'), file);
     if (!parsed.ok) throw new Error(`${file}: ${parsed.error}`);
     const skill = parsed.value;
-    return (skill.schedule !== null || skill.dependsOn !== null) && 'promptTemplate' in skill
-      ? [{ file, skill }]
-      : [];
+    return 'promptTemplate' in skill ? [{ file, skill, prompt: skill.promptTemplate }] : [];
   });
+
+const scheduledPromptSkills = promptSkills.filter(
+  ({ skill }) => skill.schedule !== null || skill.dependsOn !== null,
+);
 
 /** Skills that reach the network but not the open web, or that need the host to do their job. */
 const HOST_SKILLS: ReadonlySet<string> = new Set([
@@ -34,14 +36,21 @@ describe('the workspace skills', () => {
   it('reads the open web only in the sandbox', () => {
     const outside = scheduledPromptSkills
       .filter(
-        ({ file, skill }) =>
+        ({ file, skill, prompt }) =>
           !HOST_SKILLS.has(file) &&
           skill.permissionProfile !== 'web-reader' &&
-          'promptTemplate' in skill &&
-          READS_THE_WEB.test(skill.promptTemplate),
+          READS_THE_WEB.test(prompt),
       )
       .map(({ file }) => file);
     expect(outside).toEqual([]);
+  });
+
+  it('lets no agent read what strangers wrote on dotslash.dev', () => {
+    const readers = promptSkills
+      .filter(({ prompt }) => /contacts\.jsonl|dotslash-contacts/.test(prompt))
+      .map(({ file }) => file);
+    expect(promptSkills.map(({ file }) => file)).toContain('morning-briefing.yaml');
+    expect(readers).toEqual([]);
   });
 
   it('finds the scheduled prompt skills it is meant to check', () => {

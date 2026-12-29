@@ -129,6 +129,18 @@
     "externalNames": [
       {
         "names": [
+          "can_stop"
+        ],
+        "reason": "Telegram Bot API field the README names as tried and dropped"
+      },
+      {
+        "names": [
+          "claude-opus-5-5"
+        ],
+        "reason": "Claude model id, shown as an example of the hyphenated form a skill needs"
+      },
+      {
+        "names": [
           "INCRBY"
         ],
         "reason": "Redis command; the source calls it through the ioredis method incrby, so the upper-case name appears only in comments and tests"

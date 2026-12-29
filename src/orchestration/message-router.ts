@@ -7,6 +7,7 @@ import {
   resolveAnswerCitations,
 } from '../core/citation-resolver.js';
 import { parseDlqCommand } from '../core/dead-letter.js';
+import { isContactsReply } from '../core/dotslash-contacts.js';
 import { errorMessage } from '../core/error-message.js';
 import { isMailReply, mailHeader, parseMailQuestion } from '../core/mail-search.js';
 import { splitMessage } from '../core/message-splitter.js';
@@ -242,9 +243,12 @@ async function routeChatMessage(
     : ({ kind: 'retain-source-files' } as const);
 }
 
-/** A file sent as a reply to a mail answer is chat, but the answer's text stays out of the prompt. */
+/**
+ * A reply to dotslash.dev contacts is chat, and so is a file sent as a reply to a mail answer, but
+ * what strangers wrote stays out of the prompt.
+ */
 function chatReplyContext(reply: ReplyContext): ReplyContext {
-  return isMailReply(reply)
+  return isMailReply(reply) || isContactsReply(reply)
     ? { kind: 'non-text', messageId: reply.messageId, author: reply.author }
     : reply;
 }
