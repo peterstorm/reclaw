@@ -1,6 +1,13 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { type Contact, contactsSince, parseContacts } from './dotslash-contacts.js';
+import {
+  type Contact,
+  contactsMessage,
+  contactsSince,
+  isContactsReply,
+  parseContacts,
+} from './dotslash-contacts.js';
+import { markdownToTelegramHtml } from './markdown-to-telegram.js';
 
 const contact = (timestamp: string, email = 'sender@example.com'): Contact => ({
   email,
@@ -29,15 +36,16 @@ describe('parseContacts', () => {
     expect(contacts).toEqual([contact('2026-11-17T10:00:00Z')]);
     expect(warnings).toEqual([
       '[WARN] skipping a contacts.jsonl line that is not JSON',
-      '[WARN] skipping a contact record without string email/message/timestamp/ip',
+      '[WARN] skipping a contact record without email, message, time and ip',
     ]);
   });
 
   it.each([
     ['timestamp', 5],
+    ['timestamp', 'yesterday'],
     ['email', null],
     ['message', undefined],
-  ])('skips a record whose %s is not a string', (field, value) => {
+  ])('skips a record whose %s is %s', (field, value) => {
     const line = JSON.stringify({ ...contact('2026-11-17T10:00:00Z'), [field]: value });
     expect(parseContacts(line).contacts).toEqual([]);
   });
@@ -53,7 +61,7 @@ describe('parseContacts', () => {
   it('accounts for every non-blank line, and never echoes one in a warning', () => {
     const SKIP_WARNINGS = [
       '[WARN] skipping a contacts.jsonl line that is not JSON',
-      '[WARN] skipping a contact record without string email/message/timestamp/ip',
+      '[WARN] skipping a contact record without email, message, time and ip',
     ];
     const line = fc.oneof(
       fc.string(),
@@ -101,5 +109,92 @@ describe('contactsSince', () => {
       fresh: [],
       cursor: null,
     });
+  });
+});
+
+describe('contactsMessage', () => {
+  const htmlOf = (contacts: readonly Contact[]): string =>
+    markdownToTelegramHtml(contactsMessage(contacts) ?? '');
+  const reply = (text: string) =>
+    ({ kind: 'text', messageId: 1, author: 'assistant', text, truncated: false }) as const;
+
+  it('says who wrote, when in Copenhagen, and what they typed', () => {
+    const typed = {
+      ...contact('2026-12-29T21:14:00.000Z', 'ann@example.com'),
+      message: 'Can you read &lt;our&gt; invoices &amp; receipts? It&#39;s urgent',
+    };
+    expect(htmlOf([typed]).replace('Tue, ', 'Tue ')).toBe(
+      "📨 dotslash.dev: 1 new message\n\n<b>Tue 29 Dec, 22:14</b> <code>ann@example.com</code>\n<pre>Can you read &lt;our&gt; invoices &amp; receipts? It's urgent\n</pre>",
+    );
+  });
+
+  it('says so when somebody left a phone number instead of an email address', () => {
+    const phone = { ...contact('2026-12-29T21:14:00.000Z', ''), message: 'Phone: +4512345678' };
+    expect(htmlOf([phone])).toContain('no email address\n<pre>Phone: +4512345678');
+  });
+
+  it('is null when nobody wrote', () => {
+    expect(contactsMessage([])).toBeNull();
+  });
+
+  it('says how to read what it cut or left out', () => {
+    const long = { ...contact('2026-12-29T21:14:00.000Z'), message: 'x'.repeat(601) };
+    expect(htmlOf([{ ...long, message: 'x'.repeat(600) }])).not.toContain('kubectl');
+    expect(htmlOf([long])).toContain('tail -n 1 /app/data/contacts.jsonl');
+    const many = htmlOf(Array.from({ length: 50 }, () => long));
+    expect(many).toContain('50 new messages');
+    expect(many).toMatch(/…and \d+ more\./);
+    expect(many).toContain('tail -n 50 /app/data/contacts.jsonl');
+  });
+
+  it('keeps every sender inside their own block, in one message that a reply is recognised by', () => {
+    const hostile = fc.array(
+      fc.constantFrom(
+        '`',
+        '```',
+        '\n',
+        '[x](https://evil.example)',
+        '**',
+        '</pre>',
+        '&',
+        '&lt;',
+        '&amp;',
+        '📨',
+        'a',
+        ' ',
+      ),
+      { maxLength: 800 },
+    );
+    const sender = fc.record({
+      email: hostile.map((parts) => parts.join('')),
+      message: fc.oneof(
+        hostile.map((parts) => parts.join('')),
+        fc.string({ maxLength: 9000 }),
+      ),
+      timestamp: fc.date({ noInvalidDate: true }).map((date) => date.toISOString()),
+      ip: fc.ipV6(),
+    });
+    fc.assert(
+      fc.property(fc.array(sender, { minLength: 1, maxLength: 12 }), (contacts) => {
+        const text = contactsMessage(contacts) ?? '';
+        const html = markdownToTelegramHtml(text);
+        const outside = html
+          .replace(/<pre>[^<]*<\/pre>/g, '#')
+          .replace(/<code>[^<]*<\/code>/g, '@')
+          .replace(/<b>[^<]*<\/b>/g, 'T');
+        expect(outside).toMatch(
+          /^📨 dotslash\.dev: \d+ new messages?(\n\nT (@|no email address)\n#)+(\n\n…and \d+ more\.)?(\n\nEverything: @)?$/,
+        );
+        expect(html.length).toBeLessThanOrEqual(4096);
+        expect(text.length).toBeLessThanOrEqual(4096);
+        expect(isContactsReply(reply(text))).toBe(true);
+      }),
+    );
+  });
+
+  it('takes only our own message for one about contacts', () => {
+    expect(isContactsReply({ ...reply('📨 mine'), author: 'user' })).toBe(false);
+    expect(isContactsReply(reply('Good morning 📨'))).toBe(false);
+    expect(isContactsReply({ kind: 'non-text', messageId: 1, author: 'assistant' })).toBe(false);
   });
 });

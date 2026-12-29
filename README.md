@@ -678,7 +678,7 @@ src/
     podcast-handler.ts        # PodcastJob → NotebookLM → telegram
 docs/
   multi-turn-sessions.md      # session resume flow
-scripts/                      # ad-hoc tooling: garmin, calendar, contacts
+scripts/                      # ad-hoc tooling: garmin, calendar
 workspace/                    # personality.md + skills/*.yaml (tracked subdir)
 ```
 

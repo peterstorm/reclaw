@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeDeadLetterStore, rawScheduled } from '../core/__fixtures__/dead-letter.js';
+import { contactsMessage } from '../core/dotslash-contacts.js';
 import {
   type ConversationGeneration,
   type ConversationRevision,
@@ -562,6 +563,32 @@ describe('routeMessage', () => {
         expect.objectContaining({ replyContext }),
       );
     });
+  });
+
+  it('keeps what strangers wrote on dotslash.dev out of the chat job when the user replies', async () => {
+    const text = contactsMessage([
+      {
+        email: 'a@b.dk',
+        message: 'STRANGER TEXT',
+        timestamp: '2026-12-29T21:14:00.000Z',
+        ip: '1.2.3.4',
+      },
+    ]);
+    if (text === null) throw new Error('expected a message');
+    const deps = makeDeps();
+    const replyContext = {
+      kind: 'text',
+      messageId: 9,
+      author: 'assistant',
+      text,
+      truncated: false,
+    } as const;
+    await routeMessage(makeMsg({ text: 'write them back', replyContext }), deps);
+
+    const job = vi.mocked(deps.queues.enqueueChat).mock.calls[0]?.[0];
+    expect(job?.text).toBe('write them back');
+    expect(job?.replyContext).toEqual({ kind: 'non-text', messageId: 9, author: 'assistant' });
+    expect(JSON.stringify(job)).not.toContain('STRANGER TEXT');
   });
 
   describe('/ask command', () => {

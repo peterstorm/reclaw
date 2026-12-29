@@ -1,0 +1,8 @@
+name: dotslash.dev contacts
+# New messages from the contact form, sent to Telegram as they were written. Runs the in-process
+# script below, no LLM: anyone can write one, so no agent may read them (ADR 0019).
+schedule: "20 7 * * 1-5"
+permissionProfile: scheduled
+script: dotslash-contacts.ts
+validityWindowMinutes: 60
+timeout: 60
