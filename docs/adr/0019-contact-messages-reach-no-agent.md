@@ -20,9 +20,12 @@ Telegram as they were written. No model sees them.
   add a link, a mention or a format.
 - **One Telegram message per run**, starting with 📨. Long texts are cut and the rest is counted, with the
   command that shows everything.
-- **A reply to it goes to chat without the quoted text**, as for mail (ADR 0018). The 📨 is how it is
-  recognised, which is why the message is never split.
-- **A file that cannot be read fails the run.** It used to look like a day without messages.
+- **A reply to it goes to chat without the quoted text**, like a file sent in reply to a mail answer
+  (ADR 0018). The 📨 is how it is recognised, which is why the message is never split.
+- **Silence means nobody wrote.** A file that cannot be read fails the run, where it used to look like a
+  day without messages. New lines that are not a contact are counted in the message.
+- **Twice is better than never.** The progress is stored before the message is, so a run within an hour of
+  the last one starts where that one did.
 
 `workspace-skills.test.ts` fails when a prompt body mentions the contacts file.
 
@@ -33,6 +36,8 @@ Telegram as they were written. No model sees them.
 
 ## Residual risk
 
+- If Telegram refuses the formatted message, the adapter sends the same text unformatted, and Telegram
+  makes links of the addresses in it.
 - Chat and other unsandboxed runs have a shell and could read the file themselves. Nothing asks them to.
 
 ## Rejected alternatives

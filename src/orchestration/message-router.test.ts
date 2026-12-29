@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeDeadLetterStore, rawScheduled } from '../core/__fixtures__/dead-letter.js';
-import { contactsMessage } from '../core/dotslash-contacts.js';
+import { contactsMessage, parseContacts } from '../core/dotslash-contacts.js';
 import {
   type ConversationGeneration,
   type ConversationRevision,
@@ -566,14 +566,8 @@ describe('routeMessage', () => {
   });
 
   it('keeps what strangers wrote on dotslash.dev out of the chat job when the user replies', async () => {
-    const text = contactsMessage([
-      {
-        email: 'a@b.dk',
-        message: 'STRANGER TEXT',
-        timestamp: '2026-12-29T21:14:00.000Z',
-        ip: '1.2.3.4',
-      },
-    ]);
+    const stored = { email: 'a@b.dk', message: 'STRANGER TEXT', timestamp: '2026-12-29T21:14:00Z' };
+    const text = contactsMessage(parseContacts(JSON.stringify(stored)).contacts);
     if (text === null) throw new Error('expected a message');
     const deps = makeDeps();
     const replyContext = {
