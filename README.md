@@ -662,7 +662,10 @@ src/
     bank-ledger.ts            # SQLite file with every booked transaction ever read
     category-note.ts          # reads the user's spending categories from the vault (ADR 0021)
     nemlig.ts                 # the user's own nemlig.com orders, read as the website does (ADR 0022)
-    grocery-ledger.ts         # SQLite file with every receipt read, and the store login
+    netto.ts                  # the user's own Netto+ receipts, read as the app does (ADR 0023)
+    store-request.ts          # one request to a store account, shared by the store adapters
+    stores.ts                 # which adapter reads which store
+    grocery-ledger.ts         # SQLite file with every receipt read, and the store logins
     research-llm-client.ts    # Gemini for research summarization
     vault-writer.ts           # write notes into Obsidian vault
     cortex-extract.ts         # post-session cortex extraction trigger
@@ -672,7 +675,7 @@ src/
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly spending message
-    grocery-sync.ts           # reads new store orders into the grocery ledger
+    grocery-sync.ts           # reads new store receipts into the grocery ledger
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution
     worker.ts                 # BullMQ workers + activity/outbox/dead-letter wiring

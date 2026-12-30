@@ -49,6 +49,7 @@ const json = (body: unknown, setCookies: readonly string[] = [], status = 200): 
     headers: setCookies.map((cookie): [string, string] => ['Set-Cookie', cookie]),
   });
 
+const ignore = () => {};
 const HISTORY = '/webapi/order/GetBasicOrderHistory';
 const headersOf = (asked: Asked | undefined) => new Headers(asked?.init?.headers);
 
@@ -61,7 +62,7 @@ describe('the order list', () => {
         return json({ Orders: all.slice(start, start + 3), NumberOfPages: 3 });
       },
     });
-    const purchases = await nemligGateway(fetch, '.ASPXAUTH=abc').purchases();
+    const purchases = await nemligGateway(fetch, '.ASPXAUTH=abc', ignore).purchases();
     expect(purchases.ok && purchases.value.map(({ id }) => id)).toEqual('0123456'.split(''));
     expect(asked).toHaveLength(4);
     expect(headersOf(asked[0]).get('Cookie')).toBe('.ASPXAUTH=abc');
@@ -72,11 +73,11 @@ describe('the order list', () => {
       [HISTORY]: () =>
         json({ Orders: [order(1), order(2, { HasInvoice: false, Total: 0.1 + 0.2 })] }),
     });
-    expect(await nemligGateway(fetch, '').purchases()).toEqual({
+    expect(await nemligGateway(fetch, '', ignore).purchases()).toEqual({
       ok: true,
       value: [
-        { id: '1', date: '2026-09-21', hundredths: 49_620, charged: true },
-        { id: '2', date: '2026-09-21', hundredths: 30, charged: false },
+        { id: '1', date: '2026-09-21', hundredths: 49_620, charged: true, linesAt: '1' },
+        { id: '2', date: '2026-09-21', hundredths: 30, charged: false, linesAt: '2' },
       ],
     });
   });
@@ -105,12 +106,12 @@ describe('the order list', () => {
     ],
   ])('reports %s', async (_, answer, error) => {
     const { fetch } = site({ [HISTORY]: answer });
-    expect(await nemligGateway(fetch, '').purchases()).toEqual({ ok: false, error });
+    expect(await nemligGateway(fetch, '', ignore).purchases()).toEqual({ ok: false, error });
   });
 
   it('reports a site that cannot be reached', async () => {
     const down = () => Promise.reject(new Error('no route'));
-    expect(await nemligGateway(down, '').purchases()).toEqual({
+    expect(await nemligGateway(down, '', ignore).purchases()).toEqual({
       ok: false,
       error: { kind: 'unreachable', message: 'no route' },
     });
@@ -123,10 +124,11 @@ describe('the lines of an order', () => {
     date: isoDateSchema.parse('2026-09-21'),
     hundredths: 49_620,
     charged: true,
+    linesAt: '1',
   };
   const linesOf = (Lines: readonly unknown[]) => {
     const { fetch } = site({ '/webapi/v2/order/GetOrderHistory/1': () => json({ Lines }) });
-    return nemligGateway(fetch, '').receipt(purchase);
+    return nemligGateway(fetch, '', ignore).receipt(purchase);
   };
 
   it('are the products, less refunds, without deposits and what was sold out', async () => {
@@ -181,14 +183,17 @@ describe('the lines of an order', () => {
   });
 });
 
-it('keeps the cookies as the site renews and removes them', async () => {
+it('hands over the cookies when the site has renewed or removed some, and only then', async () => {
   const { fetch } = site({
     [HISTORY]: () =>
       json({ Orders: [] }, ['.ASPXAUTH=new; path=/; HttpOnly', 'old=; expires=Thu, 01 Jan 1970']),
   });
-  const gateway = nemligGateway(fetch, '.ASPXAUTH=abc; old=1; basket=x=y');
+  const sessions: string[] = [];
+  const session = '.ASPXAUTH=abc; old=1; basket=x=y';
+  const gateway = nemligGateway(fetch, session, (renewed) => sessions.push(renewed));
   await gateway.purchases();
-  expect(gateway.cookies()).toBe('.ASPXAUTH=new; basket=x=y');
+  await gateway.purchases();
+  expect(sessions).toEqual(['.ASPXAUTH=new; basket=x=y']);
 });
 
 describe('the login', () => {

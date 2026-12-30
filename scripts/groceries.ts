@@ -3,13 +3,14 @@
  * groceries (I/O shell): log in to a store account, sync it, and say what was bought.
  *
  *   bun scripts/groceries.ts login nemlig     asks for email and password; run it yourself, in a terminal
- *   bun scripts/groceries.ts sync nemlig      fetch new orders now
+ *   bun scripts/groceries.ts login netto      gives an address to log in at; also in a terminal
+ *   bun scripts/groceries.ts sync <store>     fetch new receipts now
  *   bun scripts/groceries.ts status           login and receipts per store
  *   bun scripts/groceries.ts receipts --from YYYY-MM-DD [--to YYYY-MM-DD]
  *   bun scripts/groceries.ts products --from YYYY-MM-DD [--to YYYY-MM-DD]   per shelf and product
  *
  * Prints JSON; amounts are text with their currency. Exit 1 with the reason on stderr.
- * The password is used for the login and stored nowhere. Never send it through Telegram.
+ * A password is used for the login and stored nowhere. Never send it through Telegram.
  */
 
 import { createInterface } from 'node:readline/promises';
@@ -23,18 +24,24 @@ import {
 } from '../src/core/bank.js';
 import { localDate } from '../src/core/clock.js';
 import {
+  ALL_STORES,
   STORES,
   type Store,
+  type StoreError,
   describeStoreError,
   feesOf,
   parseStore,
   productsBought,
 } from '../src/core/groceries.js';
+import type { Result } from '../src/core/types.js';
 import { GROCERY_LEDGER_PATH, openGroceryLedger } from '../src/infra/grocery-ledger.js';
-import { logInToNemlig, nemligGateway, nemligPause } from '../src/infra/nemlig.js';
+import { logInToNemlig } from '../src/infra/nemlig.js';
+import { startNettoLogin } from '../src/infra/netto.js';
+import { storePause } from '../src/infra/store-request.js';
+import { connectStore } from '../src/infra/stores.js';
 import { syncStore } from '../src/orchestration/grocery-sync.js';
 
-const USAGE = `usage: groceries.ts login <store> | sync <store> | status | receipts | products (stores: ${Object.keys(STORES).join(', ')})`;
+const USAGE = `usage: groceries.ts login <store> | sync <store> | status | receipts | products (stores: ${ALL_STORES.join(', ')})`;
 
 const fail = (reason: string): never => {
   process.stderr.write(`groceries: ${reason}\n`);
@@ -74,9 +81,31 @@ const ask = async (question: string, hidden = false): Promise<string> => {
 };
 
 const sync = async (from: Store): Promise<void> => {
-  const connect = (_store: Store, cookies: string) => nemligGateway(fetch, cookies);
-  const synced = await syncStore({ ledger, now, connect, pause: nemligPause }, from);
+  const ports = { ledger, now, connect: connectStore, pause: storePause };
+  const synced = await syncStore(ports, from);
   print(synced.ok ? synced.value : fail(describeStoreError(from, synced.error)));
+};
+
+/** How each store lets the user in. Gives the session to keep. */
+const LOG_IN: Readonly<Record<Store, (email: string) => Promise<Result<string, StoreError>>>> = {
+  nemlig: async (email) =>
+    logInToNemlig(fetch, {
+      email,
+      password: await ask('Password (not shown, not stored): ', true),
+    }),
+  netto: async (email) => {
+    const login = startNettoLogin(fetch, email);
+    process.stdout.write(`
+1. Open this address in a browser and log in to Netto+:
+
+${login.url}
+
+2. The browser then ends on a page that does not load (http://localhost/#…). Copy its whole
+   address and paste it here at once: the code in it is good for a short time.
+
+`);
+    return login.finish(await ask('Address: '));
+  },
 };
 
 /** One entry per command in USAGE. */
@@ -85,13 +114,12 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     'login',
     async () => {
       const to = store();
-      if (!process.stdin.isTTY) fail('log in yourself, in a terminal: the password is typed there');
+      if (!process.stdin.isTTY) fail('log in yourself, in a terminal, and not through chat');
       const email = (await ask(`Email at ${STORES[to]}: `)).trim();
-      const password = await ask('Password (not shown, not stored): ', true);
-      const cookies = await logInToNemlig(fetch, { email, password });
-      if (!cookies.ok) return fail(describeStoreError(to, cookies.error));
-      ledger.saveLogin(to, cookies.value);
-      process.stdout.write('Logged in. Reading your orders, about one a second…\n');
+      const session = await LOG_IN[to](email);
+      if (!session.ok) return fail(describeStoreError(to, session.error));
+      ledger.saveLogin(to, session.value);
+      process.stdout.write('Logged in. Reading your receipts, about one a second…\n');
       await sync(to);
     },
   ],
@@ -101,7 +129,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     () => {
       const all = ledger.receipts('1970-01-01', '9999-12-31');
       print(
-        (Object.keys(STORES) as Store[]).map((of) => {
+        ALL_STORES.map((of) => {
           const login = ledger.login(of);
           const own = all.filter((receipt) => receipt.store === of);
           return {

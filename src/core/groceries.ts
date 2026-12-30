@@ -4,22 +4,25 @@
 // amount (`bank.ts`); a store account knows the products.
 
 import { match } from 'ts-pattern';
+import { z } from 'zod';
 import { MS_PER_DAY } from './credential-health.js';
 import type { IsoDate } from './iso-date.js';
+import { type Result, err, ok } from './types.js';
 
 /** The stores whose account can be read, and their names. */
-export const STORES = { nemlig: 'nemlig.com' } as const;
+export const STORES = { nemlig: 'nemlig.com', netto: 'Netto' } as const;
 export type Store = keyof typeof STORES;
+export const ALL_STORES = Object.keys(STORES) as readonly Store[];
 
 export const parseStore = (raw: string | undefined): Store | null =>
-  (Object.keys(STORES) as Store[]).find((store) => store === raw) ?? null;
+  ALL_STORES.find((store) => store === raw) ?? null;
 
 export type ReceiptLine = {
   /** The store's own number: a product that is renamed keeps it. */
   readonly productId: string;
   readonly name: string;
   readonly description: string;
-  /** The store's own shelf, such as `Køl`. */
+  /** The store's own shelf, such as `Køl`. A store that names none is one shelf. */
   readonly group: string;
   /** Pieces, or a fraction for what is sold by weight. */
   readonly quantity: number;
@@ -41,23 +44,28 @@ export type Receipt = {
 export type ListedPurchase = Pick<Receipt, 'id' | 'date' | 'hundredths'> & {
   /** False for an order that was never charged, such as a cancelled one. */
   readonly charged: boolean;
+  /** Where the store keeps its lines, in the store's own terms. */
+  readonly linesAt: string;
 };
 
 // ─── Sync ─────────────────────────────────────────────────────────────────────
 
-/** A refund for a missing or bad item changes an order after its delivery. */
-const REFUND_DAYS = 14;
+/** How long a receipt may still change: nemlig refunds a missing or bad item after the delivery. */
+const REFUND_DAYS: Readonly<Record<Store, number>> = { nemlig: 14, netto: 0 };
 
 /**
- * The purchases whose lines must be read. An order for today may still change at the door, so it
- * waits for tomorrow; a recent one is read again for its refunds.
+ * The purchases whose lines must be read. One of today may still change, an order at the door, so it
+ * waits for tomorrow; one that may have been refunded since is read again.
  */
 export const purchasesToRead = (
+  store: Store,
   listed: readonly ListedPurchase[],
   stored: ReadonlySet<string>,
   today: string,
 ): readonly ListedPurchase[] => {
-  const settled = new Date(Date.parse(today) - REFUND_DAYS * MS_PER_DAY).toISOString().slice(0, 10);
+  const settled = new Date(Date.parse(today) - REFUND_DAYS[store] * MS_PER_DAY)
+    .toISOString()
+    .slice(0, 10);
   return listed.filter(
     ({ id, date, charged }) => charged && date < today && (!stored.has(id) || date >= settled),
   );
@@ -66,6 +74,8 @@ export const purchasesToRead = (
 export type StoreError =
   | { readonly kind: 'login-ended' }
   | { readonly kind: 'wrong-login' }
+  /** Another sync is running. Two could use up the same single-use session. */
+  | { readonly kind: 'busy' }
   | { readonly kind: 'refused'; readonly status: number }
   | { readonly kind: 'unreachable'; readonly message: string }
   | { readonly kind: 'unreadable'; readonly what: string; readonly issues: readonly string[] };
@@ -77,7 +87,8 @@ export const describeStoreError = (store: Store, error: StoreError): string => {
   const name = STORES[store];
   return match(error)
     .with({ kind: 'login-ended' }, () => `${name} needs a login. ${loginHelp(store)}`)
-    .with({ kind: 'wrong-login' }, () => `${name} did not accept that email and password`)
+    .with({ kind: 'wrong-login' }, () => `${name} did not accept that login. ${loginHelp(store)}`)
+    .with({ kind: 'busy' }, () => `${name}: another sync is running. Try again when it is done.`)
     .with({ kind: 'refused' }, ({ status }) => `${name} answered HTTP ${status}`)
     .with({ kind: 'unreachable' }, ({ message }) => `${name} could not be reached: ${message}`)
     .with(
@@ -87,10 +98,35 @@ export const describeStoreError = (store: Store, error: StoreError): string => {
     .exhaustive();
 };
 
-/** Whether the store can be read. The cookies stand in for the password, which is never kept. */
+/** What the store sent, parsed. The issues name fields only: a value could be the user's address. */
+export const parseAnswer = <S extends z.ZodTypeAny>(
+  what: string,
+  schema: S,
+  answer: unknown,
+): Result<z.output<S>, StoreError> => {
+  const parsed = schema.safeParse(answer);
+  return parsed.success
+    ? ok(parsed.data)
+    : err({
+        kind: 'unreadable',
+        what,
+        issues: parsed.error.issues.map((i) => `${i.path.join('.')} ${i.code}`),
+      });
+};
+
+/** Stores send kroner as a JSON number: 79.95. */
+export const kronerSchema = z
+  .number()
+  .finite()
+  .transform((amount) => Math.round(amount * 100));
+
+/**
+ * Whether the store can be read. The session stands in for the password, which is never kept; only
+ * the store's adapter knows what is in it.
+ */
 export type StoreLogin =
   | { readonly kind: 'none' }
-  | { readonly kind: 'active'; readonly cookies: string }
+  | { readonly kind: 'active'; readonly session: string }
   | { readonly kind: 'ended'; readonly at: string };
 
 // ─── What was bought ──────────────────────────────────────────────────────────

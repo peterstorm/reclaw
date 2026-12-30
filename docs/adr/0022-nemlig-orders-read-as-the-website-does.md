@@ -30,7 +30,7 @@ Several open-source clients read the JSON behind its order pages with a plain HT
 - nemlig can change or close these addresses any day. The sync then fails and says so.
 - Automated access is not something nemlig offers. Its terms on it were looked for and not found.
 - The ledger can be rebuilt from the account, so it needs no backup.
-- Another store needs an adapter for `StoreGateway` and an entry in `STORES`.
+- Another store needs an adapter for `StoreGateway` and an entry in `STORES`. Netto is one (ADR 0023).
 
 ## Rejected alternatives
 

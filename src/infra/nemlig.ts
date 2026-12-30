@@ -3,10 +3,8 @@
 // Reads the user's own orders the way the website does (ADR 0022). It sends one request at a time
 // and only ever reads; the login is the single POST.
 
-import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import { errorMessage } from '../core/error-message.js';
-import type { ListedPurchase, StoreError } from '../core/groceries.js';
+import { type ListedPurchase, type StoreError, parseAnswer } from '../core/groceries.js';
 import type { StoreGateway } from '../core/grocery-ports.js';
 import {
   type Cookies,
@@ -20,13 +18,13 @@ import {
   withSetCookies,
 } from '../core/nemlig.js';
 import { type Result, err, ok } from '../core/types.js';
-import { type HttpFetch, readJson } from './http-fetch.js';
+import type { HttpFetch } from './http-fetch.js';
+import { requestStore } from './store-request.js';
 
 /** Nothing of the login's answer is used: the cookie tells whether it worked. */
 const loginAnswerSchema = z.unknown();
 
 const SITE = 'https://www.nemlig.com';
-const REQUEST_TIMEOUT_MS = 30_000;
 /**
  * Asked for, not promised. nemlig also rounds the offset down to a whole page, so the list has ended
  * when an answer brings no new order.
@@ -46,39 +44,24 @@ const openVisit = (fetch: HttpFetch, initial: Cookies) => {
     path: string,
     post?: Post,
   ): Promise<Result<z.output<S>, StoreError>> => {
-    const headers = {
-      Accept: 'application/json',
-      'User-Agent': 'personal-order-reader/1.0',
-      ...(cookies.size === 0 ? {} : { Cookie: formatCookies(cookies) }),
-    };
-    try {
-      const response = await fetch(`${SITE}${path}`, {
-        // A redirect is the login page or a queue, never an answer.
-        redirect: 'manual',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        ...(post === undefined
-          ? { headers }
-          : {
-              method: 'POST',
-              headers: { ...headers, ...post.headers, 'Content-Type': 'application/json' },
-              body: JSON.stringify(post.body),
-            }),
-      });
-      if (response.status === 401) return err({ kind: 'login-ended' });
-      if (!response.ok) return err({ kind: 'refused', status: response.status });
-      cookies = withSetCookies(cookies, response.headers.getSetCookie());
-      const parsed = schema.safeParse(await readJson(response));
-      return parsed.success
-        ? ok(parsed.data)
-        : err({
-            kind: 'unreadable',
-            what,
-            // Fields only: a value could be the user's address.
-            issues: parsed.error.issues.map((i) => `${i.path.join('.')} ${i.code}`),
-          });
-    } catch (thrown) {
-      return err({ kind: 'unreachable', message: errorMessage(thrown) });
-    }
+    const session = cookies.size === 0 ? {} : { Cookie: formatCookies(cookies) };
+    const answer = await requestStore(
+      fetch,
+      `${SITE}${path}`,
+      post === undefined
+        ? { headers: session }
+        : {
+            method: 'POST',
+            headers: { ...session, ...post.headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(post.body),
+          },
+    );
+    if (!answer.ok) return answer;
+    const { status, body, setCookies } = answer.value;
+    if (status === 401) return err({ kind: 'login-ended' });
+    if (status < 200 || status > 299) return err({ kind: 'refused', status });
+    cookies = withSetCookies(cookies, setCookies);
+    return parseAnswer(what, schema, body);
   };
   return { call, cookies: () => cookies };
 };
@@ -117,11 +100,23 @@ export const logInToNemlig = async (
   return cookies().has(LOGIN_COOKIE) ? ok(formatCookies(cookies())) : err({ kind: 'wrong-login' });
 };
 
-/** One order a second at most. */
-export const nemligPause = (): Promise<void> => sleep(1000);
-
-export const nemligGateway = (fetch: HttpFetch, savedCookies: string): StoreGateway => {
-  const { call, cookies } = openVisit(fetch, parseCookies(savedCookies));
+/** The session is the cookies, as a request sends them. */
+export const nemligGateway = (
+  fetch: HttpFetch,
+  session: string,
+  renewed: (session: string) => void,
+): StoreGateway => {
+  const visit = openVisit(fetch, parseCookies(session));
+  let saved = session;
+  const call: typeof visit.call = async (...request) => {
+    const answer = await visit.call(...request);
+    const now = formatCookies(visit.cookies());
+    if (now !== saved) {
+      saved = now;
+      renewed(now);
+    }
+    return answer;
+  };
   return {
     purchases: async () => {
       const orders = new Map<string, ListedPurchase>();
@@ -142,14 +137,13 @@ export const nemligGateway = (fetch: HttpFetch, savedCookies: string): StoreGate
         issues: [`over ${MAX_PAGES} pages`],
       });
     },
-    receipt: async ({ id, date, hundredths }) => {
+    receipt: async ({ id, date, hundredths, linesAt }) => {
       const lines = await call(
         `order ${id}`,
         orderLinesSchema,
-        `/webapi/v2/order/GetOrderHistory/${encodeURIComponent(id)}`,
+        `/webapi/v2/order/GetOrderHistory/${encodeURIComponent(linesAt)}`,
       );
       return lines.ok ? ok({ store: 'nemlig', id, date, hundredths, lines: lines.value }) : lines;
     },
-    cookies: () => formatCookies(cookies()),
   };
 };

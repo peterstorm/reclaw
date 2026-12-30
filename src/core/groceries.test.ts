@@ -4,6 +4,7 @@ import {
   type ListedPurchase,
   type Receipt,
   type ReceiptLine,
+  type Store,
   describeStoreError,
   feesOf,
   parseStore,
@@ -38,9 +39,13 @@ describe('purchasesToRead', () => {
     date: day(date),
     hundredths: 1,
     charged,
+    linesAt: id,
   });
-  const read = (purchases: readonly ListedPurchase[], stored: readonly string[]) =>
-    purchasesToRead(purchases, new Set(stored), '2026-12-30').map(({ id }) => id);
+  const read = (
+    purchases: readonly ListedPurchase[],
+    stored: readonly string[],
+    store: Store = 'nemlig',
+  ) => purchasesToRead(store, purchases, new Set(stored), '2026-12-30').map(({ id }) => id);
 
   it('takes what is new and was delivered before today', () => {
     expect(
@@ -60,6 +65,8 @@ describe('purchasesToRead', () => {
   it('reads a stored one again for two weeks, in which it may be refunded', () => {
     const all = [listed('a', '2026-12-29'), listed('b', '2026-12-16'), listed('c', '2026-12-15')];
     expect(read(all, ['a', 'b', 'c'])).toEqual(['a', 'b']);
+    // A till receipt is final.
+    expect(read(all, ['a', 'c'], 'netto')).toEqual(['b']);
   });
 });
 
@@ -134,6 +141,7 @@ it('calls what is no product a fee', () => {
 
 it('knows its stores', () => {
   expect(parseStore('nemlig')).toBe('nemlig');
+  expect(parseStore('netto')).toBe('netto');
   expect(parseStore('corner-shop')).toBeNull();
   expect(parseStore(undefined)).toBeNull();
 });

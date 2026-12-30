@@ -19,8 +19,8 @@ export const GROCERY_LEDGER_PATH = join(
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS login (
-  store TEXT PRIMARY KEY, cookies TEXT, ended_at TEXT,
-  CHECK ((cookies IS NULL) <> (ended_at IS NULL))
+  store TEXT PRIMARY KEY, session TEXT, ended_at TEXT,
+  CHECK ((session IS NULL) <> (ended_at IS NULL))
 ) STRICT;
 CREATE TABLE IF NOT EXISTS receipt (
   store TEXT NOT NULL, id TEXT NOT NULL, date TEXT NOT NULL, hundredths INTEGER NOT NULL,
@@ -39,10 +39,10 @@ const storeSchema = z.enum(Object.keys(STORES) as [Store, ...Store[]]);
 
 const loginRow = z.union([
   z
-    .object({ cookies: z.string(), ended_at: z.null() })
-    .transform(({ cookies }) => ({ kind: 'active' as const, cookies })),
+    .object({ session: z.string(), ended_at: z.null() })
+    .transform(({ session }) => ({ kind: 'active' as const, session })),
   z
-    .object({ cookies: z.null(), ended_at: z.string() })
+    .object({ session: z.null(), ended_at: z.string() })
     .transform(({ ended_at }) => ({ kind: 'ended' as const, at: ended_at })),
 ]);
 
@@ -98,6 +98,23 @@ const saveReceipt =
     }
   };
 
+const SQLITE_BUSY = 5;
+
+/** A second file, so that the ledger can be read and written while a sync holds the place. */
+const claimSync = (path: string) => (): (() => void) | null => {
+  const lock = new DatabaseSync(path);
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    return () => lock.close();
+  } catch (thrown) {
+    lock.close();
+    if (thrown instanceof Error && 'errcode' in thrown && thrown.errcode === SQLITE_BUSY) {
+      return null;
+    }
+    throw thrown;
+  }
+};
+
 /** Open the ledger at `path` (`:memory:` in tests). Only the owner can read the file. */
 export const openGroceryLedger = (path: string): GroceryLedger => {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -107,20 +124,21 @@ export const openGroceryLedger = (path: string): GroceryLedger => {
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
   const saveLogin = db.prepare(
-    'INSERT OR REPLACE INTO login (store, cookies, ended_at) VALUES (?, ?, ?)',
+    'INSERT OR REPLACE INTO login (store, session, ended_at) VALUES (?, ?, ?)',
   );
 
   return {
     login: (store) => {
-      const row = db.prepare('SELECT cookies, ended_at FROM login WHERE store = ?').get(store);
+      const row = db.prepare('SELECT session, ended_at FROM login WHERE store = ?').get(store);
       return row === undefined ? { kind: 'none' } : loginRow.parse(row);
     },
-    saveLogin: (store, cookies) => {
-      saveLogin.run(store, cookies, null);
+    saveLogin: (store, session) => {
+      saveLogin.run(store, session, null);
     },
     endLogin: (store, now) => {
       saveLogin.run(store, null, now.toISOString());
     },
+    claimSync: claimSync(path === ':memory:' ? path : `${path}.lock`),
     receiptIds: (store) =>
       new Set(
         z.array(idRow).parse(db.prepare('SELECT id FROM receipt WHERE store = ?').all(store)),

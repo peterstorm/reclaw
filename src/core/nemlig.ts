@@ -4,14 +4,8 @@
 // of open-source clients (ADR 0022) and can change any day, so what does not fit is an error.
 
 import { z } from 'zod';
-import type { ListedPurchase, ReceiptLine } from './groceries.js';
+import { type ListedPurchase, type ReceiptLine, kronerSchema } from './groceries.js';
 import { isoDateSchema } from './iso-date.js';
-
-/** nemlig sends kroner as a JSON number: 79.95. */
-const kroner = z
-  .number()
-  .finite()
-  .transform((amount) => Math.round(amount * 100));
 
 export const antiForgerySchema = z.object({ Value: z.string().min(1) });
 export const tokenSchema = z.object({ access_token: z.string().min(1) });
@@ -19,7 +13,7 @@ export const tokenSchema = z.object({ access_token: z.string().min(1) });
 const orderSchema = z
   .object({
     Id: z.number().int(),
-    Total: kroner,
+    Total: kronerSchema,
     // Danish local time without a zone, so its first ten characters are the day.
     DeliveryTime: z.object({
       Start: z
@@ -36,6 +30,7 @@ const orderSchema = z
       hundredths: order.Total,
       // The status number does not tell: clients saw 3 on an order that was still to come.
       charged: order.HasInvoice,
+      linesAt: String(order.Id),
     }),
   );
 
@@ -48,8 +43,8 @@ const lineSchema = z
     Description: z.string().nullish(),
     MainGroupName: z.string().nullish(),
     Quantity: z.number().finite(),
-    Amount: kroner,
-    RefundedAmount: kroner.nullish(),
+    Amount: kronerSchema,
+    RefundedAmount: kronerSchema.nullish(),
     IsProductLine: z.boolean(),
   })
   .transform((line, ctx): ReceiptLine | null => {
