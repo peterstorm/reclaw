@@ -8,6 +8,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { type ShownReview, fugueAccessSchema } from './core/fugue-review.js';
 import { type ClaudeModel, NO_FALLBACK } from './core/model-selection.js';
 import { makeResearchJobData } from './core/research-types.js';
 import { parseSkillConfig } from './core/skill-config.js';
@@ -161,6 +162,7 @@ function makeMockTelegram() {
     sendMessage: vi.fn().mockResolvedValue(1000),
     sendChunkedMessage: vi.fn().mockResolvedValue([1000]),
     onStopPressed: vi.fn(),
+    onButtonPressed: vi.fn(),
     onMessage: vi.fn(
       (
         handler: (msg: TelegramIncomingMessage) => Promise<TelegramIncomingDisposition | undefined>,
@@ -789,6 +791,78 @@ describe('bootstrap', () => {
     it('is off without one', async () => {
       await bootstrap(makeDeps());
       expect(await askWithoutQuestion()).toContain('not set up');
+    });
+  });
+
+  describe('Fugue reviews wiring', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it('shows an open review to the authorized user, sends the decision, and stops asking at shutdown', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const review = { runId: 'run-1', opening: 'opening-1', openUntil: 0 };
+      const whole = { ...review, dagId: 'd', nodeId: 'n', prompt: 'Send this?', actsAs: 'nobody' };
+      const fetched = vi.fn(async (url: string) =>
+        Response.json({
+          data: url.endsWith('/reviews')
+            ? { reviews: [review] }
+            : { ...whole, outcome: 'accepted' },
+        }),
+      );
+      vi.stubGlobal('fetch', fetched);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const kept = new Map<string, ShownReview>();
+      const deps = makeDeps();
+      loadConfigMock.mockReturnValue({
+        ok: true,
+        value: {
+          ...mockConfig,
+          fugue: fugueAccessSchema.parse({ url: 'https://fugue.example', token: 'fgt_x' }),
+        },
+      });
+      const shutdown = await bootstrap({
+        ...deps,
+        createShownReviewsFn: () => ({
+          all: async () => [...kept.values()],
+          find: async (token) => kept.get(token) ?? null,
+          save: async (shown) => {
+            kept.set(shown.token, shown);
+          },
+          remove: async (token) => {
+            kept.delete(token);
+          },
+        }),
+      });
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          AUTHORIZED_USER_ID,
+          expect.stringContaining('Send this?'),
+          expect.objectContaining({ plain: true }),
+        ),
+      );
+      const buttons = mockTelegram.sendMessage.mock.calls.flatMap(
+        ([, , options]) => options?.buttons ?? [],
+      );
+      const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
+      expect(await press?.(AUTHORIZED_USER_ID, buttons[0]?.callbackData)).toBe('Approved.');
+      expect(fetched).toHaveBeenLastCalledWith(
+        'https://fugue.example/runs/run-1/approve',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect(info).toHaveBeenCalledWith('[main] Fugue reviews: on (https://fugue.example)');
+      expect(info.mock.calls.flat().join()).not.toContain('fgt_x');
+      info.mockRestore();
+      await shutdown();
+      expect(fetched).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetched).toHaveBeenCalledTimes(3);
+    });
+
+    it('is off without a Fugue host', async () => {
+      await bootstrap(makeDeps());
+      expect(mockTelegram.onButtonPressed).not.toHaveBeenCalled();
     });
   });
 

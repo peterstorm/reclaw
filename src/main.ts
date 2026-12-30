@@ -1,9 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Redis } from 'ioredis';
 import { formatAgentFailure } from './core/agent-failure.js';
 import { createAsyncMutex } from './core/async-mutex.js';
 import { describeChatFallback, skillsWithInertFallback } from './core/backend-fallback.js';
+import type { FugueAccess, ShownReviews } from './core/fugue-review.js';
 import {
   type ServiceModelSelections,
   resolveModelSelection,
@@ -34,9 +36,11 @@ import type { SkillWatcher } from './infra/skill-watcher.js';
 import type { TelegramAdapter } from './infra/telegram.js';
 import type { createTelegramAdapter } from './infra/telegram.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
+import type { FugueReviews } from './orchestration/fugue-reviews.js';
 import type { MailSearch } from './orchestration/mail-handler.js';
 import { routeMessage } from './orchestration/message-router.js';
 import type { handlePodcastJob } from './orchestration/podcast-handler.js';
+import { type Polling, startPolling } from './orchestration/polling.js';
 import type {
   handleRecurringReminderJob,
   handleReminderJob,
@@ -79,6 +83,7 @@ export type BootstrapDeps = {
   readonly handlePodcastJobFn?: typeof handlePodcastJob;
   readonly createSessionStoreFn?: (redis: RedisConnection) => SessionStoreHandle;
   readonly createQuotaTrackerFn?: (redis: RedisConnection) => QuotaTrackerHandle;
+  readonly createShownReviewsFn?: () => ShownReviews;
 };
 
 // ─── Wiring types ─────────────────────────────────────────────────────────────
@@ -124,6 +129,9 @@ type AgentRuntime = {
 type RedisStores = {
   readonly sessionStore: SessionStore;
   readonly quotaTracker: QuotaTracker;
+  /** Undefined when no Fugue host is configured. */
+  /** The configured Fugue host and what is shown of it. */
+  readonly fugue: { readonly access: FugueAccess; readonly shown: ShownReviews } | undefined;
   readonly disconnect: () => Promise<void>;
 };
 
@@ -143,6 +151,8 @@ type NotebookLMConfig = Pick<
 type Components = {
   /** Undefined when no Gmail OAuth client is configured. */
   readonly searchMail: MailSearch | undefined;
+  /** Undefined when no Fugue host is configured. */
+  readonly fugueReviews: FugueReviews | undefined;
   readonly telegram: TelegramAdapter;
   readonly queues: Queues;
   readonly sessionStore: SessionStore;
@@ -193,8 +203,8 @@ export async function bootstrap(injected: BootstrapDeps = {}): Promise<() => Pro
   const notebookHandlers = await createNotebookJobHandlers(config, components, agents, jobs);
   const workers = createJobWorkers(config, components, agents, jobs, notebookHandlers);
   routeTelegramMessages(config, components);
-  await startServices(config, components, workers);
-  return superviseProcess(() => stopServices(components, workers), fatal);
+  const polling = await startServices(config, components, workers);
+  return superviseProcess(() => stopServices(components, workers, polling), fatal);
 }
 
 // ─── Dependency resolution ───────────────────────────────────────────────────
@@ -403,11 +413,20 @@ type ComponentConfig = NotebookLMConfig &
   MailConfig &
   Pick<
     AppConfig,
-    'telegramToken' | 'authorizedUserIds' | 'redisHost' | 'redisPort' | 'skillsDir' | 'agentBackend'
+    | 'fugue'
+    | 'telegramToken'
+    | 'authorizedUserIds'
+    | 'redisHost'
+    | 'redisPort'
+    | 'skillsDir'
+    | 'agentBackend'
   >;
 type InjectedComponents = Pick<
   BootstrapDeps,
-  'createSessionStoreFn' | 'createQuotaTrackerFn' | 'createNotebookLMAdapterFn'
+  | 'createSessionStoreFn'
+  | 'createQuotaTrackerFn'
+  | 'createShownReviewsFn'
+  | 'createNotebookLMAdapterFn'
 >;
 
 async function buildComponents(
@@ -423,7 +442,7 @@ async function buildComponents(
     onFatalError,
   });
   const queues = factories.createQueuesFn(connection);
-  const redisStores = await openRedisStores(injected, connection, config.agentBackend);
+  const redisStores = await openRedisStores(injected, connection, config);
   console.info('[main] Session store created');
   const skillWatcher = factories.createSkillWatcherFn(config.skillsDir);
   const scheduler = factories.createSchedulerFn(
@@ -442,7 +461,36 @@ async function buildComponents(
     scheduler,
     notebookLM: lazyNotebookLM(config, injected.createNotebookLMAdapterFn ?? loadNotebookLMAdapter),
     searchMail: await mailSearch(config),
+    fugueReviews: await fugueReviewsIn(telegram, redisStores.fugue, config),
   };
+}
+
+/** The reviews of the configured Fugue host, shown to every authorized user in their private chat. */
+async function fugueReviewsIn(
+  telegram: TelegramAdapter,
+  fugue: RedisStores['fugue'],
+  config: Pick<AppConfig, 'authorizedUserIds' | 'timezone'>,
+): Promise<FugueReviews | undefined> {
+  if (fugue === undefined) {
+    console.info('[main] Fugue reviews: off (FUGUE_URL and FUGUE_TOKEN not set)');
+    return undefined;
+  }
+  const [{ createFugueClient }, { createFugueReviews }, { reviewTokenFrom }] = await Promise.all([
+    import('./infra/fugue-client.js'),
+    import('./orchestration/fugue-reviews.js'),
+    import('./core/fugue-review.js'),
+  ]);
+  const reviews = createFugueReviews({
+    fugue: createFugueClient(fugue.access),
+    shown: fugue.shown,
+    telegram,
+    chatIds: config.authorizedUserIds,
+    newToken: () => reviewTokenFrom(randomBytes(12).toString('base64url')),
+    timeZone: config.timezone,
+  });
+  telegram.onButtonPressed(reviews.press);
+  console.info(`[main] Fugue reviews: on (${fugue.access.url})`);
+  return reviews;
 }
 
 type MailConfig = Pick<AppConfig, 'gmailClient' | 'agentContainment' | 'timezone'>;
@@ -488,22 +536,26 @@ function parseAuthorizedUserIds(rawIds: readonly number[]): TelegramUserId[] {
 }
 
 /**
- * Production shares one ioredis connection between the session store and the quota
- * tracker. Its SharedRedis handle opens it only for a store whose factory is not
+ * Production shares one ioredis connection between the session store, the quota
+ * tracker and the shown Fugue reviews. Its SharedRedis handle opens it only for a store whose factory is not
  * injected, and closes it once at shutdown. An injected store brings its own disconnect.
  */
 async function openRedisStores(
-  injected: Pick<BootstrapDeps, 'createSessionStoreFn' | 'createQuotaTrackerFn'>,
+  injected: Omit<InjectedComponents, 'createNotebookLMAdapterFn'>,
   connection: RedisConnection,
-  backend: AppConfig['agentBackend'],
+  { agentBackend, fugue: access }: Pick<AppConfig, 'agentBackend' | 'fugue'>,
 ): Promise<RedisStores> {
   const redis = sharedRedis(() => connectRedis(connection));
   const injectedSession = injected.createSessionStoreFn?.(connection);
   const injectedQuota = injected.createQuotaTrackerFn?.(connection);
   return {
     sessionStore:
-      injectedSession?.sessionStore ?? (await sessionStoreOn(await redis.client(), backend)),
+      injectedSession?.sessionStore ?? (await sessionStoreOn(await redis.client(), agentBackend)),
     quotaTracker: injectedQuota?.tracker ?? (await quotaTrackerOn(await redis.client())),
+    fugue: access && {
+      access,
+      shown: injected.createShownReviewsFn?.() ?? (await shownReviewsOn(await redis.client())),
+    },
     disconnect: async () => {
       await Promise.all([
         injectedSession?.disconnect(),
@@ -532,6 +584,11 @@ async function sessionStoreOn(
     eval: (script, numberOfKeys, ...args) => redis.eval(script, numberOfKeys, ...args),
   };
   return createSessionStore(client, backend);
+}
+
+async function shownReviewsOn(redis: Redis): Promise<ShownReviews> {
+  const { createShownReviews } = await import('./infra/shown-reviews.js');
+  return createShownReviews(redis);
 }
 
 async function quotaTrackerOn(redis: Redis): Promise<QuotaTracker> {
@@ -614,7 +671,7 @@ function lazyNotebookLM(config: NotebookLMConfig, create: CreateNotebookLMAdapte
       return creation;
     },
     dispose: async () => {
-      // A failed creation already rejected the job that awaited it, and left nothing to dispose.
+      // unread-failure: a failed creation already rejected the job that awaited it, and left nothing to dispose
       const adapter = await creation?.catch(() => null);
       await adapter?.dispose();
     },
@@ -779,11 +836,16 @@ function routeTelegramMessages(
   );
 }
 
+/** How often Fugue is asked for its open reviews, counted from the end of the last round. */
+const FUGUE_POLL_MS = 5_000;
+
+/** Returns the polling of Fugue, when one is configured. */
 async function startServices(
   config: Pick<AppConfig, 'authorizedUserIds'>,
-  { skillWatcher, telegram }: Pick<Components, 'skillWatcher' | 'telegram'>,
+  components: Pick<Components, 'skillWatcher' | 'telegram' | 'fugueReviews'>,
   workers: Workers,
-): Promise<void> {
+): Promise<Polling | undefined> {
+  const { skillWatcher, telegram, fugueReviews } = components;
   await loadSkillRegistry(skillWatcher);
 
   // Accepted chat jobs are durable work and survive process restarts. Never
@@ -797,6 +859,7 @@ async function startServices(
   await telegram.start();
   announceRestart(telegram, config.authorizedUserIds);
   console.info('[main] Agent started');
+  return fugueReviews && startPolling('fugue-reviews', fugueReviews.round, FUGUE_POLL_MS);
 }
 
 /**
@@ -834,9 +897,15 @@ async function stopServices(
     'scheduler' | 'skillWatcher' | 'telegram' | 'queues' | 'disconnectRedis' | 'notebookLM'
   >,
   workers: Workers,
+  polling: Polling | undefined,
 ): Promise<void> {
   const { scheduler, skillWatcher, telegram, queues } = components;
-  await Promise.all([Promise.resolve(scheduler.stop()), skillWatcher.stop(), telegram.stop()]);
+  await Promise.all([
+    Promise.resolve(scheduler.stop()),
+    skillWatcher.stop(),
+    telegram.stop(),
+    polling?.stop(),
+  ]);
   await workers.stop();
   await Promise.all([
     queues.chat.close(),

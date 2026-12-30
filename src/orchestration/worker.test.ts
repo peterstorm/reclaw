@@ -207,6 +207,7 @@ describe('createWorkers', () => {
       sendChunkedMessage: vi.fn().mockResolvedValue(undefined),
       onMessage: vi.fn(),
       onStopPressed: vi.fn(),
+      onButtonPressed: vi.fn(),
     };
     mockSessionStore = {
       getCurrent: vi.fn().mockResolvedValue({

@@ -82,6 +82,7 @@ const makeTelegram = (): TelegramAdapter => {
     }),
     onMessage: vi.fn(),
     onStopPressed: vi.fn(),
+    onButtonPressed: vi.fn(),
   };
 };
 

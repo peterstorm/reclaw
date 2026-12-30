@@ -215,6 +215,32 @@ describe('loadConfig', () => {
     expect(config).toEqual({ ok: false, error: expect.stringContaining('set both or neither') });
   });
 
+  describe('FUGUE_URL and FUGUE_TOKEN', () => {
+    const fugueOf = (env: Record<string, string>) => {
+      const config = loadConfig({ ...VALID_ENV, ...env });
+      return config.ok ? config.value.fugue : config.error;
+    };
+
+    it('takes both, without the space around them', () => {
+      expect(fugueOf({ FUGUE_URL: 'https://fugue.example', FUGUE_TOKEN: ' fgt_x ' })).toEqual({
+        url: 'https://fugue.example',
+        token: 'fgt_x',
+      });
+    });
+
+    it('refuses an unsafe address, and does not repeat the token', () => {
+      const refused = fugueOf({ FUGUE_URL: 'http://fugue.example', FUGUE_TOKEN: 'fgt_x' });
+      expect(refused).toContain('FUGUE_URL must be https://host');
+      expect(refused).not.toContain('fgt_x');
+    });
+
+    it('is off without both, and refuses one without the other', () => {
+      expect(fugueOf({})).toBeUndefined();
+      expect(fugueOf({ FUGUE_URL: 'https://fugue.example' })).toContain('set both or neither');
+      expect(fugueOf({ FUGUE_TOKEN: 'fgt_x' })).toContain('set both or neither');
+    });
+  });
+
   it('parses NOTEBOOKLM_AUTH_TOKEN', () => {
     const result = loadConfig({ ...VALID_ENV, NOTEBOOKLM_AUTH_TOKEN: 'my-auth-token' });
     expect(result.ok).toBe(true);

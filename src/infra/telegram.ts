@@ -32,10 +32,15 @@ export type TelegramAdapter = TelegramSender & {
   readonly onMessage: (handler: IncomingHandler) => void;
   /** Receive the user's presses of a turn's stop button (one handler; a later call replaces it). */
   readonly onStopPressed: (handler: StopPressHandler) => void;
+  /** Receive the user's presses of every other button (one handler; a later call replaces it). */
+  readonly onButtonPressed: (handler: ButtonPressHandler) => void;
 };
 
 /** End turn `turnId` in `chatId`; false when no such turn is running (it already finished). */
 export type StopPressHandler = (chatId: number, turnId: TurnId) => boolean;
+
+/** The toast that answers a press; undefined when the button is not the handler's. */
+export type ButtonPressHandler = (chatId: number, data: string) => Promise<string | undefined>;
 
 // ─── Polling lifecycle ────────────────────────────────────────────────────────
 
@@ -65,6 +70,7 @@ function createPollingLifecycle(
     if (gate.hasFailed()) {
       // The failed update must remain unconfirmed. Rethrowing from bot.catch
       // stops polling naturally; bot.stop() would explicitly acknowledge it.
+      // unread-failure: the catch in `start` has already reported it
       await pollingPromise?.catch(() => {});
       return;
     }
@@ -107,6 +113,7 @@ export function createTelegramAdapter(config: {
   const { updates, lifecycle } = createIngressGate();
   const sender = createTelegramSender(bot.api);
   let onStopPressed: StopPressHandler = () => false;
+  let onButtonPressed: ButtonPressHandler = async () => undefined;
 
   // grammY otherwise considers a middleware error handled and advances its
   // getUpdates offset. Rethrowing stops polling before the failed update is
@@ -126,6 +133,7 @@ export function createTelegramAdapter(config: {
     pdfTextExtractor: config.pdfTextExtractor,
     sendMessage: sender.sendMessage,
     stopTurn: (chatId, turnId) => onStopPressed(chatId, turnId),
+    pressButton: (chatId, data) => onButtonPressed(chatId, data),
   });
 
   return {
@@ -134,6 +142,9 @@ export function createTelegramAdapter(config: {
     onMessage: lifecycle.setHandler,
     onStopPressed: (handler) => {
       onStopPressed = handler;
+    },
+    onButtonPressed: (handler) => {
+      onButtonPressed = handler;
     },
   };
 }

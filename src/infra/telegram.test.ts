@@ -380,6 +380,18 @@ describe('onMessage handler — authorization (FR-003 / NFR-010)', () => {
   });
 });
 
+describe('onButtonPressed handler', () => {
+  it('gets the press of a button that is not a stop button, and its toast answers it', async () => {
+    const handler = vi.fn().mockResolvedValue('Approved.');
+    makeAdapter().onButtonPressed(handler);
+    const answerCallbackQuery = vi.fn().mockResolvedValue(true);
+    const callbackQuery = { from: { id: 123456 }, message: { chat: { id: 7 } }, data: 'other:1' };
+    await capturedHandlers['callback_query:data']?.({ callbackQuery, answerCallbackQuery });
+    expect(handler).toHaveBeenCalledWith(7, 'other:1');
+    expect(answerCallbackQuery).toHaveBeenCalledWith({ text: 'Approved.' });
+  });
+});
+
 describe('sendChunkedMessage (FR-013)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -48,7 +48,8 @@ Reclaw is a single Bun process (`bun src/main.ts`) running as a systemd `--user`
 5. **Skill watcher** — `chokidar` on `workspace/skills/*.yaml` → emits a `SkillRegistry` (`src/infra/skill-watcher.ts`).
 6. **Cron scheduler** — reconciles registry → arms `setTimeout` per skill cron, enqueues a `ScheduledJob` when fired (`src/orchestration/scheduler.ts`).
 7. **Workers** — one BullMQ `Worker` per queue, all `concurrency: 1`, each wrapping a typed handler.
-8. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
+8. **Fugue reviews** — when configured, asks a Fugue host every five seconds which reviews wait, shows them with Approve and Reject, and sends the decision back (`src/orchestration/fugue-reviews.ts`).
+9. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
 
 Two design rules to keep in mind:
 
@@ -387,7 +388,7 @@ construct inert workers → skillWatcher.start() → skillWatcher.ready()
 
 ## Other Redis-resident state
 
-Beyond BullMQ keys (`bull:*`), reclaw stores three other classes of data directly on the shared Redis:
+Beyond BullMQ keys (`bull:*`), reclaw stores four other classes of data directly on the shared Redis:
 
 ### Conversation lineage — `reclaw-session-<chatId>`
 
@@ -420,6 +421,10 @@ Daily counter of NotebookLM chat operations. `INCRBY` for atomic increments, 25-
 redis-cli -p 6381 get "reclaw:nblm-quota:$(date -u +%Y-%m-%d)"
 ```
 
+### Shown Fugue reviews — `reclaw:fugue-reviews`
+
+A hash with one entry for each Fugue review in the chat, by the token its buttons carry: which run and gate, the text, the messages, and what was decided. An entry is written before the first message is sent and removed when the run has ended, so a restart does not forget a review (ADR 0027).
+
 ### Key reference (everything reclaw writes to Redis)
 
 | Key pattern                                  | Purpose                                  | Owner                        |
@@ -428,6 +433,7 @@ redis-cli -p 6381 get "reclaw:nblm-quota:$(date -u +%Y-%m-%d)"
 | `reclaw:sched-fired:<jobId>`                 | Scheduled-job idempotency marker         | `infra/queue.ts`             |
 | `reclaw:sched-completed:<jobId>`             | Scheduled-job dependency resolution      | `infra/queue.ts`             |
 | `reclaw:nblm-quota:<YYYY-MM-DD>`             | Daily NotebookLM usage counter           | `infra/quota-tracker.ts`     |
+| `reclaw:fugue-reviews`                       | Fugue reviews in the chat                | `infra/shown-reviews.ts`     |
 | `reclaw-session-<chatId>`                    | Versioned conversation lineage            | `infra/session-store.ts`     |
 | `reclaw-conversation-mutation-<chatId>-*`     | Idempotent generation transition          | `infra/session-store.ts`     |
 | `reclaw-msg-conversation-<chatId>-<messageId>` | Scoped backend/session reply reference   | `infra/session-store.ts`     |
@@ -535,6 +541,7 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `NOTEBOOKLM_AUTH_TOKEN` + `NOTEBOOKLM_COOKIES` | optional   | Token-based NotebookLM auth                            |
 | `GOOGLE_EMAIL` + `GOOGLE_PASSWORD`             | optional   | Fallback NotebookLM auto-login                         |
 | `GMAIL_CLIENT_ID` + `GMAIL_CLIENT_SECRET`      | optional   | OAuth client for `/mail` (read-only Gmail). `/mail` is off without them; setting only one stops startup. Log in with `bun scripts/gmail-login.ts`; Google ends the login after 7 days while the app is in "Testing" mode. ADR 0018 |
+| `FUGUE_URL` + `FUGUE_TOKEN`      | optional               | A [Fugue](https://github.com/peterstorm/fugue) host (0.27.0 or later, with `HITL_REVIEWS_VIA_API=true`) whose reviews are shown in the chat, and a **team** token for it. The URL is `https://`, or `http://` on this machine. Setting only one stops startup. ADR 0027 |
 | `GEMINI_API_KEY`                 | optional               | Used by research LLM adapter                           |
 | `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude` or `pi`             |
 | `RECLAW_CLAUDE_MODEL`           | unset                  | `claude --model` for every Claude run that names no model of its own (chat, skills, research); unset means the Claude CLI default, which your interactive `/model` changes |
@@ -632,6 +639,7 @@ src/
     permissions.ts            # backend-neutral tool policy
     agent-environment.ts      # closed subprocess environment + skill grant policy
     vault-path.ts             # branded, strict vault-relative path parser
+    fugue-review.ts           # Fugue's answers, the review message, and what it says next (ADR 0027)
     error-message.ts          # message of any thrown value, shared by adapters
     is-record.ts              # unknown → readable-object guard for parsing wire and thrown values
     ...
@@ -655,6 +663,8 @@ src/
     skill-watcher.ts          # chokidar on skills/*.yaml + per-file debounce/ready settle tracker
     agent-backends/           # claude + pi backends behind one runner (spawn, parse, stream)
     notebooklm-client.ts      # research/podcast adapter
+    fugue-client.ts           # reads the reviews of a Fugue host and sends decisions (ADR 0027)
+    shown-reviews.ts          # Redis hash with the Fugue reviews in the chat
     gmail-client.ts           # read-only Gmail: token renewal, search, read one (ADR 0018)
     gmail-login-store.ts      # the 0600 login file scripts/gmail-login.ts writes
     isolated-model.ts         # Claude runs without tools, MCP, hooks or transcript, for untrusted text
@@ -677,6 +687,8 @@ src/
   orchestration/              # glue between infra + core
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
+    fugue-reviews.ts          # shows Fugue's open reviews, sends decisions, follows the runs (ADR 0027)
+    polling.ts                # one thing over and over, without overlap, until stopped
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
     grocery-sync.ts           # reads new store receipts into the grocery ledger
