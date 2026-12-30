@@ -8,9 +8,12 @@ import { BANK_LEDGER_PATH, openBankLedger } from '../../src/infra/bank-ledger.js
 import { enableBankingGateway, loadEnableBankingApp } from '../../src/infra/enable-banking.js';
 import { runScheduledSync } from '../../src/orchestration/bank-sync.js';
 
-export const run = async ({ now }: ScriptContext): Promise<ScriptOutcome> =>
-  runScheduledSync({
-    ledger: openBankLedger(BANK_LEDGER_PATH),
-    gateway: enableBankingGateway(await loadEnableBankingApp(), { fetch, now }),
-    now,
-  });
+export const run = async ({ now }: ScriptContext): Promise<ScriptOutcome> => {
+  const gateway = enableBankingGateway(await loadEnableBankingApp(), { fetch, now });
+  const ledger = openBankLedger(BANK_LEDGER_PATH);
+  try {
+    return await runScheduledSync({ ledger, gateway, now });
+  } finally {
+    ledger.close();
+  }
+};

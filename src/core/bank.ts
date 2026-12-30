@@ -9,7 +9,9 @@
 
 import { match } from 'ts-pattern';
 import { z } from 'zod';
+import { localDate } from './clock.js';
 import { MS_PER_DAY, MS_PER_HOUR } from './credential-health.js';
+import { type IsoDate, isoDateSchema } from './iso-date.js';
 import { hash53Hex } from './short-hash.js';
 import { type Result, err, ok } from './types.js';
 
@@ -19,9 +21,12 @@ import { type Result, err, ok } from './types.js';
 export type Bank = {
   readonly name: string;
   readonly country: string;
-  /** The longest consent the bank accepts (`maximum_consent_validity` in GET /aspsps). */
+  /** The longest consent the bank accepts, in days (`maximum_consent_validity` in GET /aspsps is in seconds). */
   readonly consentDays: number;
 };
+
+/** The bank's own day: what "today" means for a balance and for a sync. */
+export const BANK_TIME_ZONE = 'Europe/Copenhagen';
 
 export const JYSKE_BANK: Bank = { name: 'Jyske Bank', country: 'DK', consentDays: 180 };
 
@@ -92,8 +97,10 @@ export const parseBody = <S extends z.ZodTypeAny>(
 
 // ─── Amounts ──────────────────────────────────────────────────────────────────
 
+type AmountError = 'not a decimal number' | 'more than two decimals' | 'too large';
+
 /** `"1234.5"` → 123450. Refuses what hundredths cannot hold exactly. */
-export const parseAmount = (raw: string): Result<number, string> => {
+export const parseAmount = (raw: string): Result<number, AmountError> => {
   const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw);
   if (parts === null) return err('not a decimal number');
   const [, sign, whole = '', decimals = ''] = parts;
@@ -195,19 +202,49 @@ export const authorizationSchema = z.object({ url: z.string().url() });
 
 type Callback = { readonly code: string; readonly state: string };
 
+type CallbackError =
+  | { readonly kind: 'not-an-address' }
+  | { readonly kind: 'not-approved'; readonly reason: string }
+  | { readonly kind: 'incomplete-address' };
+
+/** Why a pasted address did not become a consent. */
+export type LinkError =
+  | CallbackError
+  /** Someone else's callback would connect their account here. */
+  | { readonly kind: 'unknown-link' }
+  | { readonly kind: 'no-accounts' }
+  | { readonly kind: 'bank'; readonly error: BankError };
+
 /** Read the address the user copied after approving. */
-export const parseCallback = (pasted: string): Result<Callback, string> => {
+export const parseCallback = (pasted: string): Result<Callback, CallbackError> => {
   const text = pasted.trim();
-  if (!URL.canParse(text)) return err('that is not a web address: copy the whole address bar');
+  if (!URL.canParse(text)) return err({ kind: 'not-an-address' });
   const params = new URL(text).searchParams;
   const refusal = params.get('error');
-  if (refusal !== null) return err(`the approval did not go through: ${refusal}`);
+  if (refusal !== null) return err({ kind: 'not-approved', reason: refusal });
   const code = params.get('code');
   const state = params.get('state');
-  return code && state
-    ? ok({ code, state })
-    : err('the address has no code and state: copy the whole address bar');
+  return code && state ? ok({ code, state }) : err({ kind: 'incomplete-address' });
 };
+
+export const describeLinkError = (error: LinkError): string =>
+  match(error)
+    .with({ kind: 'not-an-address' }, () => 'that is not a web address: copy the whole address bar')
+    .with({ kind: 'not-approved' }, ({ reason }) => `the approval did not go through: ${reason}`)
+    .with(
+      { kind: 'incomplete-address' },
+      () => 'the address has no code and state: copy the whole address bar',
+    )
+    .with(
+      { kind: 'unknown-link' },
+      () => 'this address does not belong to a link made here, or it was already used',
+    )
+    .with(
+      { kind: 'no-accounts' },
+      () => 'the bank approved, but no account is linked to the app in the control panel',
+    )
+    .with({ kind: 'bank' }, (e) => describeBankError(e.error))
+    .exhaustive();
 
 // ─── Balances ─────────────────────────────────────────────────────────────────
 
@@ -245,10 +282,7 @@ export const transactionPageSchema = z.object({
   continuation_key: z.string().nullish(),
 });
 
-const day = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .nullish();
+const day = isoDateSchema.nullish();
 const party = z.object({ name: z.string().nullish() }).nullish();
 
 const transactionSchema = z.object({
@@ -281,10 +315,24 @@ const rowId = (row: unknown): string => {
   return parsed.success ? parsed.data.entry_reference : hash53Hex(JSON.stringify(row));
 };
 
-/** `null`: a cancelled or rejected row, which moved no money. */
-const readRow = (row: unknown, today: string): Result<BankTransaction | null, string> => {
+/** What makes a row the same transaction in the next fetch. */
+type RowIdentity = { readonly kind: 'reference' | 'content'; readonly value: string };
+
+/** The number stands before the bank's own text, which therefore cannot imitate it. */
+const keyOf = ({ kind, value }: RowIdentity, occurrence: number): string => {
+  if (kind === 'reference') return `ref:${value}`;
+  return occurrence === 1 ? `text:${value}` : `text#${occurrence}:${value}`;
+};
+
+type ReadRow = {
+  readonly identity: RowIdentity;
+  readonly facts: Omit<BankTransaction, 'key'>;
+};
+
+/** `null`: a cancelled or rejected row, which moved no money. The error names the fields. */
+const readRow = (row: unknown, today: string): Result<ReadRow | null, readonly string[]> => {
   const parsed = transactionSchema.safeParse(row);
-  if (!parsed.success) return err(issuesOf(parsed.error).join(', '));
+  if (!parsed.success) return err(issuesOf(parsed.error));
   const wire = parsed.data;
   if (wire.status === 'CNCL' || wire.status === 'RJCT') return ok(null);
 
@@ -293,32 +341,35 @@ const readRow = (row: unknown, today: string): Result<BankTransaction | null, st
   const state = wire.status === 'BOOK' ? 'booked' : 'pending';
   const known = wire.booking_date ?? wire.value_date ?? wire.transaction_date;
   const date = known ?? (state === 'pending' ? today : null);
-  if (date === null) return err('booked without a date');
+  if (date === null) return err(['booked without a date']);
 
   const hundredths = outgoing && size !== 0 ? -size : size;
   const counterparty = (outgoing ? wire.creditor : wire.debtor)?.name?.trim() || null;
   const text = (wire.remittance_information ?? []).join(' ').replace(/\s+/g, ' ').trim();
   // A bank reference is not promised to be unique on its own; with the date and amount, which a
   // booked transaction never changes, two transactions cannot replace each other.
-  const facts = `${date}|${hundredths}|${wire.transaction_amount.currency}`;
+  const money = `${date}|${hundredths}|${wire.transaction_amount.currency}`;
   return ok({
-    key: wire.entry_reference
-      ? `ref:${wire.entry_reference}|${facts}`
-      : `text:${facts}|${counterparty ?? ''}|${text}`,
-    state,
-    date,
-    hundredths,
-    currency: wire.transaction_amount.currency,
-    counterparty,
-    text,
-    mcc: wire.merchant_category_code ?? null,
+    identity: wire.entry_reference
+      ? { kind: 'reference', value: `${wire.entry_reference}|${money}` }
+      : { kind: 'content', value: `${money}|${counterparty ?? ''}|${text}` },
+    facts: {
+      state,
+      date,
+      hundredths,
+      currency: wire.transaction_amount.currency,
+      counterparty,
+      text,
+      mcc: wire.merchant_category_code ?? null,
+    },
   });
 };
 
 /**
  * Read one complete fetch. Cancelled and rejected rows moved no money and are left out.
- * Two rows with one bank reference are the same transaction. Without a reference, equal rows
- * are two equal purchases and are numbered; a fetch covers whole days, so the numbers hold.
+ * Two rows of one state with the same bank reference, date, amount and currency are the same
+ * transaction. Without a reference, equal rows are two equal purchases and are numbered; a fetch
+ * covers whole days, so the numbers hold.
  */
 export const readTransactions = (rows: readonly unknown[], today: string): ReadTransactions => {
   const seen = new Map<string, number>();
@@ -326,15 +377,18 @@ export const readTransactions = (rows: readonly unknown[], today: string): ReadT
   const unreadable: string[] = [];
   for (const row of rows) {
     const result = readRow(row, today);
-    if (!result.ok) unreadable.push(`row ${rowId(row)}: ${result.error}`);
-    const transaction = result.ok ? result.value : null;
-    if (transaction === null) continue;
-    const slot = `${transaction.state}|${transaction.key}`;
-    const earlier = seen.get(slot) ?? 0;
-    seen.set(slot, earlier + 1);
-    if (earlier > 0 && transaction.key.startsWith('ref:')) continue;
-    const key = earlier === 0 ? transaction.key : `${transaction.key}#${earlier + 1}`;
-    transactions.push({ transaction: { ...transaction, key }, raw: JSON.stringify(row) });
+    if (!result.ok) {
+      unreadable.push(`row ${rowId(row)}: ${result.error.join(', ')}`);
+      continue;
+    }
+    if (result.value === null) continue;
+    const { identity, facts } = result.value;
+    const slot = `${facts.state}|${keyOf(identity, 1)}`;
+    const occurrence = (seen.get(slot) ?? 0) + 1;
+    seen.set(slot, occurrence);
+    if (occurrence > 1 && identity.kind === 'reference') continue;
+    const key = keyOf(identity, occurrence);
+    transactions.push({ transaction: { key, ...facts }, raw: JSON.stringify(row) });
   }
   return { transactions, unreadable };
 };
@@ -350,17 +404,30 @@ const OVERLAP_DAYS = 10;
 /** Past this gap a dated request nears the 90-day limit, so ask for all there is. */
 const LONGEST_GAP_DAYS = 75;
 
-export const fetchWindow = (
-  account: { readonly historyDue: boolean; readonly syncedAt: Date | null },
-  now: Date,
-): FetchWindow => {
-  if (account.historyDue || account.syncedAt === null) return { kind: 'history' };
-  if (now.getTime() - account.syncedAt.getTime() > LONGEST_GAP_DAYS * MS_PER_DAY) {
-    return { kind: 'history' };
-  }
-  const from = new Date(account.syncedAt.getTime() - OVERLAP_DAYS * MS_PER_DAY);
-  return { kind: 'since', from: from.toISOString().slice(0, 10) };
+/** How far an account has been read under its current consent. */
+export type AccountHistory =
+  | { readonly kind: 'due'; readonly syncedAt: Date | null }
+  | { readonly kind: 'read'; readonly syncedAt: Date };
+
+/**
+ * A sync always ends with a dated read. When history is due it comes first: Jyske's full history
+ * holds booked rows only, and the bills to come are in the dated answer.
+ */
+type FetchPlan = { readonly history: boolean; readonly from: string };
+
+export const fetchPlan = (account: AccountHistory, now: Date): FetchPlan => {
+  const history =
+    account.kind === 'due' ||
+    now.getTime() - account.syncedAt.getTime() > LONGEST_GAP_DAYS * MS_PER_DAY;
+  const last = history ? now : account.syncedAt;
+  const from = new Date(last.getTime() - OVERLAP_DAYS * MS_PER_DAY);
+  return { history, from: from.toISOString().slice(0, 10) };
 };
+
+/** A retry must not spend the bank's limit of about four unattended reads a day. */
+export const readToday = (account: AccountHistory, now: Date): boolean =>
+  account.kind === 'read' &&
+  localDate(account.syncedAt, BANK_TIME_ZONE) === localDate(now, BANK_TIME_ZONE);
 
 // ─── What the user is told ────────────────────────────────────────────────────
 
@@ -371,7 +438,17 @@ export type AccountSync =
       readonly added: number;
       readonly unreadable: readonly string[];
     }
-  | { readonly kind: 'failed'; readonly label: string; readonly error: BankError };
+  | {
+      readonly kind: 'failed';
+      readonly label: string;
+      readonly error: BankError;
+      /** Of the history read, when that succeeded before the failure. */
+      readonly unreadable: readonly string[];
+    }
+  /** The current consent leaves the account out, or the bank lets nothing be fetched for it. */
+  | { readonly kind: 'not-covered'; readonly label: string };
+
+type UnreadableRows = { readonly label: string; readonly rows: readonly string[] };
 
 type ConsentTerm = { readonly bankName: string; readonly validUntil: Date };
 
@@ -391,10 +468,14 @@ export const consentReminder = (consent: ConsentTerm, now: Date): string | null 
     : null;
 };
 
-/** The scheduled run's message: silence means every account was read in full. */
+/**
+ * The scheduled run's message: consent reminders, an early withdrawal, and the rows found unreadable
+ * today. Null does not mean every account was read: the caller throws for other failures.
+ */
 export const syncMessage = (
   consents: readonly ConsentTerm[],
   results: readonly AccountSync[],
+  unreadableToday: readonly UnreadableRows[],
   now: Date,
 ): string | null => {
   const reminders = consents.flatMap((consent) => consentReminder(consent, now) ?? []);
@@ -404,11 +485,9 @@ export const syncMessage = (
     results.some((r) => r.kind === 'failed' && r.error.kind === 'consent-ended')
       ? [`🏦 The bank ended the access early. ${RELINK}`]
       : [];
-  const unreadable = results.flatMap((r) =>
-    r.kind === 'synced' && r.unreadable.length > 0
-      ? [
-          `🏦 ${r.label}: ${r.unreadable.length} transactions could not be read and are missing (${r.unreadable[0]}).`,
-        ]
+  const unreadable = unreadableToday.flatMap(({ label, rows }) =>
+    rows.length > 0
+      ? [`🏦 ${label}: ${rows.length} transactions could not be read and are missing (${rows[0]}).`]
       : [],
   );
   const lines = [...reminders, ...withdrawn, ...unreadable];
@@ -452,14 +531,65 @@ export const ownTransfers = (
 
 /**
  * What a transaction is called in an answer. Whoever sends money writes the text and the name,
- * so an incoming payment's words are withheld from an agent that has a shell (ADR 0020).
+ * so an incoming payment's words are withheld from an agent that has a shell (ADR 0020). Only money
+ * out shows its words: a row of 0.00 does not say who wrote it.
  */
 export const transactionLabel = (
   transaction: Pick<BankTransaction, 'hundredths' | 'counterparty' | 'text'>,
 ): string =>
-  transaction.hundredths > 0
-    ? '(incoming payment: text withheld)'
-    : (transaction.counterparty ?? (transaction.text || '(no text)'));
+  transaction.hundredths < 0
+    ? (transaction.counterparty ?? (transaction.text || '(no text)'))
+    : '(incoming payment: text withheld)';
+
+type TransactionLine = {
+  readonly date: string;
+  readonly amount: string;
+  readonly what: string;
+  readonly account: string | null;
+  readonly mcc: string | null;
+  readonly pending: boolean;
+  readonly ownTransfer: boolean;
+};
+
+/**
+ * The transactions as an agent may see them. `match` searches what is shown, never the withheld
+ * words: a hit would tell what they say.
+ */
+export const transactionLines = (
+  transactions: readonly LedgerTransaction[],
+  accounts: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly number: string | null;
+  }[],
+  match: string,
+): readonly TransactionLine[] => {
+  const names = new Map(accounts.map((a) => [a.id, accountName(a)]));
+  const own = ownTransfers(transactions);
+  const wanted = match.toLowerCase();
+  return transactions
+    .map((t) => ({
+      date: t.date,
+      amount: formatAmount(t.hundredths, t.currency),
+      what: transactionLabel(t),
+      account: names.get(t.accountId) ?? null,
+      mcc: t.mcc,
+      pending: t.state === 'pending',
+      ownTransfer: own.has(t),
+    }))
+    .filter((line) => line.what.toLowerCase().includes(wanted));
+};
+
+type Period = { readonly from: IsoDate; readonly to: IsoDate };
+export type PeriodError = 'no-start' | 'not-a-day' | 'reversed';
+
+/** The days a question is about, both included. */
+export const parsePeriod = (from: string | undefined, to: string): Result<Period, PeriodError> => {
+  if (from === undefined) return err('no-start');
+  const period = z.object({ from: isoDateSchema, to: isoDateSchema }).safeParse({ from, to });
+  if (!period.success) return err('not-a-day');
+  return period.data.from <= period.data.to ? ok(period.data) : err('reversed');
+};
 
 /** Jyske's marks before a payee: a card purchase (with a number or its date), and Betalingsservice. */
 const CARD_MARK = /^(?:VDK \d{2}\.\d{2}\.\d{2}|VD \d{5}|DK \d{5}) /;
@@ -467,7 +597,8 @@ const DIRECT_DEBIT_MARK = /^BS /;
 
 /**
  * One name for one payee. `VD 00012 SHOP 100 EXAMPLE STREET` and `DK 12345 Shop 200 Sample Road`
- * are both Shop: in a card purchase, a number after the name is the shop and what follows its address.
+ * are both Shop: in a card purchase, the first number after the name is the shop's and an address
+ * follows it, so both are cut.
  */
 export const payeeName = (label: string): string =>
   CARD_MARK.test(label)

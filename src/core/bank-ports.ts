@@ -2,6 +2,7 @@
 // Adapters: src/infra/enable-banking.ts and src/infra/bank-ledger.ts.
 
 import type {
+  AccountHistory,
   Balance,
   Bank,
   BankError,
@@ -36,35 +37,48 @@ export type LedgerAccount = {
   readonly bankName: string;
   readonly label: string;
   readonly number: string | null;
-  readonly historyDue: boolean;
-  readonly syncedAt: Date | null;
+  readonly history: AccountHistory;
 };
 
 type Fetched = {
   readonly read: ReadTransactions;
-  readonly balances: readonly Balance[];
-  /** The local date the balances were read on. */
+  /** The local date of the read. */
   readonly today: string;
 };
 
 export type BankLedger = {
   readonly rememberAuthorization: (state: string, now: Date) => void;
   readonly knowsAuthorization: (state: string) => boolean;
-  /** Replace the bank's consent, forget its authorization, and mark each account's history as due. */
+  /**
+   * Replace the bank's consent, forget its authorization, and mark each account's history as due.
+   * An account the consent leaves out keeps its booked rows; its pending ones would never end.
+   */
   readonly saveConsent: (consent: Consent, state: string) => void;
   readonly consents: () => readonly Omit<Consent, 'accounts'>[];
   readonly accounts: () => readonly LedgerAccount[];
   /** Keep a full-history answer as it came: it may not be available a second time. */
   readonly keepHistory: (accountId: string, rows: readonly unknown[], now: Date) => void;
   /**
-   * Store one complete fetch: booked rows are added or refreshed and never removed, pending rows
-   * are replaced. Returns how many booked transactions were new.
+   * Add the booked rows of a history answer at once, so that a later request that fails cannot lose
+   * them. The account stays due: only `saveSync` completes a sync. Returns how many were new.
    */
-  readonly saveSync: (accountId: string, fetched: Fetched, now: Date) => number;
+  readonly saveHistory: (accountId: string, fetched: Fetched, now: Date) => number;
+  /**
+   * Complete a sync with its dated read: booked rows are added or refreshed and never removed,
+   * pending rows are replaced. Returns how many booked transactions were new.
+   */
+  readonly saveSync: (
+    accountId: string,
+    fetched: Fetched & { readonly balances: readonly Balance[] },
+    now: Date,
+  ) => number;
+  /** Why rows read on this day are missing. Kept, so that a retry can repeat the warning. */
+  readonly unreadable: (accountId: string, today: string) => readonly string[];
   /** Both dates included, oldest first. */
   readonly transactions: (from: string, to: string) => readonly LedgerTransaction[];
   /** The newest stored balances of an account and their date. */
   readonly latestBalances: (
     accountId: string,
   ) => { readonly date: string; readonly balances: readonly Balance[] } | null;
+  readonly close: () => void;
 };

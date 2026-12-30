@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { BankGateway } from '../core/bank-ports.js';
 import { type BankError, type Consent, type FetchWindow, JYSKE_BANK } from '../core/bank.js';
@@ -42,6 +43,9 @@ const consent = (uids: Readonly<Record<string, string>>, sessionId = 'session-1'
   })),
 });
 
+/** A row the parser cannot read. */
+const badRow = row('bad', { booking_date: null });
+
 const callback = (state: string, code = 'code-1'): string =>
   `https://bank.example/callback?code=${code}&state=${state}`;
 
@@ -50,22 +54,30 @@ const setUp = (granted: Consent = consent({ a: 'uid-a' })) => {
   const bank = {
     consent: granted,
     rows: ok<readonly unknown[]>([row('1'), row('2')]) as Result<readonly unknown[], BankError>,
+    /** A failure for `<uid>`, or for one of its calls: `<uid> history`, `since` or `balances`. */
     failing: new Map<string, BankError>(),
+    authorization: ok('https://auth.example/') as Result<string, BankError>,
+    opening: undefined as BankError | undefined,
     asked: [] as { uid: string; window: FetchWindow }[],
     codes: [] as string[],
     now: START,
   };
+  const answer = <T>(uid: string, call: string, given: Result<T, BankError>) => {
+    const failure = bank.failing.get(uid) ?? bank.failing.get(`${uid} ${call}`);
+    return failure === undefined ? given : err(failure);
+  };
   const gateway: BankGateway = {
-    startAuthorization: async (_bank, state) => ok(`https://auth.example/${state}`),
+    startAuthorization: async (_bank, state) =>
+      bank.authorization.ok ? ok(`${bank.authorization.value}${state}`) : bank.authorization,
     openConsent: async (code) => {
       bank.codes.push(code);
-      return ok(bank.consent);
+      return bank.opening === undefined ? ok(bank.consent) : err(bank.opening);
     },
-    balances: async () => ok([{ type: 'CLBD', hundredths: 500000, currency: 'DKK' }]),
+    balances: async (uid) =>
+      answer(uid, 'balances', ok([{ type: 'CLBD', hundredths: 500000, currency: 'DKK' }])),
     transactions: async (uid, window) => {
       bank.asked.push({ uid, window });
-      const failure = bank.failing.get(uid);
-      return failure === undefined ? bank.rows : err(failure);
+      return answer(uid, window.kind, bank.rows);
     },
   };
   const ledger = openBankLedger(':memory:');
@@ -104,11 +116,27 @@ describe('linking the bank', () => {
   it('says so when the app has no linked account', async () => {
     const { ledger, ports } = setUp(consent({}));
     await linkBank(ports, JYSKE_BANK, 'state-1');
-    expect(await acceptConsent(ports, callback('state-1'))).toEqual({
-      ok: false,
-      error: expect.stringContaining('control panel'),
-    });
+    expect(await acceptConsent(ports, callback('state-1'))).toEqual(err({ kind: 'no-accounts' }));
     expect(ledger.consents()).toEqual([]);
+  });
+
+  it('leaves the link open when the bank refuses, so the address can be tried again', async () => {
+    const { bank, ledger, ports } = setUp();
+    bank.opening = { kind: 'unreachable', message: 'timeout' };
+    await linkBank(ports, JYSKE_BANK, 'state-1');
+    expect(await acceptConsent(ports, callback('state-1'))).toEqual(
+      err({ kind: 'bank', error: bank.opening }),
+    );
+    expect(ledger.consents()).toEqual([]);
+    bank.opening = undefined;
+    expect(await acceptConsent(ports, callback('state-1'))).toEqual(ok(1));
+  });
+
+  it('remembers no link that was never started', async () => {
+    const { bank, ledger, ports } = setUp();
+    bank.authorization = err({ kind: 'unreachable', message: 'timeout' });
+    expect(await linkBank(ports, JYSKE_BANK, 'state-1')).toEqual(bank.authorization);
+    expect(ledger.knowsAuthorization('state-1')).toBe(false);
   });
 });
 
@@ -163,6 +191,46 @@ describe('syncing', () => {
     ]);
   });
 
+  it.each(['since', 'balances'])(
+    'keeps the history it read when the %s call after it fails',
+    async (call) => {
+      const { bank, ledger, ports, stored } = setUp();
+      await linkBank(ports, JYSKE_BANK, 'state-1');
+      await acceptConsent(ports, callback('state-1'));
+      bank.rows = ok([row('old', { booking_date: '2024-01-02' }), badRow, row('new')]);
+      bank.failing.set(`uid-a ${call}`, { kind: 'unreachable', message: 'timeout' });
+      expect(await syncBank(ports, 'all')).toEqual([
+        {
+          kind: 'failed',
+          label: 'Account a …DK-a',
+          error: { kind: 'unreachable', message: 'timeout' },
+          unreadable: ['row bad: booked without a date'],
+        },
+      ]);
+      expect(ledger.accounts()[0]?.history).toEqual({ kind: 'due', syncedAt: null });
+
+      // The next day the bank gives only what is recent.
+      bank.failing.clear();
+      bank.now = daysLater(1);
+      bank.rows = ok([row('new')]);
+      bank.asked = [];
+      expect(await syncBank(ports, 'due')).toMatchObject([{ kind: 'synced', added: 0 }]);
+      expect(bank.asked.map(({ window }) => window.kind)).toEqual(['history', 'since']);
+      expect(stored().map((t) => t.counterparty)).toEqual(['Shop old', 'Shop new']);
+      expect(ledger.accounts()[0]?.history).toEqual({ kind: 'read', syncedAt: daysLater(1) });
+    },
+  );
+
+  it('stores no pending row of a history answer, which the dated answer may contradict', async () => {
+    const { bank, ports, stored } = setUp();
+    await linkBank(ports, JYSKE_BANK, 'state-1');
+    await acceptConsent(ports, callback('state-1'));
+    bank.rows = ok([row('9', { status: 'PDNG' })]);
+    bank.failing.set('uid-a since', { kind: 'unreachable', message: 'timeout' });
+    await syncBank(ports, 'all');
+    expect(stored()).toEqual([]);
+  });
+
   it('keeps what it has when the bank gives nothing', async () => {
     const { bank, ports, stored } = await linked();
     bank.rows = ok([]);
@@ -172,11 +240,20 @@ describe('syncing', () => {
 
   it('carries an account over to a new consent, with its history read again', async () => {
     const { bank, ledger, ports, stored } = await linked(consent({ a: 'uid-a', b: 'uid-b' }));
+    bank.rows = ok([row('9', { status: 'PDNG' })]);
+    await syncBank(ports, 'all');
+    expect(stored().filter((t) => t.state === 'pending')).toHaveLength(2);
+    bank.rows = ok([]);
     bank.consent = consent({ a: 'uid-a2' }, 'session-2');
     await linkBank(ports, JYSKE_BANK, 'state-2');
     await acceptConsent(ports, callback('state-2', 'code-2'));
+    // What will happen to b's reservation is no longer known; a's is replaced by the next sync.
+    expect(stored().filter((t) => t.state === 'pending')).toMatchObject([{ accountId: 'a' }]);
     bank.asked = [];
-    await syncBank(ports, 'all');
+    expect(await syncBank(ports, 'all')).toMatchObject([
+      { kind: 'synced' },
+      { kind: 'not-covered', label: 'Account b …DK-b' },
+    ]);
     expect(bank.asked).toEqual([
       { uid: 'uid-a2', window: { kind: 'history' } },
       { uid: 'uid-a2', window: { kind: 'since', from: '2026-12-20' } },
@@ -218,6 +295,34 @@ describe('the daily run', () => {
     expect(bank.asked.map(({ uid }) => uid)).toEqual(['uid-a', 'uid-b', 'uid-a']);
   });
 
+  it('reads the history of a new consent, also when the account was read that day', async () => {
+    const { bank, ports } = await linked();
+    await linkBank(ports, JYSKE_BANK, 'state-2');
+    await acceptConsent(ports, callback('state-2', 'code-2'));
+    bank.asked = [];
+    await runScheduledSync(ports);
+    expect(bank.asked.map(({ window }) => window.kind)).toEqual(['history', 'since']);
+  });
+
+  it('repeats the warning about a missing row until the run that reaches the user', async () => {
+    const { bank, ports } = await linked(consent({ a: 'uid-a', b: 'uid-b' }));
+    bank.now = daysLater(1);
+    bank.rows = ok([badRow]);
+    bank.failing.set('uid-b', { kind: 'unreachable', message: 'timeout' });
+    const warning = 'Account a …DK-a: 1 transactions could not be read';
+    const attempt = runScheduledSync(ports);
+    await expect(attempt).rejects.toThrow('Account b …DK-b: Enable Banking could not');
+    await expect(attempt).rejects.toThrow(warning);
+    bank.failing.clear();
+    bank.rows = ok([]);
+    expect(await runScheduledSync(ports)).toEqual({
+      kind: 'message',
+      text: expect.stringContaining(warning),
+    });
+    bank.now = daysLater(2);
+    expect(await runScheduledSync(ports)).toEqual({ kind: 'silent' });
+  });
+
   it('asks the user when the consent has ended, and does not retry', async () => {
     const { bank, ports } = await linked();
     bank.now = daysLater(1);
@@ -230,11 +335,36 @@ describe('the daily run', () => {
 });
 
 describe('the ledger file', () => {
+  it('keeps a full-history answer as it came, the unreadable rows too', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bank-ledger-'));
+    try {
+      const path = join(dir, 'bank.sqlite');
+      const { bank, ports } = setUp();
+      const ledger = openBankLedger(path);
+      await linkBank({ ...ports, ledger }, JYSKE_BANK, 'state-1');
+      await acceptConsent({ ...ports, ledger }, callback('state-1'));
+      const answer = [row('1'), badRow, 'not a row'];
+      bank.rows = ok(answer);
+      bank.failing.set('uid-a since', { kind: 'unreachable', message: 'timeout' });
+      await syncBank({ ...ports, ledger }, 'all');
+      ledger.close();
+      const db = new DatabaseSync(path, { readOnly: true });
+      const kept = db.prepare('SELECT rows FROM history_answer').all();
+      db.close();
+      expect(kept).toEqual([{ rows: JSON.stringify(answer) }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('is readable by its owner only, and is still there when opened again', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bank-ledger-'));
     try {
       const path = join(dir, 'bank', 'bank.sqlite');
-      openBankLedger(path).rememberAuthorization('state-1', START);
+      const ledger = openBankLedger(path);
+      ledger.rememberAuthorization('state-1', START);
+      ledger.close();
+      expect(() => ledger.accounts()).toThrow();
       expect(statSync(path).mode & 0o777).toBe(0o600);
       expect(statSync(join(dir, 'bank')).mode & 0o777).toBe(0o700);
       expect(openBankLedger(path).knowsAuthorization('state-1')).toBe(true);

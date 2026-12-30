@@ -9,7 +9,8 @@
  *   bun scripts/bank.ts transactions --from YYYY-MM-DD [--to YYYY-MM-DD] [--match TEXT]
  *   bun scripts/bank.ts spending     --from YYYY-MM-DD [--to YYYY-MM-DD]
  *
- * Prints JSON; amounts are text with their currency. Exit 1 with the reason on stderr.
+ * Prints JSON; amounts are text with their currency. Exit 1 with the reason on stderr, or, when an
+ * account could not be synced, in the printed result.
  * The words on an incoming payment are withheld: its sender wrote them (ADR 0020).
  */
 
@@ -17,19 +18,21 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import {
   type AccountSync,
+  BANK_TIME_ZONE,
   JYSKE_BANK,
+  type PeriodError,
   accountName,
   describeBankError,
+  describeLinkError,
   formatAmount,
-  ownTransfers,
+  parsePeriod,
   spendingByPayee,
-  transactionLabel,
+  transactionLines,
 } from '../src/core/bank.js';
 import { localDate } from '../src/core/clock.js';
 import { BANK_LEDGER_PATH, openBankLedger } from '../src/infra/bank-ledger.js';
 import { enableBankingGateway, loadEnableBankingApp } from '../src/infra/enable-banking.js';
 import {
-  BANK_TIME_ZONE,
   type BankPorts,
   acceptConsent,
   linkBank,
@@ -64,16 +67,22 @@ const connect = async (): Promise<BankPorts> => ({
 const printSync = (results: readonly AccountSync[]): void => {
   if (results.length === 0) fail('no linked account to sync');
   print(
-    results.map((r) => (r.kind === 'synced' ? r : { ...r, error: describeBankError(r.error) })),
+    results.map((r) => (r.kind === 'failed' ? { ...r, error: describeBankError(r.error) } : r)),
   );
-  if (results.some((r) => r.kind === 'failed')) process.exitCode = 1;
+  const complete = results.every((r) => r.kind !== 'failed');
+  const anyRead = results.some((r) => r.kind === 'synced');
+  if (!complete || !anyRead) process.exitCode = 1;
 };
 
-const period = (): { readonly from: string; readonly to: string } => {
-  const from = values.from ?? fail('--from YYYY-MM-DD is required');
-  const to = values.to ?? localDate(now(), BANK_TIME_ZONE);
-  const areDays = [from, to].every((value) => /^\d{4}-\d{2}-\d{2}$/.test(value));
-  return areDays ? { from, to } : fail('dates are YYYY-MM-DD');
+const PERIOD_PROBLEM: Record<PeriodError, string> = {
+  'no-start': '--from YYYY-MM-DD is required',
+  'not-a-day': 'dates are YYYY-MM-DD, and the day must exist',
+  reversed: '--from is after --to (without --to, the period ends today)',
+};
+
+const period = () => {
+  const parsed = parsePeriod(values.from, values.to ?? localDate(now(), BANK_TIME_ZONE));
+  return parsed.ok ? parsed.value : fail(PERIOD_PROBLEM[parsed.error]);
 };
 
 /** One entry per command in USAGE. */
@@ -90,7 +99,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     async () => {
       const ports = await connect();
       const accepted = await acceptConsent(ports, address ?? fail(USAGE));
-      if (!accepted.ok) fail(accepted.error);
+      if (!accepted.ok) fail(describeLinkError(accepted.error));
       // Now, not at the next scheduled run: full history may last only an hour.
       printSync(await syncBank(ports, 'all'));
     },
@@ -112,7 +121,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
             account: accountName(account),
             bank: account.bankName,
             covered: account.uid !== null,
-            syncedAt: account.syncedAt,
+            syncedAt: account.history.syncedAt,
             balanceDate: latest?.date ?? null,
             // One line per type, never summed: they are views of the same money.
             balances: (latest?.balances ?? []).map(
@@ -127,23 +136,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     'transactions',
     () => {
       const { from, to } = period();
-      const names = new Map(ledger.accounts().map((a) => [a.id, accountName(a)]));
-      const found = ledger.transactions(from, to);
-      const own = ownTransfers(found);
-      const wanted = (values.match ?? '').toLowerCase();
-      print(
-        found
-          .map((t) => ({
-            date: t.date,
-            amount: formatAmount(t.hundredths, t.currency),
-            what: transactionLabel(t),
-            account: names.get(t.accountId),
-            mcc: t.mcc,
-            pending: t.state === 'pending',
-            ownTransfer: own.has(t),
-          }))
-          .filter((t) => t.what.toLowerCase().includes(wanted)),
-      );
+      print(transactionLines(ledger.transactions(from, to), ledger.accounts(), values.match ?? ''));
     },
   ],
   [

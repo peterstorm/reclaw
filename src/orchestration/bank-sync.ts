@@ -5,14 +5,16 @@
 import type { BankGateway, BankLedger, LedgerAccount } from '../core/bank-ports.js';
 import {
   type AccountSync,
+  BANK_TIME_ZONE,
   type Bank,
   type BankError,
-  type ReadTransactions,
+  type LinkError,
   accountName,
   consentEnd,
   describeBankError,
-  fetchWindow,
+  fetchPlan,
   parseCallback,
+  readToday,
   readTransactions,
   syncMessage,
 } from '../core/bank.js';
@@ -25,9 +27,6 @@ export type BankPorts = {
   readonly ledger: BankLedger;
   readonly now: () => Date;
 };
-
-/** The bank's own day: what "today" means for a balance and for a sync. */
-export const BANK_TIME_ZONE = 'Europe/Copenhagen';
 
 /** Start a consent: the address where the user approves with MitID. `state` ties the answer to it. */
 export const linkBank = async (
@@ -44,19 +43,14 @@ export const linkBank = async (
 export const acceptConsent = async (
   { gateway, ledger }: BankPorts,
   pasted: string,
-): Promise<Result<number, string>> => {
+): Promise<Result<number, LinkError>> => {
   const callback = parseCallback(pasted);
   if (!callback.ok) return callback;
   const { code, state } = callback.value;
-  // Someone else's callback would connect their account here.
-  if (!ledger.knowsAuthorization(state)) {
-    return err('this address does not belong to a link made here, or it was already used');
-  }
+  if (!ledger.knowsAuthorization(state)) return err({ kind: 'unknown-link' });
   const consent = await gateway.openConsent(code);
-  if (!consent.ok) return err(describeBankError(consent.error));
-  if (consent.value.accounts.length === 0) {
-    return err('the bank approved, but no account is linked to the app in the control panel');
-  }
+  if (!consent.ok) return err({ kind: 'bank', error: consent.error });
+  if (consent.value.accounts.length === 0) return err({ kind: 'no-accounts' });
   ledger.saveConsent(consent.value, state);
   return ok(consent.value.accounts.length);
 };
@@ -69,48 +63,55 @@ const syncAccount = async (
   const at = now();
   const today = localDate(at, BANK_TIME_ZONE);
   const label = accountName(account);
-  const recent = fetchWindow({ historyDue: false, syncedAt: at }, at);
-  const window = fetchWindow(account, at);
-  // Jyske's full history holds booked rows only; the bills to come are in the dated answer.
-  const windows = window.kind === 'history' ? [window, recent] : [window];
+  const plan = fetchPlan(account.history, at);
+  const failed = (error: BankError, unreadable: readonly string[]): AccountSync => ({
+    kind: 'failed',
+    label,
+    error,
+    unreadable,
+  });
 
-  const reads: ReadTransactions[] = [];
-  for (const each of windows) {
-    const rows = await gateway.transactions(uid, each);
-    if (!rows.ok) return { kind: 'failed', label, error: rows.error };
-    if (each.kind === 'history') ledger.keepHistory(account.id, rows.value, at);
-    reads.push(readTransactions(rows.value, today));
+  let older = { added: 0, unreadable: [] as readonly string[] };
+  if (plan.history) {
+    const rows = await gateway.transactions(uid, { kind: 'history' });
+    if (!rows.ok) return failed(rows.error, []);
+    // Stored before anything else can fail: the bank may not offer it a second time.
+    ledger.keepHistory(account.id, rows.value, at);
+    const read = readTransactions(rows.value, today);
+    const added = ledger.saveHistory(account.id, { read, today }, at);
+    older = { added, unreadable: read.unreadable };
   }
+
+  const rows = await gateway.transactions(uid, { kind: 'since', from: plan.from });
+  if (!rows.ok) return failed(rows.error, older.unreadable);
   const balances = await gateway.balances(uid);
-  if (!balances.ok) return { kind: 'failed', label, error: balances.error };
-
-  let added = 0;
-  for (const read of reads) {
-    added += ledger.saveSync(account.id, { read, balances: balances.value, today }, at);
-  }
-  // The dated rows are in the history too: a set does not report one bad row twice.
-  const unreadable = [...new Set(reads.flatMap((read) => read.unreadable))];
-  return { kind: 'synced', label, added, unreadable };
+  if (!balances.ok) return failed(balances.error, older.unreadable);
+  const read = readTransactions(rows.value, today);
+  const added = ledger.saveSync(account.id, { read, balances: balances.value, today }, at);
+  return {
+    kind: 'synced',
+    label,
+    added: older.added + added,
+    // The dated answer repeats rows of the history answer: a set reports one bad row once.
+    unreadable: [...new Set([...older.unreadable, ...read.unreadable])],
+  };
 };
 
 /**
- * Sync the accounts the consents cover, one after another. `due` leaves out those already read
- * today: a retry must not spend the bank's limit of about four unattended reads a day.
+ * Sync the accounts the consents cover, one after another, and name the ones they do not. `due`
+ * leaves out those already read today.
  */
 export const syncBank = async (
   ports: BankPorts,
   which: 'all' | 'due',
 ): Promise<readonly AccountSync[]> => {
-  const today = localDate(ports.now(), BANK_TIME_ZONE);
   const results: AccountSync[] = [];
   for (const account of ports.ledger.accounts()) {
-    if (account.uid === null) continue;
-    const readToday =
-      !account.historyDue &&
-      account.syncedAt !== null &&
-      localDate(account.syncedAt, BANK_TIME_ZONE) === today;
-    if (which === 'due' && readToday) continue;
-    results.push(await syncAccount(ports, account, account.uid));
+    if (account.uid === null) {
+      results.push({ kind: 'not-covered', label: accountName(account) });
+    } else if (which === 'all' || !readToday(account.history, ports.now())) {
+      results.push(await syncAccount(ports, account, account.uid));
+    }
   }
   return results;
 };
@@ -120,14 +121,22 @@ export const syncBank = async (
  * failed; an ended consent is a message, because only the user can mend it.
  */
 export const runScheduledSync = async (ports: BankPorts): Promise<ScriptOutcome> => {
+  const { ledger, now } = ports;
   const results = await syncBank(ports, 'due');
-  const text = syncMessage(ports.ledger.consents(), results, ports.now());
+  // From the ledger, not from the results: a retry skips the accounts that were read, and only the
+  // last attempt reaches the user.
+  const today = localDate(now(), BANK_TIME_ZONE);
+  const unreadableToday = ledger.accounts().map((account) => ({
+    label: accountName(account),
+    rows: ledger.unreadable(account.id, today),
+  }));
+  const text = syncMessage(ledger.consents(), results, unreadableToday, now());
   const failures = results.flatMap((r) =>
     r.kind === 'failed' && r.error.kind !== 'consent-ended'
       ? [`${r.label}: ${describeBankError(r.error)}`]
       : [],
   );
-  // The message goes along: accounts read now are skipped by the retry, which could not repeat it.
+  // The message goes along: when every retry fails, the error is all the user gets.
   if (failures.length > 0)
     throw new Error([...failures, ...(text === null ? [] : [text])].join('\n'));
   return text === null ? { kind: 'silent' } : { kind: 'message', text };
