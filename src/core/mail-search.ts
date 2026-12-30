@@ -4,6 +4,7 @@
 // MailPlan; code turns that into the queries, so model output cannot add Gmail operators.
 
 import { z } from 'zod';
+import { type IsoDate, isoDateSchema } from './iso-date.js';
 import { cut, visibleText } from './mail-text.js';
 import { type ModelJsonError, parseModelJson } from './model-json.js';
 import { type ReplyContext, type Result, err, ok } from './types.js';
@@ -68,16 +69,6 @@ export function parseMailQuestion(
 }
 
 // ─── The plan ─────────────────────────────────────────────────────────────────
-
-export type IsoDate = string & { readonly __brand: 'IsoDate' };
-
-const isoDateSchema = z.string().transform((raw, ctx): IsoDate => {
-  const time = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? Date.parse(`${raw}T00:00:00Z`) : Number.NaN;
-  // The round trip rejects dates such as 2026-02-31, which Date.parse rolls over.
-  if (!Number.isNaN(time) && new Date(time).toISOString().startsWith(raw)) return raw as IsoDate;
-  ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'expected a YYYY-MM-DD date' });
-  return z.NEVER;
-});
 
 /** A search term with only letters, digits and `@ . _ + & -`: nothing Gmail reads as an operator. */
 type SearchTerm = string & { readonly __brand: 'SearchTerm' };

@@ -120,6 +120,22 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 | **Withheld** | An email that looks like a login code or password reset; no model reads it. | Irrelevant |
 | **Isolated model** | A Claude run with no tools, MCP servers, hooks, settings, session or transcript, checked against the run's own startup report. | `allowedTools: []`, which still runs MCP servers and Cortex hooks |
 
+## Bank data (accounts → local ledger)
+
+Code: `src/core/bank.ts`, `src/core/bank-ports.ts`, `src/infra/{enable-banking,bank-ledger}.ts`,
+`src/orchestration/bank-sync.ts`, `scripts/bank.ts`, skill `bank-sync`.
+Decision: `docs/adr/0020-bank-data-synced-by-code.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Consent** | What the user approved with MitID: one bank, its accounts, and an end date at most 180 days away. | A login; linking accounts in Enable Banking's control panel, which only says what the app may ask for |
+| **Callback** | The address the browser ends on after the approval, with the code and the state. The user pastes it. | A web endpoint: nothing answers there |
+| **Bank ledger** | The SQLite file with every booked transaction ever read. | The bank's own list, which is shorter |
+| **Booked / pending** | Booked is final and kept. Pending is replaced at every sync; at Jyske it is mostly bills with a date to come. | — |
+| **History due** | The account has a new consent and all its history must be read, not only the last days. | A failed sync |
+| **Own transfer** | Money moved between two of the user's linked accounts, found by pairing equal amounts of one day. Neither spent nor earned. | A transfer to an account that is not linked, which counts as spent |
+| **Withheld** | The text and sender of an incoming payment, which its sender wrote. Chat gets amount, date and account. | Mail that is withheld (login codes) |
+
 ## Instagram ingest (posts → vault notes)
 
 Code: `src/core/instagram-*.ts`, `src/orchestration/instagram-ingest.ts`,

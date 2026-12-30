@@ -1,0 +1,9 @@
+name: Bank Sync
+# Reads the linked bank accounts into ~/.local/state/reclaw/bank/bank.sqlite. Runs the in-process
+# script below, no LLM: whoever sends money writes the text on it (ADR 0020). Silent unless the user
+# has to act. Once a day: banks allow about four unattended reads a day.
+schedule: "40 6 * * *"
+permissionProfile: scheduled
+script: bank-sync.ts
+validityWindowMinutes: 240
+timeout: 900
