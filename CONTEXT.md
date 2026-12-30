@@ -122,10 +122,11 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 
 ## Bank data (accounts → local ledger)
 
-Code: `src/core/{bank,bank-ports,spending-categories,spending-summary}.ts`,
+Code: `src/core/{bank,bank-ports,spending-categories,spending,spending-summary,daily-spending}.ts`,
 `src/infra/{enable-banking,bank-ledger,category-note}.ts`, `src/orchestration/{bank-sync,bank-summary}.ts`,
-`scripts/bank.ts`, skills `bank-sync` and `bank-summary`.
-Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-categories-in-the-vault.md`.
+`scripts/bank.ts`, skills `bank-sync`, `bank-summary` and `daily-spending`.
+Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-categories-in-the-vault.md`,
+`docs/adr/0025-daily-spending-message.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
@@ -140,6 +141,8 @@ Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-
 | **Category note** | The vault note with a heading per category and its payees. The only place that names the user's shops. | A file in this public repository |
 | **Purchase** | One booked payment to a payee. Two on one day are two. | A shopping day: Jyske gives the day of booking, not always the day of the purchase |
 | **Put aside** | Money sent to a payee under Savings. It left the linked accounts and is not spent. | Own transfer |
+| **Newly booked** | Money out that the ledger first stored in the 24 hours up to 07:00, whatever day it was booked. | Yesterday's purchases: some are booked days later |
+| **Reserved** | Money held for card purchases that are not booked. Known as one sum, from two balances. | Pending rows, which are bills to come |
 
 ## Groceries (store accounts → local ledger)
 

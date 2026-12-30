@@ -254,6 +254,9 @@ export type Balance = {
   readonly currency: string;
 };
 
+/** What was read for one account on one local day. */
+export type DatedBalances = { readonly date: string; readonly balances: readonly Balance[] };
+
 export const balancesSchema = z
   .object({
     balances: z.array(z.object({ balance_type: z.string(), balance_amount: amountSchema })),
@@ -505,6 +508,11 @@ export const syncMessage = (
 // ─── Questions about the ledger ───────────────────────────────────────────────
 
 export type LedgerTransaction = BankTransaction & { readonly accountId: string };
+
+export type StoredTransaction = LedgerTransaction & {
+  /** The sync that first stored the row. A pending row is stored anew at every sync. */
+  readonly firstSeenAt: Date;
+};
 
 /** Jyske calls every account "Totalkonto": the last digits tell them apart. */
 export const accountName = (account: {

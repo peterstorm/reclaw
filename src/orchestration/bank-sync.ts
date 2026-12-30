@@ -87,7 +87,10 @@ const syncAccount = async (
   const balances = await gateway.balances(uid);
   if (!balances.ok) return failed(balances.error, older.unreadable);
   const read = readTransactions(rows.value, today);
-  const added = ledger.saveSync(account.id, { read, balances: balances.value, today }, at);
+  // Not when the sync began: the daily message may have gone out while the bank was answering, and
+  // it is the next one that must tell these rows. A history sync stores twice and is one read.
+  const seenAt = plan.history ? at : now();
+  const added = ledger.saveSync(account.id, { read, balances: balances.value, today, seenAt }, at);
   return {
     kind: 'synced',
     label,

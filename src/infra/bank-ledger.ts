@@ -87,8 +87,13 @@ const transactionRow = z
     counterparty: z.string().nullable(),
     text: z.string(),
     mcc: z.string().nullable(),
+    first_seen_at: z.string().datetime(),
   })
-  .transform(({ account_id, ...row }) => ({ ...row, accountId: account_id }));
+  .transform(({ account_id, first_seen_at, ...row }) => ({
+    ...row,
+    accountId: account_id,
+    firstSeenAt: new Date(first_seen_at),
+  }));
 
 const balanceRow = z.object({
   date: z.string(),
@@ -191,12 +196,12 @@ const saveHistory =
 
 const saveSync =
   (db: DatabaseSync): BankLedger['saveSync'] =>
-  (accountId, { read, balances, today }, now) =>
+  (accountId, { read, balances, today, seenAt }, now) =>
     atomically(db, () => {
       db.prepare("DELETE FROM bank_transaction WHERE account_id = ? AND state = 'pending'").run(
         accountId,
       );
-      const added = store(db, accountId, read, { today, now });
+      const added = store(db, accountId, read, { today, now: seenAt });
       const saveBalance = db.prepare(
         `INSERT OR REPLACE INTO balance (account_id, date, type, hundredths, currency)
          VALUES (?, ?, ?, ?, ?)`,
@@ -281,7 +286,8 @@ export const openBankLedger = (path: string): BankLedger => {
     transactions: (from, to) =>
       all(
         transactionRow,
-        `SELECT account_id, state, key, date, hundredths, currency, counterparty, text, mcc
+        `SELECT account_id, state, key, date, hundredths, currency, counterparty, text, mcc,
+           first_seen_at
          FROM bank_transaction WHERE date BETWEEN ? AND ? ORDER BY date, key`,
         from,
         to,

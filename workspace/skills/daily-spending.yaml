@@ -1,0 +1,9 @@
+name: Daily Spending
+# What the ledger first stored in the 24 hours up to 07:00, and the month so far. Runs the in-process
+# script below, no LLM. After the 06:40 sync, and silent when nothing was booked. The hour is also DAILY_HOUR in
+# src/core/daily-spending.ts: change both.
+schedule: "0 7 * * *"
+permissionProfile: scheduled
+script: daily-spending.ts
+validityWindowMinutes: 600
+timeout: 60
