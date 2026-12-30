@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { LedgerAccount } from '../core/bank-ports.js';
-import type { LedgerTransaction } from '../core/bank.js';
+import type { StoredTransaction } from '../core/bank.js';
 import { parseCategoryNote } from '../core/spending-categories.js';
 import { parseMonth } from '../core/spending-summary.js';
 import { err } from '../core/types.js';
-import { type SummaryPorts, runMonthlySummary, summariseMonth } from './bank-summary.js';
+import {
+  type DailyPorts,
+  type SummaryPorts,
+  runDailySpending,
+  runMonthlySummary,
+  summariseMonth,
+} from './bank-summary.js';
 
 const account = (id: string, syncedAt: Date | null): LedgerAccount => ({
   id,
@@ -15,7 +21,7 @@ const account = (id: string, syncedAt: Date | null): LedgerAccount => ({
   history: syncedAt === null ? { kind: 'due', syncedAt } : { kind: 'read', syncedAt },
 });
 
-const purchase: LedgerTransaction = {
+const purchase: StoredTransaction = {
   key: 'row',
   accountId: 'a',
   state: 'booked',
@@ -25,6 +31,7 @@ const purchase: LedgerTransaction = {
   counterparty: 'Corner Shop',
   text: '',
   mcc: null,
+  firstSeenAt: new Date('2027-01-02T05:40:00Z'),
 };
 
 const AFTER = new Date('2027-02-04T05:40:00Z');
@@ -107,6 +114,73 @@ describe('the monthly summary', () => {
     expect(await runMonthlySummary(all)).toEqual({
       kind: 'message',
       text: '📊 No monthly summary: the vault has no note personal/finance/spending-categories.md',
+    });
+  });
+});
+
+describe('the daily message', () => {
+  const history = { ...purchase, key: 'history' };
+  const news = {
+    ...purchase,
+    key: 'news',
+    date: '2027-02-03',
+    firstSeenAt: new Date('2027-02-04T05:40:00Z'),
+  };
+  const balancesOn = (date: string) => () => ({
+    date,
+    balances: [
+      { type: 'ITAV', hundredths: 100_000, currency: 'DKK' },
+      { type: 'FWAV', hundredths: 80_000, currency: 'DKK' },
+    ],
+  });
+  const daily = (fields: Partial<DailyPorts['ledger']> = {}): DailyPorts => ({
+    ...ports().all,
+    ledger: {
+      accounts: () => [account('a', AFTER)],
+      transactions: () => [history, news],
+      latestBalances: balancesOn('2027-02-04'),
+      ...fields,
+    },
+  });
+
+  it('tells what was booked, from all the ledger holds up to today, and again on a retry', async () => {
+    const asked: string[][] = [];
+    const run = daily({
+      transactions: (from, to) => {
+        asked.push([from, to]);
+        return [history, news];
+      },
+    });
+    const first = await runDailySpending(run);
+    expect(first).toEqual({
+      kind: 'message',
+      text: expect.stringMatching(/^🧾 Newly booked: 50 kr\n.*not booked yet: 200 kr$/s),
+    });
+    expect(await runDailySpending(run)).toEqual(first);
+    expect(asked[0]).toEqual(['1970-01-01', '2027-02-04']);
+  });
+
+  it('is silent when nothing was booked', async () => {
+    expect(await runDailySpending(daily({ transactions: () => [history] }))).toEqual({
+      kind: 'silent',
+    });
+  });
+
+  it.each([
+    ['an older read', { latestBalances: balancesOn('2027-02-03') }],
+    ['an account out of reach', { accounts: () => [{ ...account('a', AFTER), uid: null }] }],
+    ['an account without balances', { latestBalances: () => null }],
+  ])('shows no reserved money of %s', async (_, fields) => {
+    const outcome = await runDailySpending(daily(fields));
+    expect(outcome).toMatchObject({ text: expect.stringContaining('Newly booked: 50 kr') });
+    expect(outcome).toMatchObject({ text: expect.not.stringContaining('Reserved') });
+  });
+
+  it('tells the user what to mend in the note', async () => {
+    const run = { ...daily(), readRules: async () => err({ kind: 'missing' } as const) };
+    expect(await runDailySpending(run)).toEqual({
+      kind: 'message',
+      text: '🧾 No daily spending message: the vault has no note personal/finance/spending-categories.md',
     });
   });
 });

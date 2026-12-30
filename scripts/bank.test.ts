@@ -96,6 +96,16 @@ describe.skipIf(!hasBun)('bank command', { timeout: 30_000 }, () => {
     expect(answer.stdout).toMatch(/^📊 January 2026\n.*• Transport: 20 kr\n$/s);
   });
 
+  it('says so when there is no message for this morning', () => {
+    writeCategoryNote('## Transport\n- Bus\n');
+    spend(['Bus', 20]);
+    expect(bank('daily')).toEqual({
+      status: 0,
+      stderr: '',
+      stdout: 'Nothing new was booked for this morning, so no message.\n',
+    });
+  });
+
   it('prints what became of each account, and fails when none could be read', () => {
     // The newest consent leaves the only account out, so nothing is asked of the bank.
     const ledger = openLedger();
@@ -122,6 +132,7 @@ describe.skipIf(!hasBun)('bank command', { timeout: 30_000 }, () => {
     [['spending', '--from', '2026-02-01', '--to', '2026-01-01'], '--from is after --to'],
     [['spending', '--from', '2026-01-01'], 'the vault has no note'],
     [['summary'], 'the vault has no note'],
+    [['daily'], 'the vault has no note'],
     [['summary', '--month', '2026-13'], '--month is YYYY-MM'],
     [['nonsense'], 'usage: bank.ts'],
   ])('refuses %j with the reason and prints nothing', (args, reason) => {

@@ -48,6 +48,8 @@ export const parseMonth = (raw: string): Month | null => {
   return first.success ? monthAt(...yearAndMonth(first.data)) : null;
 };
 
+export const monthOf = (day: IsoDate): Month => monthAt(...yearAndMonth(day));
+
 /** The month before the one this day is in. */
 export const monthBefore = (day: string): Month => {
   const [year, monthIndex] = yearAndMonth(day);
@@ -97,18 +99,18 @@ const categorised = (groups: readonly CategorySpending[]): readonly Categorised[
 // ─── The summary ──────────────────────────────────────────────────────────────
 
 /** The user's accounts are in kroner. Payments in another currency are named, not converted. */
-const CURRENCY = 'DKK';
+export const CURRENCY = 'DKK';
 /** A trip for a few things is the kind that can be planned away. */
 const SMALL_PURCHASE = 100_00;
 const LISTED = 8;
 
-const kroner = (hundredths: number): string =>
+export const kroner = (hundredths: number): string =>
   `${Math.round(hundredths / 100).toLocaleString('en-US')} kr`;
 
-const plural = (count: number, one: string, many: string): string =>
+export const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
 
-const total = (lines: readonly { readonly hundredths: number }[]): number =>
+export const total = (lines: readonly { readonly hundredths: number }[]): number =>
   lines.reduce((sum, line) => sum + line.hundredths, 0);
 
 const change = (now: number, before: number | undefined): string => {
@@ -127,8 +129,21 @@ export type LedgerView = {
   readonly lost: readonly IsoDate[];
 };
 
-const within = (transactions: readonly LedgerTransaction[], month: Month) =>
+export const within = (transactions: readonly LedgerTransaction[], month: Month) =>
   transactions.filter((t) => t.date >= month.from && t.date <= month.to);
+
+/** The first day in the period on which an account was read for the last time. */
+export const firstLost = (
+  lost: LedgerView['lost'],
+  from: IsoDate,
+  to: IsoDate,
+): IsoDate | undefined => lost.filter((day) => day >= from && day <= to).sort()[0];
+
+export const lostLine = (day: IsoDate): string =>
+  `Not counted after ${shortDay(day)}: an account the bank access no longer covers.`;
+
+export const foreignLine = (count: number): readonly string[] =>
+  count === 0 ? [] : [`Not counted: ${plural(count, 'payment', 'payments')} in another currency.`];
 
 const foodLines = (
   spent: readonly CategorySpending[],
@@ -182,7 +197,7 @@ const billLines = (
   return changed.length === 0 ? [] : ['', 'Bills that changed', ...changed];
 };
 
-const unsortedLines = (spent: readonly CategorySpending[]): readonly string[] => {
+export const unsortedLines = (spent: readonly CategorySpending[]): readonly string[] => {
   const payees = spent.find(({ category }) => category === null)?.payees ?? [];
   if (payees.length === 0) return [];
   const listed = payees.slice(0, LISTED).map((l) => `${l.payee} (${kroner(l.hundredths)})`);
@@ -200,7 +215,7 @@ const monthName = (month: Month): string =>
     timeZone: 'UTC',
   });
 
-const shortDay = (day: string): string =>
+export const shortDay = (day: string): string =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'long',
@@ -220,16 +235,14 @@ const coverageOf = (
   const finished = readThrough !== null && readThrough > month.to;
   const to = finished || readThrough === null ? month.to : readThrough;
   // Its payments are in one of the two months and not in the other, or in half of one.
-  const lostOn = lost.filter((day) => day >= last.from && day <= month.to).sort()[0];
+  const lostOn = firstLost(lost, last.from, month.to);
   return {
     startsOn: from > month.from ? from : null,
     days: to < from ? null : daysIn(from, to),
     comparable: finished && lostOn === undefined && firstDay <= last.from,
     missing: [
       ...(finished ? [] : ['Not complete: an account has not been read since the month ended.']),
-      ...(lostOn === undefined
-        ? []
-        : [`Not counted after ${shortDay(lostOn)}: an account the bank access no longer covers.`]),
+      ...(lostOn === undefined ? [] : [lostLine(lostOn)]),
     ],
   };
 };
@@ -247,12 +260,7 @@ export const monthlySummary = (month: Month, ledger: LedgerView, rules: Category
   const title = `📊 ${monthName(month)}`;
   const last = monthBefore(month.from);
   const { startsOn, days, comparable, missing } = coverageOf(month, last, ledger, booked);
-  const gaps = [
-    ...missing,
-    ...(foreign === 0
-      ? []
-      : [`Not counted: ${plural(foreign, 'payment', 'payments')} in another currency.`]),
-  ];
+  const gaps = [...missing, ...foreignLine(foreign)];
   if (inMonth.length === 0)
     return [title, 'The ledger has no payments in kroner in this month.', ...gaps].join('\n');
 

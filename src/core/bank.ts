@@ -506,6 +506,11 @@ export const syncMessage = (
 
 export type LedgerTransaction = BankTransaction & { readonly accountId: string };
 
+export type StoredTransaction = LedgerTransaction & {
+  /** The sync that first stored the row. A pending row is stored anew at every sync. */
+  readonly firstSeenAt: Date;
+};
+
 /** Jyske calls every account "Totalkonto": the last digits tell them apart. */
 export const accountName = (account: {
   readonly label: string;

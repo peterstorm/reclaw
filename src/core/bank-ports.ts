@@ -8,8 +8,8 @@ import type {
   BankError,
   Consent,
   FetchWindow,
-  LedgerTransaction,
   ReadTransactions,
+  StoredTransaction,
 } from './bank.js';
 import type { Result } from './types.js';
 
@@ -75,7 +75,7 @@ export type BankLedger = {
   /** Why rows read on this day are missing. Kept, so that a retry can repeat the warning. */
   readonly unreadable: (accountId: string, today: string) => readonly string[];
   /** Both dates included, oldest first. */
-  readonly transactions: (from: string, to: string) => readonly LedgerTransaction[];
+  readonly transactions: (from: string, to: string) => readonly StoredTransaction[];
   /** The newest stored balances of an account and their date. */
   readonly latestBalances: (
     accountId: string,

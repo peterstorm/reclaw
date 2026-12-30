@@ -9,9 +9,10 @@
  *   bun scripts/bank.ts transactions --from YYYY-MM-DD [--to YYYY-MM-DD] [--match TEXT]
  *   bun scripts/bank.ts spending     --from YYYY-MM-DD [--to YYYY-MM-DD]
  *   bun scripts/bank.ts summary      [--month YYYY-MM]   the monthly message; without --month, last month
+ *   bun scripts/bank.ts daily                   this morning's message about what was newly booked
  *
  * Env: RECLAW_VAULT_ROOT overrides the vault that has the category note (default ~/dev/notes/remotevault).
- * Prints JSON, except `summary`; amounts are text with their currency. Exit 1 with the reason on stderr, or, when an
+ * Prints JSON, except `summary` and `daily`; amounts are text with their currency. Exit 1 with the reason on stderr, or, when an
  * account could not be synced, in the printed result.
  * The words on an incoming payment are withheld: its sender wrote them (ADR 0020).
  */
@@ -39,7 +40,7 @@ import { BANK_LEDGER_PATH, openBankLedger } from '../src/infra/bank-ledger.js';
 import { readCategoryNote } from '../src/infra/category-note.js';
 import { enableBankingGateway, loadEnableBankingApp } from '../src/infra/enable-banking.js';
 import { DEFAULT_VAULT_ROOT } from '../src/infra/learning-vault.js';
-import { summariseMonth } from '../src/orchestration/bank-summary.js';
+import { summariseDay, summariseMonth } from '../src/orchestration/bank-summary.js';
 import {
   type BankPorts,
   acceptConsent,
@@ -48,7 +49,7 @@ import {
 } from '../src/orchestration/bank-sync.js';
 
 const USAGE =
-  'usage: bank.ts link | authorize <address> | sync | status | transactions | spending | summary';
+  'usage: bank.ts link | authorize <address> | sync | status | transactions | spending | summary | daily';
 
 const fail = (reason: string): never => {
   process.stderr.write(`bank: ${reason}\n`);
@@ -177,6 +178,16 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
       const summary = await summariseMonth({ ledger, readRules, now }, wanted);
       process.stdout.write(
         `${summary.ok ? summary.value : fail(describeNoteError(summary.error))}\n`,
+      );
+    },
+  ],
+  [
+    'daily',
+    async () => {
+      const day = await summariseDay({ ledger, readRules, now });
+      const text = day.ok ? day.value : fail(describeNoteError(day.error));
+      process.stdout.write(
+        `${text ?? 'Nothing new was booked for this morning, so no message.'}\n`,
       );
     },
   ],

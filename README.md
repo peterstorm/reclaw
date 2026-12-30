@@ -675,7 +675,7 @@ src/
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
-    bank-summary.ts           # the monthly spending message
+    bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
     grocery-sync.ts           # reads new store receipts into the grocery ledger
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution
