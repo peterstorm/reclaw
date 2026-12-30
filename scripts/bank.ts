@@ -8,8 +8,10 @@
  *   bun scripts/bank.ts status                  consents, accounts, balances, last sync
  *   bun scripts/bank.ts transactions --from YYYY-MM-DD [--to YYYY-MM-DD] [--match TEXT]
  *   bun scripts/bank.ts spending     --from YYYY-MM-DD [--to YYYY-MM-DD]
+ *   bun scripts/bank.ts summary      [--month YYYY-MM]   the monthly message; without --month, last month
  *
- * Prints JSON; amounts are text with their currency. Exit 1 with the reason on stderr, or, when an
+ * Env: RECLAW_VAULT_ROOT overrides the vault that has the category note (default ~/dev/notes/remotevault).
+ * Prints JSON, except `summary`; amounts are text with their currency. Exit 1 with the reason on stderr, or, when an
  * account could not be synced, in the printed result.
  * The words on an incoming payment are withheld: its sender wrote them (ADR 0020).
  */
@@ -31,8 +33,13 @@ import {
   transactionLines,
 } from '../src/core/bank.js';
 import { localDate } from '../src/core/clock.js';
+import { CATEGORY_TITLES, describeNoteError } from '../src/core/spending-categories.js';
+import { parseMonth, spendingByCategory } from '../src/core/spending-summary.js';
 import { BANK_LEDGER_PATH, openBankLedger } from '../src/infra/bank-ledger.js';
+import { readCategoryNote } from '../src/infra/category-note.js';
 import { enableBankingGateway, loadEnableBankingApp } from '../src/infra/enable-banking.js';
+import { DEFAULT_VAULT_ROOT } from '../src/infra/learning-vault.js';
+import { summariseMonth } from '../src/orchestration/bank-summary.js';
 import {
   type BankPorts,
   acceptConsent,
@@ -40,7 +47,8 @@ import {
   syncBank,
 } from '../src/orchestration/bank-sync.js';
 
-const USAGE = 'usage: bank.ts link | authorize <address> | sync | status | transactions | spending';
+const USAGE =
+  'usage: bank.ts link | authorize <address> | sync | status | transactions | spending | summary';
 
 const fail = (reason: string): never => {
   process.stderr.write(`bank: ${reason}\n`);
@@ -52,12 +60,18 @@ const print = (value: unknown): void => {
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { from: { type: 'string' }, to: { type: 'string' }, match: { type: 'string' } },
+  options: {
+    from: { type: 'string' },
+    to: { type: 'string' },
+    match: { type: 'string' },
+    month: { type: 'string' },
+  },
 });
 const [command, address] = positionals;
 
 const ledger = openBankLedger(BANK_LEDGER_PATH);
 const now = (): Date => new Date();
+const readRules = () => readCategoryNote(process.env.RECLAW_VAULT_ROOT ?? DEFAULT_VAULT_ROOT);
 
 const connect = async (): Promise<BankPorts> => ({
   ledger,
@@ -139,17 +153,37 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
   ],
   [
     'spending',
-    () => {
+    async () => {
       const { from, to } = period();
+      const rules = await readRules();
+      if (!rules.ok) return fail(describeNoteError(rules.error));
+      const payees = spendingByPayee(ledger.transactions(from, to));
       print({
         from,
         to,
-        payees: spendingByPayee(ledger.transactions(from, to)).map((line) => ({
-          payee: line.payee,
-          spent: formatAmount(line.hundredths, line.currency),
-          count: line.count,
+        categories: spendingByCategory(payees, rules.value).map((group) => ({
+          category: group.category === null ? null : CATEGORY_TITLES[group.category],
+          spent: formatAmount(group.hundredths, group.currency),
+          count: group.count,
+          payees: group.payees.map((line) => ({
+            payee: line.payee,
+            spent: formatAmount(line.hundredths, line.currency),
+            count: line.count,
+          })),
         })),
       });
+    },
+  ],
+  [
+    'summary',
+    async () => {
+      const { month } = values;
+      const wanted =
+        month === undefined ? month : (parseMonth(month) ?? fail('--month is YYYY-MM'));
+      const summary = await summariseMonth({ ledger, readRules, now }, wanted);
+      process.stdout.write(
+        `${summary.ok ? summary.value : fail(describeNoteError(summary.error))}\n`,
+      );
     },
   ],
 ]);

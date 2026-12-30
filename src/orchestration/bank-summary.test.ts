@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import type { LedgerAccount } from '../core/bank-ports.js';
+import type { LedgerTransaction } from '../core/bank.js';
+import { parseMonth } from '../core/spending-summary.js';
+import { err, ok } from '../core/types.js';
+import { type SummaryPorts, runMonthlySummary, summariseMonth } from './bank-summary.js';
+
+const account = (id: string, syncedAt: Date | null): LedgerAccount => ({
+  id,
+  uid: id,
+  bankName: 'Bank',
+  label: id,
+  number: null,
+  history: syncedAt === null ? { kind: 'due', syncedAt } : { kind: 'read', syncedAt },
+});
+
+const purchase: LedgerTransaction = {
+  key: 'row',
+  accountId: 'a',
+  state: 'booked',
+  date: '2027-01-01',
+  hundredths: -5000,
+  currency: 'DKK',
+  counterparty: 'Corner Shop',
+  text: '',
+  mcc: null,
+};
+
+const AFTER = new Date('2027-02-04T05:40:00Z');
+
+const ports = (fields: Partial<SummaryPorts> = {}, accounts = [account('a', AFTER)]) => {
+  const asked: string[][] = [];
+  const all: SummaryPorts = {
+    ledger: {
+      accounts: () => accounts,
+      transactions: (from, to) => {
+        asked.push([from, to]);
+        return [purchase];
+      },
+    },
+    readRules: async () => ok([['corner shop', 'groceries']]),
+    now: () => new Date('2027-02-04T06:00:00Z'),
+    ...fields,
+  };
+  return { asked, all };
+};
+
+describe('the monthly summary', () => {
+  it('is about the month before the run, from everything the ledger has', async () => {
+    const { asked, all } = ports();
+    expect(await runMonthlySummary(all)).toEqual({
+      kind: 'message',
+      text: expect.stringMatching(/^📊 January 2027\n.*Groceries in shops: 50 kr/s),
+    });
+    expect(asked).toEqual([['1970-01-01', '2027-01-31']]);
+  });
+
+  it('is about another month when asked', async () => {
+    const wanted = parseMonth('2026-12') ?? undefined;
+    expect(await summariseMonth(ports().all, wanted)).toMatchObject({
+      ok: true,
+      value: expect.stringContaining('December 2026'),
+    });
+  });
+
+  it.each([
+    ['every account was read after it', [AFTER, AFTER], false],
+    [
+      'one account was last read on its last evening',
+      [AFTER, new Date('2027-01-31T22:30:00Z')],
+      true,
+    ],
+    // Half past midnight on 1 February in Copenhagen.
+    ['the last read was just after it', [new Date('2027-01-31T23:30:00Z')], false],
+    ['one account was never read', [AFTER, null], true],
+    ['there is no account', [], true],
+  ])('says whether the month is complete: %s', async (_, reads, incomplete) => {
+    const accounts = reads.map((read, i) => account(`account-${i}`, read));
+    const summary = await summariseMonth(ports({}, accounts).all);
+    expect(summary.ok && summary.value.includes('Not complete')).toBe(incomplete);
+  });
+
+  it('tells the user what to mend in the note', async () => {
+    const { all } = ports({ readRules: async () => err({ kind: 'missing' }) });
+    expect(await runMonthlySummary(all)).toEqual({
+      kind: 'message',
+      text: '📊 No monthly summary: the vault has no note personal/finance/spending-categories.md',
+    });
+  });
+});

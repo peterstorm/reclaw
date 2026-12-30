@@ -122,9 +122,10 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 
 ## Bank data (accounts → local ledger)
 
-Code: `src/core/bank.ts`, `src/core/bank-ports.ts`, `src/infra/{enable-banking,bank-ledger}.ts`,
-`src/orchestration/bank-sync.ts`, `scripts/bank.ts`, skill `bank-sync`.
-Decision: `docs/adr/0020-bank-data-synced-by-code.md`.
+Code: `src/core/{bank,bank-ports,spending-categories,spending-summary}.ts`,
+`src/infra/{enable-banking,bank-ledger,category-note}.ts`, `src/orchestration/{bank-sync,bank-summary}.ts`,
+`scripts/bank.ts`, skills `bank-sync` and `bank-summary`.
+Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-categories-in-the-vault.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
@@ -135,6 +136,10 @@ Decision: `docs/adr/0020-bank-data-synced-by-code.md`.
 | **History due** | The account has a new consent and all its history must be read, not only the last days. | A failed sync |
 | **Own transfer** | Money moved between two of the user's linked accounts, found by pairing equal amounts of one day. Neither spent nor earned. | A transfer to an account that is not linked, which counts as spent |
 | **Withheld** | The text and sender of an incoming payment, which its sender wrote. Chat gets amount, date and account. | Mail that is withheld (login codes) |
+| **Category** | One of a fixed list, such as groceries in shops. The category note says which payees belong to it. | The bank's own category (Jyske sends none) |
+| **Category note** | The vault note with a heading per category and its payees. The only place that names the user's shops. | A file in this public repository |
+| **Purchase** | One booked payment to a payee. Two on one day are two. | A shopping day: Jyske gives the day of booking, not always the day of the purchase |
+| **Put aside** | Money sent to a payee under Savings. It left the linked accounts and is not spent. | Own transfer |
 
 ## Instagram ingest (posts → vault notes)
 

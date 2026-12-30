@@ -1,0 +1,9 @@
+name: Bank Summary
+# Last month in one message: money in and out, how the food was bought, what changed. Runs the
+# in-process script below, no LLM. On the 4th, after the 06:40 sync: a card purchase is booked up to
+# four days late. Categories come from the vault note personal/finance/spending-categories.
+schedule: "0 7 4 * *"
+permissionProfile: scheduled
+script: bank-summary.ts
+validityWindowMinutes: 2880
+timeout: 60
