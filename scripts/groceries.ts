@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * groceries (I/O shell): log in to a store account, sync it, and say what was bought.
+ * groceries (I/O shell): log in to a store account, sync it, say what was bought, and what it costs today.
  *
  *   bun scripts/groceries.ts login nemlig     asks for email and password; run it yourself, in a terminal
  *   bun scripts/groceries.ts login netto      gives an address to log in at; also in a terminal
@@ -9,11 +9,19 @@
  *   bun scripts/groceries.ts status           login and receipts per store
  *   bun scripts/groceries.ts receipts --from YYYY-MM-DD [--to YYYY-MM-DD]
  *   bun scripts/groceries.ts products --from YYYY-MM-DD [--to YYYY-MM-DD]   per shelf and product
+ *   bun scripts/groceries.ts watchlist        the followed products: usual price, pace, and what is not listed yet
+ *   bun scripts/groceries.ts prices           what they cost today, per shop
+ *   bun scripts/groceries.ts week             the message that food-week.yaml sends on Sunday
+ *   bun scripts/groceries.ts find <text>      products at Prej by name or barcode, for a "- Prej:" line
  *
- * Prints JSON; amounts are text with their currency. Exit 1 with the reason on stderr.
+ * `prices`, `week` and `find` each use one of the 200 requests a week that Prej gives.
+ *
+ * Prints JSON; amounts are text with their currency. `week` prints the message. Exit 1 with the reason on stderr.
  * A password is used for the login and stored nowhere. Never send it through Telegram.
  */
 
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
@@ -35,15 +43,24 @@ import {
   parseStore,
   productsBought,
 } from '../src/core/groceries.js';
+import { type Watchlist, describeWatchlistError } from '../src/core/grocery-watchlist.js';
+import { suggestions, supplies } from '../src/core/household-supply.js';
+import { SHOPS, describePriceError, priceEach } from '../src/core/shop-prices.js';
 import { type Result, ok } from '../src/core/types.js';
+import { BANK_LEDGER_PATH, openBankLedger } from '../src/infra/bank-ledger.js';
+import { readCategoryNote } from '../src/infra/category-note.js';
 import { type CoopLoginStep, startCoopLogin } from '../src/infra/coop.js';
 import { GROCERY_LEDGER_PATH, openGroceryLedger } from '../src/infra/grocery-ledger.js';
+import { DEFAULT_VAULT_ROOT, readIfExists } from '../src/infra/learning-vault.js';
 import { logInToNemlig } from '../src/infra/nemlig.js';
 import { startNettoLogin } from '../src/infra/netto.js';
+import { prejPrices } from '../src/infra/prej.js';
 import { connectStore } from '../src/infra/stores.js';
+import { readWatchlistNote } from '../src/infra/watchlist-note.js';
+import { productsToday, summariseFoodWeek } from '../src/orchestration/food-shopping.js';
 import { type GrocerySync, logInAndSync, syncStore } from '../src/orchestration/grocery-sync.js';
 
-const USAGE = `usage: groceries.ts login <store> | sync <store> | status | receipts | products (stores: ${ALL_STORES.join(', ')})`;
+const USAGE = `usage: groceries.ts login <store> | sync <store> | status | receipts | products | watchlist | prices | week | find <text> (stores: ${ALL_STORES.join(', ')})`;
 
 const fail = (reason: string): never => {
   process.stderr.write(`groceries: ${reason}\n`);
@@ -58,7 +75,8 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { from: { type: 'string' }, to: { type: 'string' } },
 });
-const [command, storeName] = positionals;
+const [command, ...words] = positionals;
+const [storeName] = words;
 
 const ledger = openGroceryLedger(GROCERY_LEDGER_PATH);
 const now = (): Date => new Date();
@@ -68,6 +86,19 @@ const receipts = () => {
   const period = parsePeriod(values.from, values.to ?? localDate(now(), BANK_TIME_ZONE));
   if (!period.ok) return fail(describePeriodError(period.error));
   return ledger.receipts(period.value);
+};
+
+const readWatchlist = () => readWatchlistNote(DEFAULT_VAULT_ROOT);
+const watchlist = async (): Promise<Watchlist> => {
+  const note = await readWatchlist();
+  return note.ok ? note.value : fail(describeWatchlistError(note.error));
+};
+
+/** The service has the key in its environment; a shell reads the file it comes from. */
+const priceService = async () => {
+  const file = join(homedir(), '.config/reclaw/prej-api-key');
+  const key = process.env.PREJ_API_KEY ?? (await readIfExists(file))?.trim();
+  return prejPrices(fetch, key);
 };
 
 /** Ask in the terminal. A hidden answer is not shown while it is typed. */
@@ -220,6 +251,75 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
           })),
         })),
       );
+    },
+  ],
+  [
+    'watchlist',
+    async () => {
+      const list = await watchlist();
+      const day = localDate(now(), BANK_TIME_ZONE);
+      const bought = new Map(supplies(list, ledger.receipts(), day).map((s) => [s.product, s]));
+      print({
+        shops: list.shops.map((shop) => SHOPS[shop]),
+        weeklyBudget: list.weeklyBudget === null ? null : kroner(list.weeklyBudget),
+        products: list.products.map((product) => {
+          const supply = bought.get(product);
+          return {
+            name: product.name,
+            hasPrices: product.priceIds.length > 0,
+            times: supply?.times ?? 0,
+            lastBought: supply?.lastBought ?? null,
+            usuallyPaid: supply === undefined ? null : kroner(supply.usuallyPaid),
+            perWeek: supply?.habit?.perWeek.toFixed(1) ?? null,
+            runsOut: supply?.habit?.runsOut ?? null,
+          };
+        }),
+        notListed: suggestions(list, ledger.receipts(), day),
+      });
+    },
+  ],
+  [
+    'prices',
+    async () => {
+      const service = await priceService();
+      const today = await productsToday({ receipts: ledger, service, now }, await watchlist());
+      if (!today.ok) return fail(describePriceError(today.error));
+      print(
+        today.value.map(({ product, supply, prices }) => ({
+          name: product.name,
+          usuallyPaid: supply === null ? null : kroner(supply.usuallyPaid),
+          shops: prices.map((price) => ({
+            shop: SHOPS[price.shop],
+            price: kroner(price.hundredths),
+            each: kroner(priceEach(price)),
+            buy: price.multiBuy?.quantity ?? 1,
+            until: price.offer?.to ?? null,
+          })),
+        })),
+      );
+    },
+  ],
+  [
+    'week',
+    async () => {
+      const bank = openBankLedger(BANK_LEDGER_PATH);
+      const week = await summariseFoodWeek({
+        receipts: ledger,
+        bank: { ledger: bank, readRules: () => readCategoryNote(DEFAULT_VAULT_ROOT) },
+        readWatchlist,
+        service: await priceService(),
+        now,
+      });
+      process.stdout.write(`${week.ok ? week.value : fail(week.error)}\n`);
+    },
+  ],
+  [
+    'find',
+    async () => {
+      const text = words.join(' ').trim();
+      if (text === '') return fail(USAGE);
+      const found = await (await priceService()).find(text);
+      print(found.ok ? found.value : fail(describePriceError(found.error)));
     },
   ],
 ]);

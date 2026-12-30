@@ -4,7 +4,6 @@ permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/001
 files:
   write:
     - ~/.cache/reclaw/discount-watch.json
-    - ~/.cache/reclaw/recipe-prices.json
 # Pi/vLLM unreachable (desktop off) or out of quota → rerun once on Claude; the message says so.
 fallback: { backend: claude, model: sonnet }
 validityWindowMinutes: 60
@@ -14,23 +13,23 @@ environment: [PREJ_API_KEY, SHELFATLAS_API_KEY]
 promptTemplate: |
   Today is {{dayOfWeek}}, {{date}}.
 
-  Your job: check current prices + offers for the user's grocery watchlist via the Prej API
+  Your job: check current prices + offers for the user's nappies via the Prej API
   (primary) and the ShelfAtlas API (for items Prej doesn't catalogue), then report CHANGES
   only. This is a watcher — silence is the happy path.
 
   **Watchlist:**
-  1. Coca-Cola Zero 1,5 L — Prej products `848` (primary, 6 chains; canonical GTIN
-     5449000134288) and `34037` (Nemlig/Wolt listing, GTIN 0000057095967, Nemlig runs
-     multi-buys like "4 for 70 kr"). Two distinct listings exist; track both.
-  2. Libero Touch Pants str. 7 — Prej products `19845` (22-pack, GTIN 7322542265338,
+  1. Libero Touch Pants str. 7 — Prej products `19845` (22-pack, GTIN 7322542265338,
      4 chains) and `52931` (bulk pack, GTIN 7322541739786, Nemlig runs 2-for deals).
      Two distinct listings exist; track both. (2026-10-08 correction: the user's brand
      is Libero, NOT Pampers — the old Pampers item was removed because Pampers is
      absent from both platforms anyway.) Prej catalogues Libero properly, so query
      Prej FIRST; ShelfAtlas is the fallback for flyer-only offers.
-  3. Libero Touch Pants str. 7 at online pharmacies (NOT in Prej/ShelfAtlas): pinned
+  2. Libero Touch Pants str. 7 at online pharmacies (NOT in Prej/ShelfAtlas): pinned
      med24.dk product page — Touch 7 Pants 16-26 kg, 14 stk (72 kr verified 2026-10-08,
      i.e. 5,14 kr/stk). Compare per-unit against the Prej listings.
+
+  Groceries are NOT part of this job: `grocery-prices` (ADR 0026) follows them. A cache entry for
+  anything but Libero is left over from before; drop it when you write the cache and do not report it.
 
   **Credentials** — from reclaw's systemd env (sops-nix rendered). If either is empty, say so
   in the report. Never echo the key values into the report:
@@ -39,39 +38,26 @@ promptTemplate: |
   SA_KEY="$SHELFATLAS_API_KEY"
   ```
 
-  **Step 1 — Prej: fetch current state for the Coke Zero listings.** Prices come back in
-  øre (integer, 1/100 DKK) — divide by 100. `offer_ends` is inclusive (last day the offer
-  applies). `null offer_starts` does NOT mean "not an offer". `multi_buy` holds deals like
-  "3 for 135" (quantity/price/price_each).
-  ```
-  for id in 848 34037; do
-    curl -s -m 30 -H "Authorization: Bearer $PREJ_KEY" \
-      "https://api.prej.app/v1/products/$id" -o /tmp/prej-$id.json -w "$id %{http_code}\n"
-  done
-  ```
-  On 401 → report that the Prej key is missing/invalid and STOP (do not silently skip).
-  On 429 → read `retry_after_seconds` from the body; note the rate limit and treat the fetch
-  as failed for today; do NOT retry in a loop (free tier is 25 req/day).
-  If a product ID 404s (catalogue reorganisation), fall back to search once:
-  `GET /v1/products?q=coca+cola+zero+1,5&limit=10` and re-pin the new ID in this file's
-  watchlist section before reporting.
-
-  Sanity-check the JSON before use: the product name must contain "1,5" and prices must be
-  plausible integers (1000–10000 øre for 1,5 L). If a response is an error object or
-  implausible, report the failure and do NOT overwrite the cache for that item.
-
-  **Step 2 — Prej: fetch the Libero Touch Pants listings** (same request shape as Step 1;
-  names must contain "Str" and "7", prices plausible 5000–20000 øre):
+  **Step 1 — Prej: fetch the Libero Touch Pants listings.** Prices come back in øre (integer,
+  1/100 DKK) — divide by 100. `offer_ends` is inclusive (last day the offer applies).
+  `null offer_starts` does NOT mean "not an offer". `multi_buy` holds deals like "3 for 135"
+  (quantity/price/price_each). The names must contain "Str" and "7", prices plausible
+  5000–20000 øre:
   ```
   for id in 19845 52931; do
     curl -s -m 30 -H "Authorization: Bearer $PREJ_KEY" \
       "https://api.prej.app/v1/products/$id" -o /tmp/prej-lib-$id.json -w "$id %{http_code}\n"
   done
   ```
-  If an ID 404s, fall back to one search:
-  `GET /v1/products?q=libero+touch+pant&limit=15` and re-pin the IDs above.
+  On 401 → report that the Prej key is missing/invalid and STOP (do not silently skip).
+  On 429 → note the rate limit and treat the fetch as failed for today; do NOT retry in a loop (the
+  free tier is 200 requests a week, shared with `grocery-prices`).
+  If an ID 404s, fall back to one search: `GET /v1/products?q=libero+touch+pant&limit=15`, use the
+  new ID today, and name it in the report so that it can be pinned here.
+  If a response is an error object or implausible, report the failure and do NOT overwrite the
+  cache for that item.
 
-  **Step 3 — ShelfAtlas: fallback sweep for flyer-only diaper offers** (catches
+  **Step 2 — ShelfAtlas: fallback sweep for flyer-only diaper offers** (catches
   Libero/Pampers leaflet deals the Prej nightly scrape hasn't absorbed):
   ```
   curl -s -m 30 -H "Authorization: Bearer $SA_KEY" \
@@ -84,7 +70,7 @@ promptTemplate: |
   ShelfAtlas key is configured, say so once and ask the user to grab a free key at
   https://shelfatlas.com (Free tier: 1,000 req/month).
 
-  **Step 3b — Online pharmacy sweep for the Libero item** (pharmacies are NOT in Prej
+  **Step 3 — Online pharmacy sweep for the Libero item** (pharmacies are NOT in Prej
   or ShelfAtlas — this is where the cheapest pants often live): pinned product page,
   server-side rendered, prices in the schema.org JSON (prices are DKK decimals here,
   NOT øre):
@@ -119,54 +105,8 @@ promptTemplate: |
   **Step 5 — Write the new cache** (ensure dir exists, only after successful fetches for that
   item; keep per-item granularity so one failed source doesn't blank the other).
 
-  **Step 6 — Ingredient sweep (ONLY if today is a Monday — {{dayOfWeek}}).** Weekly
-  check of the core recipe-ingredient watchlist (Prej only; ShelfAtlas NOT used here).
-  Skip this step entirely on other days, and leave the ingredient cache untouched.
-
-  Canonical ingredient products (pinned IDs from the 2026-10-09 sweep; if a detail fetch
-  404s, search once with the listed query and re-pin here — same rules as Steps 1-2):
-  | key | product | prej_id | search query |
-  |---|---|---|---|
-  | hakket_okse | GS Hakket Oksekød 8-12% 400g | 24605 | hakket okse |
-  | kyllingebryst | Gestus Kyllingebryst 1000g | 39695 | kyllingebryst |
-  | laks | Dansk Hel Laksefilet 600g | 108990 | laksefilet |
-  | piskefloede | Arla Karolines Køkken Piskefløde 36% 250ml | 830 | fløde 3% (URL-encode: fl%C3%B8de) |
-  | champignon | Svampe Champignon 400g | 40564 | champignon |
-
-  GOTCHA: Prej search is name-fuzzy ("champignon" also matches smøreost/pizza). Only
-  re-pin IDs whose name AND quantity match the canonical product. In the detail response
-  prices live under `.product.prices[]` (`price` in øre, `chain_name`, `is_offer`,
-  `offer_ends`, `multi_buy`) — NOT at the top level, and search results carry no prices.
-  Budget: ~5 detail requests + ~5 search requests on re-pin days; fits the 25/day cap
-  alongside Steps 1-4.
-
-  ```
-  for pair in "hakket_okse:24605" "kyllingebryst:39695" "laks:108990" "piskefloede:830" "champignon:40564"; do
-    key="${pair%%:*}"; id="${pair##*:}"
-    curl -s -m 30 -H "Authorization: Bearer $PREJ_KEY" \
-      "https://api.prej.app/v1/products/$id" -o "/tmp/prej-ing-$key.json" -w "$key %{http_code}\n"
-  done
-  ```
-
-  Sanity-check each: `.product.name` must match the canonical name and prices must be
-  plausible (okse 3000–6000 øre, kylling 7000–13000, laks 8000–14000, fløde 1000–2000,
-  svampe 1500–3500). On failure for an item: keep its previous cache entry and note the
-  failure once — don't blank it.
-
-  Compare against the ingredient cache: `cat ~/.cache/reclaw/recipe-prices.json`. First
-  run (no cache): record baseline and give the full current state. Schema:
-  `{"date": "YYYY-MM-DD", "items": {"<key>": {"name": "<canonical name>", "best":
-  "<human-readable best-price summary>"}}}`.
-
-  Report-worthy CHANGES (same change rules as Step 4): price change, offer appearing or
-  ending, offer end date moving (especially within 2 days), chain entering/leaving the
-  price set, multi-buy appearing. Include the ingredient changes in the SAME final
-  message as Steps 1-5 (single Telegram message — never two, per the last-message relay
-  rule), under an "Ingredients" heading, Danish style:
-  "Kyllingebryst 1 kg — 79 kr hos Spar (tilbud til 14-10) · ellers 99,95 Meny".
-
-  **Step 7 — Report.** Only if something changed (or first run): lead with the changes
+  **Step 6 — Report.** Only if something changed (or first run): lead with the changes
   (direction + delta in kroner), then the current best price per item with chain names
-  ("Coca-Cola Zero 1,5 L — 9,95 kr hos Bilka (tilbud til 12-10) · Lidl 12,95"). Format Danish
-  style: 9,95 kr. If nothing changed: reply exactly `OK` — the scheduler treats a bare
+  ("Libero Touch 7, 22 stk — 85 kr hos Føtex (3,86 kr/stk) · Spar 99,95"). Format Danish
+  style: 99,95 kr. If nothing changed: reply exactly `OK` — the scheduler treats a bare
   `OK`/`ALL_CLEAR` as a silent success and suppresses the Telegram message.

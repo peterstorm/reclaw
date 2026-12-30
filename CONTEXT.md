@@ -205,3 +205,19 @@ note and the @bashi_fuirkashi source note.
 | **Featured item** | A sweep item the daily tech digest already showed (`inDigest`); read last. | — |
 | **Sweep window** | `[since, plan time)`: `since` is the last sweep's plan time, or 14 days back for the first. Consecutive windows leave no gap. | — |
 | **Mapping** | The generated have / partial / missing note relating the roadmap to the repos at their default branch. Written by `roadmap-mapping`, recorded by `mark-mapped` with the roadmap hash and repo heads. | The hand-written gap analysis |
+
+### Food prices (receipts + bank + shop prices → what to buy, and where)
+
+Code: `src/core/{shop-prices,grocery-watchlist,household-supply,good-prices,shopping-trip,food-week,price-history}.ts`,
+`src/infra/{prej,price-history,watchlist-note}.ts`, `src/orchestration/food-shopping.ts`,
+skills `grocery-prices` (daily) and `food-week` (Sunday). Decision: `docs/adr/0026-food-prices-from-receipts.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Watchlist** | The vault note with the shops the user goes to, the followed products and the weekly food budget. | The category note, which sorts payees |
+| **Followed product** | One thing the user buys, with its numbers at the price service and its names on receipts. | A receipt line |
+| **Shop** | A chain whose prices are read, such as Rema 1000. | A store, whose account is read. Netto and nemlig.com are both |
+| **Usual price** | The median of the last ten purchases, a piece. For what was never bought: what shops ask without an offer. | The price before an offer that a flyer claims |
+| **Good price** | A fifth and two kroner a piece below the usual price, today, in a shop of the note. | An offer, which may be dearer than usual |
+| **Running low** | Used up within a week at the usual pace, by the receipts. | A stock: nobody counts what is left |
+| **Trip** | The one shop, or two, for what is running low. | A purchase in the bank ledger |

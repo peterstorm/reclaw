@@ -1,0 +1,10 @@
+name: Grocery Prices
+# Tells which products of the vault note personal/finance/grocery-watchlist became clearly cheaper than
+# the user usually pays, each offer once. Runs the in-process script below, no LLM. Prej renews its
+# prices between 03:00 and 04:25. One request a day, of 200 a week.
+schedule: "0 12 * * *"
+permissionProfile: scheduled
+script: grocery-prices.ts
+environment: [PREJ_API_KEY]
+validityWindowMinutes: 420
+timeout: 90

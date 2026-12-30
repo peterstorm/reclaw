@@ -664,6 +664,9 @@ src/
     nemlig.ts                 # the user's own nemlig.com orders, read as the website does (ADR 0022)
     netto.ts                  # the user's own Netto+ receipts, read as the app does (ADR 0023)
     coop.ts                   # the user's own Coop receipts, read as the app does (ADR 0024)
+    prej.ts                   # shop prices from a Danish price service (ADR 0026)
+    price-history.ts          # SQLite file with the prices of each day
+    watchlist-note.ts         # reads the user's grocery watchlist from the vault (ADR 0026)
     store-request.ts          # one request to a store account, shared by the store adapters
     stores.ts                 # which adapter reads which store
     grocery-ledger.ts         # SQLite file with every receipt read, and the store logins
@@ -677,6 +680,7 @@ src/
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
     grocery-sync.ts           # reads new store receipts into the grocery ledger
+    food-shopping.ts          # the price alert and the Sunday food message (ADR 0026)
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution
     worker.ts                 # BullMQ workers + activity/outbox/dead-letter wiring
