@@ -120,6 +120,7 @@ describe('syncing', () => {
     expect(bank.asked.map(({ window }) => window)).toEqual([
       { kind: 'history' },
       { kind: 'since', from: '2026-12-20' },
+      { kind: 'since', from: '2026-12-20' },
     ]);
   });
 
@@ -143,6 +144,25 @@ describe('syncing', () => {
     expect(stored().map((t) => t.state)).toEqual(['booked', 'booked', 'booked']);
   });
 
+  it('finds the bills to come, which the full history leaves out', async () => {
+    const { bank, ports, stored } = setUp();
+    const bill = row('', { status: 'PDNG', entry_reference: null, booking_date: '2027-01-04' });
+    const gateway: BankGateway = {
+      ...ports.gateway,
+      transactions: async (_uid, window) =>
+        window.kind === 'history' ? bank.rows : ok([row('2'), bill]),
+    };
+    await linkBank(ports, JYSKE_BANK, 'state-1');
+    await acceptConsent(ports, callback('state-1'));
+    const [result] = await syncBank({ ...ports, gateway }, 'all');
+    expect(result).toMatchObject({ kind: 'synced', added: 2 });
+    expect(stored().map(({ state, date }) => [state, date])).toEqual([
+      ['booked', '2026-12-29'],
+      ['booked', '2026-12-29'],
+      ['pending', '2027-01-04'],
+    ]);
+  });
+
   it('keeps what it has when the bank gives nothing', async () => {
     const { bank, ports, stored } = await linked();
     bank.rows = ok([]);
@@ -157,7 +177,10 @@ describe('syncing', () => {
     await acceptConsent(ports, callback('state-2', 'code-2'));
     bank.asked = [];
     await syncBank(ports, 'all');
-    expect(bank.asked).toEqual([{ uid: 'uid-a2', window: { kind: 'history' } }]);
+    expect(bank.asked).toEqual([
+      { uid: 'uid-a2', window: { kind: 'history' } },
+      { uid: 'uid-a2', window: { kind: 'since', from: '2026-12-20' } },
+    ]);
     expect(ledger.accounts().map(({ id, uid }) => [id, uid])).toEqual([
       ['a', 'uid-a2'],
       ['b', null],
@@ -187,7 +210,9 @@ describe('the daily run', () => {
     bank.now = daysLater(1);
     bank.asked = [];
     bank.failing.set('uid-a', { kind: 'unreachable', message: 'timeout' });
-    await expect(runScheduledSync(ports)).rejects.toThrow('Account a: Enable Banking could not');
+    await expect(runScheduledSync(ports)).rejects.toThrow(
+      'Account a …DK-a: Enable Banking could not',
+    );
     bank.failing.clear();
     expect(await runScheduledSync(ports)).toEqual({ kind: 'silent' });
     expect(bank.asked.map(({ uid }) => uid)).toEqual(['uid-a', 'uid-b', 'uid-a']);

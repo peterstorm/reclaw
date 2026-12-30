@@ -5,9 +5,9 @@ import type {
   Balance,
   Bank,
   BankError,
-  BankTransaction,
   Consent,
   FetchWindow,
+  LedgerTransaction,
   ReadTransactions,
 } from './bank.js';
 import type { Result } from './types.js';
@@ -62,10 +62,7 @@ export type BankLedger = {
    */
   readonly saveSync: (accountId: string, fetched: Fetched, now: Date) => number;
   /** Both dates included, oldest first. */
-  readonly transactions: (
-    from: string,
-    to: string,
-  ) => readonly (BankTransaction & { readonly accountId: string })[];
+  readonly transactions: (from: string, to: string) => readonly LedgerTransaction[];
   /** The newest stored balances of an account and their date. */
   readonly latestBalances: (
     accountId: string,

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS bank_transaction (
   account_id TEXT NOT NULL REFERENCES account(id),
   state TEXT NOT NULL CHECK (state IN ('booked', 'pending')),
   key TEXT NOT NULL, date TEXT NOT NULL, hundredths INTEGER NOT NULL, currency TEXT NOT NULL,
-  counterparty TEXT, counterparty_account TEXT, text TEXT NOT NULL, mcc TEXT, raw TEXT NOT NULL,
+  counterparty TEXT, text TEXT NOT NULL, mcc TEXT, raw TEXT NOT NULL,
   first_seen_at TEXT NOT NULL, PRIMARY KEY (account_id, state, key)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS bank_transaction_date ON bank_transaction (date);
@@ -75,15 +75,10 @@ const transactionRow = z
     hundredths: z.number(),
     currency: z.string(),
     counterparty: z.string().nullable(),
-    counterparty_account: z.string().nullable(),
     text: z.string(),
     mcc: z.string().nullable(),
   })
-  .transform(({ account_id, counterparty_account, ...row }) => ({
-    ...row,
-    accountId: account_id,
-    counterpartyAccount: counterparty_account,
-  }));
+  .transform(({ account_id, ...row }) => ({ ...row, accountId: account_id }));
 
 const balanceRow = z.object({
   date: z.string(),
@@ -182,14 +177,13 @@ export const openBankLedger = (path: string): BankLedger => {
         );
         const save = db.prepare(
           `INSERT INTO bank_transaction (account_id, state, key, date, hundredths, currency,
-             counterparty, counterparty_account, text, mcc, raw, first_seen_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             counterparty, text, mcc, raw, first_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (account_id, state, key) DO UPDATE SET
-             counterparty = excluded.counterparty, counterparty_account = excluded.counterparty_account,
-             text = excluded.text, mcc = excluded.mcc, raw = excluded.raw`,
+             counterparty = excluded.counterparty, text = excluded.text, mcc = excluded.mcc, raw = excluded.raw`,
         );
         for (const { transaction: t, raw } of read.transactions) {
-          const what = [t.counterparty, t.counterpartyAccount, t.text, t.mcc] as const;
+          const what = [t.counterparty, t.text, t.mcc] as const;
           save.run(accountId, t.state, t.key, t.date, t.hundredths, t.currency, ...what, raw, at);
         }
         const saveBalance = db.prepare(
@@ -211,7 +205,7 @@ export const openBankLedger = (path: string): BankLedger => {
         db
           .prepare(
             `SELECT account_id, state, key, date, hundredths, currency, counterparty,
-               counterparty_account, text, mcc
+               text, mcc
              FROM bank_transaction WHERE date BETWEEN ? AND ? ORDER BY date, key`,
           )
           .all(from, to),

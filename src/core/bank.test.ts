@@ -3,13 +3,17 @@ import { describe, expect, it } from 'vitest';
 import {
   type AccountSync,
   JYSKE_BANK,
+  type LedgerTransaction,
+  accountName,
   consentEnd,
   consentReminder,
   describeBankError,
   fetchWindow,
   formatAmount,
+  ownTransfers,
   parseAmount,
   parseCallback,
+  payeeName,
   readApiError,
   readTransactions,
   spendingByPayee,
@@ -90,14 +94,12 @@ describe('readTransactions', () => {
       purchase({
         credit_debit_indicator: 'CRDT',
         debtor: { name: 'Employer' },
-        debtor_account: { other: { identification: '1234567890' } },
         creditor: { name: 'Me' },
       }),
     );
     expect(salary).toMatchObject({
       hundredths: 4250,
       counterparty: 'Employer',
-      counterpartyAccount: '1234567890',
     });
   });
 
@@ -112,9 +114,9 @@ describe('readTransactions', () => {
     );
     expect(result.transactions).toHaveLength(1);
     expect(result.unreadable).toEqual([
-      'transaction_amount custom',
-      'booked without a date',
-      ' invalid_type',
+      'row A1: transaction_amount custom',
+      'row A1: booked without a date',
+      expect.stringMatching(/^row \w+: {2}invalid_type$/),
     ]);
   });
 
@@ -262,18 +264,74 @@ describe('answers from the ledger', () => {
     );
   });
 
-  it('adds up what went to each payee, without transfers to own accounts', () => {
-    const rows = [
-      purchase(),
-      purchase({ entry_reference: 'A2', creditor: { name: 'NETTO' } }),
-      purchase({ entry_reference: 'A3', creditor: { name: 'Rema' } }),
-      purchase({ entry_reference: 'A4', creditor_account: { iban: 'DK_SAVINGS' } }),
-      purchase({ entry_reference: 'A5', credit_debit_indicator: 'CRDT' }),
+  const moved = (
+    accountId: string,
+    hundredths: number,
+    text = '',
+    date = '2026-12-29',
+  ): LedgerTransaction => ({
+    key: `${accountId}|${hundredths}|${text}`,
+    state: 'booked',
+    date,
+    hundredths,
+    currency: 'DKK',
+    counterparty: null,
+    text,
+    mcc: null,
+    accountId,
+  });
+
+  it.each([
+    ['VD 00012 SHOP 100 EXAMPLE STREET', 'SHOP'],
+    ['DK 12345 Shop 200 Sample Road 62', 'Shop'],
+    ['VD 00014 7-ELEVEN 999', '7-ELEVEN'],
+    ['VDK 02.01.26 BURGERPLACE', 'BURGERPLACE'],
+    ['VDK 03.01.26 03/01_10000_Fuel', '03/01_10000_Fuel'],
+    ['VD 00013 GROCER OLD TOWN', 'GROCER OLD TOWN'],
+    ['BS LENDER A/S', 'LENDER A/S'],
+    ['Faktura 1234', 'Faktura 1234'],
+  ])('names the payee of %s', (text, payee) => {
+    expect(payeeName(text)).toBe(payee);
+  });
+
+  it('pairs each transfer between own accounts once', () => {
+    const out = moved('a', -50000);
+    const arrival = moved('b', 50000);
+    const secondOut = moved('a', -50000, 'to someone else');
+    const sameAccount = moved('a', 1000);
+    const otherDay = moved('b', 2000, '', '2026-12-28');
+    const all = [
+      out,
+      secondOut,
+      arrival,
+      sameAccount,
+      moved('a', -1000),
+      otherDay,
+      moved('a', -2000),
     ];
-    const transactions = read(...rows).transactions.map((t) => t.transaction);
-    expect(spendingByPayee(transactions, new Set(['DK_SAVINGS']))).toEqual([
-      { label: 'Netto', currency: 'DKK', hundredths: 8500, count: 2 },
-      { label: 'Rema', currency: 'DKK', hundredths: 4250, count: 1 },
+    expect(ownTransfers(all)).toEqual(new Set([out, arrival]));
+  });
+
+  it('adds up what went to each payee, without transfers to own accounts', () => {
+    expect(
+      spendingByPayee([
+        moved('a', -4250, 'VD 00012 SHOP 100 EXAMPLE STREET'),
+        moved('a', -4250, 'DK 12345 Shop 200 Sample Road 62'),
+        moved('a', -1000, 'VD 00001 REMA'),
+        moved('a', -90000, 'Savings'),
+        moved('b', 90000),
+        moved('b', 700, 'a gift'),
+      ]),
+    ).toEqual([
+      { payee: 'SHOP', currency: 'DKK', hundredths: 8500, count: 2 },
+      { payee: 'REMA', currency: 'DKK', hundredths: 1000, count: 1 },
     ]);
+  });
+
+  it('tells accounts with one name apart by their last digits', () => {
+    expect(accountName({ label: 'Totalkonto', number: 'DK5000400440116243' })).toBe(
+      'Totalkonto …6243',
+    );
+    expect(accountName({ label: 'Totalkonto', number: null })).toBe('Totalkonto');
   });
 });

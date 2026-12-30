@@ -54,7 +54,8 @@ User can journal anytime — during the day via chat, or in response to the 9pm 
 ## Bank Data
 Jyske Bank accounts, synced daily (`bank-sync`, 06:40) into a local ledger. Run from the reclaw repo root:
 
-- **Questions:** `bun scripts/bank.ts status` (balances), `spending --from YYYY-MM-DD [--to …]` (per payee), `transactions --from YYYY-MM-DD [--to …] [--match TEXT]`. These read the local file; run `sync` only when the user wants today's newest (the bank allows about 4 reads a day).
+- **Questions:** `bun scripts/bank.ts status` (balances), `spending --from YYYY-MM-DD [--to …]` (per payee), `transactions --from YYYY-MM-DD [--to …] [--match TEXT]`. Bills to come are the pending rows of `transactions --from <tomorrow> --to <later>`. These read the local file; run `sync` only when the user wants today's newest (the bank allows about 4 reads a day).
+- **Balances at Jyske:** `ITAV` is booked, `FWAV` is what is left after reserved card purchases. Neither subtracts the bills to come.
 - **"link bank"** (first time, and at least every 180 days): `bun scripts/bank.ts link`, send the user the `approveAt` address. They approve with MitID, the browser ends on a page that does not load, and they send you that whole address. Run `bun scripts/bank.ts authorize '<address>'` at once: the code expires, and full history may last only about an hour.
 - **Incoming payments show no text or sender**, on purpose: the sender wrote it (ADR 0020). Do not read the ledger file or the raw rows to get around it; the user can look in the bank's app.
 - Setup and limits: vault note `personal/finance/enable-banking-research`.

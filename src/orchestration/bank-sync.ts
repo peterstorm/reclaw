@@ -7,6 +7,8 @@ import {
   type AccountSync,
   type Bank,
   type BankError,
+  type ReadTransactions,
+  accountName,
   consentEnd,
   describeBankError,
   fetchWindow,
@@ -66,16 +68,29 @@ const syncAccount = async (
 ): Promise<AccountSync> => {
   const at = now();
   const today = localDate(at, BANK_TIME_ZONE);
+  const label = accountName(account);
+  const recent = fetchWindow({ historyDue: false, syncedAt: at }, at);
   const window = fetchWindow(account, at);
-  const rows = await gateway.transactions(uid, window);
-  if (!rows.ok) return { kind: 'failed', label: account.label, error: rows.error };
-  if (window.kind === 'history') ledger.keepHistory(account.id, rows.value, at);
-  const balances = await gateway.balances(uid);
-  if (!balances.ok) return { kind: 'failed', label: account.label, error: balances.error };
+  // Jyske's full history holds booked rows only; the bills to come are in the dated answer.
+  const windows = window.kind === 'history' ? [window, recent] : [window];
 
-  const read = readTransactions(rows.value, today);
-  const added = ledger.saveSync(account.id, { read, balances: balances.value, today }, at);
-  return { kind: 'synced', label: account.label, added, unreadable: read.unreadable };
+  const reads: ReadTransactions[] = [];
+  for (const each of windows) {
+    const rows = await gateway.transactions(uid, each);
+    if (!rows.ok) return { kind: 'failed', label, error: rows.error };
+    if (each.kind === 'history') ledger.keepHistory(account.id, rows.value, at);
+    reads.push(readTransactions(rows.value, today));
+  }
+  const balances = await gateway.balances(uid);
+  if (!balances.ok) return { kind: 'failed', label, error: balances.error };
+
+  let added = 0;
+  for (const read of reads) {
+    added += ledger.saveSync(account.id, { read, balances: balances.value, today }, at);
+  }
+  // The dated rows are in the history too: a set does not report one bad row twice.
+  const unreadable = [...new Set(reads.flatMap((read) => read.unreadable))];
+  return { kind: 'synced', label, added, unreadable };
 };
 
 /**

@@ -27,6 +27,8 @@ Two facts shape the design:
   whole row when there is no reference, so a repeated or overlapping read stores nothing twice.
 - **History is read right after an approval,** and the answer is stored as it came before it is parsed. A
   parsing mistake can then be mended without the bank.
+- **A history read is followed by a dated one.** Jyske's history answer has booked rows only; the bills to
+  come are in the dated answer.
 - **Rows that cannot be read are reported,** with the field that did not fit.
 - **The words on an incoming payment are withheld** from the command's output, the sender's name included.
   Amount, date and account are shown. Outgoing payments show their payee.
@@ -45,6 +47,9 @@ the private key.
 - "Who paid me?" cannot be answered in chat. The bank's app can.
 - The user approves again about every 180 days. Reminders go out 14, 7, 3 and 1 days before.
 - The ledger exists only on the homelab. The bank can give back about 90 days of it, not more.
+
+- Jyske gives one text line per transaction and no counterparty, account or category. Payee names are cut
+  out of that text, and a transfer between own accounts is recognised by an equal amount on the same day.
 
 ## Residual risk
 

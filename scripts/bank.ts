@@ -18,9 +18,10 @@ import { parseArgs } from 'node:util';
 import {
   type AccountSync,
   JYSKE_BANK,
+  accountName,
   describeBankError,
   formatAmount,
-  isOwnTransfer,
+  ownTransfers,
   spendingByPayee,
   transactionLabel,
 } from '../src/core/bank.js';
@@ -75,9 +76,6 @@ const period = (): { readonly from: string; readonly to: string } => {
   return areDays ? { from, to } : fail('dates are YYYY-MM-DD');
 };
 
-const ownNumbers = (): ReadonlySet<string> =>
-  new Set(ledger.accounts().flatMap((account) => account.number ?? []));
-
 /** One entry per command in USAGE. */
 const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
   [
@@ -111,7 +109,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
         accounts: ledger.accounts().map((account) => {
           const latest = ledger.latestBalances(account.id);
           return {
-            label: account.label,
+            account: accountName(account),
             bank: account.bankName,
             covered: account.uid !== null,
             syncedAt: account.syncedAt,
@@ -129,20 +127,20 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     'transactions',
     () => {
       const { from, to } = period();
-      const labels = new Map(ledger.accounts().map((account) => [account.id, account.label]));
-      const own = ownNumbers();
+      const names = new Map(ledger.accounts().map((a) => [a.id, accountName(a)]));
+      const found = ledger.transactions(from, to);
+      const own = ownTransfers(found);
       const wanted = (values.match ?? '').toLowerCase();
       print(
-        ledger
-          .transactions(from, to)
+        found
           .map((t) => ({
             date: t.date,
             amount: formatAmount(t.hundredths, t.currency),
             what: transactionLabel(t),
-            account: labels.get(t.accountId),
+            account: names.get(t.accountId),
             mcc: t.mcc,
             pending: t.state === 'pending',
-            ownTransfer: isOwnTransfer(t, own),
+            ownTransfer: own.has(t),
           }))
           .filter((t) => t.what.toLowerCase().includes(wanted)),
       );
@@ -155,8 +153,8 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
       print({
         from,
         to,
-        payees: spendingByPayee(ledger.transactions(from, to), ownNumbers()).map((line) => ({
-          payee: line.label,
+        payees: spendingByPayee(ledger.transactions(from, to)).map((line) => ({
+          payee: line.payee,
           spent: formatAmount(line.hundredths, line.currency),
           count: line.count,
         })),

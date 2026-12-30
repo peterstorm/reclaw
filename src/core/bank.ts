@@ -10,6 +10,7 @@
 import { match } from 'ts-pattern';
 import { z } from 'zod';
 import { MS_PER_DAY, MS_PER_HOUR } from './credential-health.js';
+import { hash53Hex } from './short-hash.js';
 import { type Result, err, ok } from './types.js';
 
 // ─── Banks ────────────────────────────────────────────────────────────────────
@@ -234,7 +235,6 @@ export type BankTransaction = {
   readonly hundredths: number;
   readonly currency: string;
   readonly counterparty: string | null;
-  readonly counterpartyAccount: string | null;
   readonly text: string;
   readonly mcc: string | null;
 };
@@ -261,9 +261,7 @@ const transactionSchema = z.object({
   value_date: day,
   transaction_date: day,
   creditor: party,
-  creditor_account: accountNumberSchema.nullish(),
   debtor: party,
-  debtor_account: accountNumberSchema.nullish(),
   remittance_information: z.array(z.string()).nullish(),
 });
 
@@ -274,6 +272,13 @@ export type ReadTransactions = {
   }[];
   /** Why each row that was not in the documented format is missing. */
   readonly unreadable: readonly string[];
+};
+
+/** Enough to find a bad row again in the bank's answer, without what it says. */
+const rowId = (row: unknown): string => {
+  const parsed = z.object({ entry_reference: z.string() }).safeParse(row);
+  // unread-failure: a row without a reference is named by its content
+  return parsed.success ? parsed.data.entry_reference : hash53Hex(JSON.stringify(row));
 };
 
 /** `null`: a cancelled or rejected row, which moved no money. */
@@ -305,7 +310,6 @@ const readRow = (row: unknown, today: string): Result<BankTransaction | null, st
     hundredths,
     currency: wire.transaction_amount.currency,
     counterparty,
-    counterpartyAccount: (outgoing ? wire.creditor_account : wire.debtor_account) ?? null,
     text,
     mcc: wire.merchant_category_code ?? null,
   });
@@ -322,7 +326,7 @@ export const readTransactions = (rows: readonly unknown[], today: string): ReadT
   const unreadable: string[] = [];
   for (const row of rows) {
     const result = readRow(row, today);
-    if (!result.ok) unreadable.push(result.error);
+    if (!result.ok) unreadable.push(`row ${rowId(row)}: ${result.error}`);
     const transaction = result.ok ? result.value : null;
     if (transaction === null) continue;
     const slot = `${transaction.state}|${transaction.key}`;
@@ -413,12 +417,38 @@ export const syncMessage = (
 
 // ─── Questions about the ledger ───────────────────────────────────────────────
 
-/** Money moved to or from one of the user's own accounts is neither spent nor earned. */
-export const isOwnTransfer = (
-  transaction: Pick<BankTransaction, 'counterpartyAccount'>,
-  ownNumbers: ReadonlySet<string>,
-): boolean =>
-  transaction.counterpartyAccount !== null && ownNumbers.has(transaction.counterpartyAccount);
+export type LedgerTransaction = BankTransaction & { readonly accountId: string };
+
+/** Jyske calls every account "Totalkonto": the last digits tell them apart. */
+export const accountName = (account: {
+  readonly label: string;
+  readonly number: string | null;
+}): string =>
+  account.number === null ? account.label : `${account.label} …${account.number.slice(-4)}`;
+
+/**
+ * Money moved between the user's own accounts is neither spent nor earned. Jyske does not say which
+ * account the other end is, so an outgoing row is paired with an incoming one of the same amount on
+ * the same day in another account, each used once.
+ */
+export const ownTransfers = (
+  transactions: readonly LedgerTransaction[],
+): ReadonlySet<LedgerTransaction> => {
+  const paired = new Set<LedgerTransaction>();
+  for (const out of transactions) {
+    if (out.hundredths >= 0) continue;
+    const arrival = transactions.find(
+      (t) =>
+        t.hundredths === -out.hundredths &&
+        t.currency === out.currency &&
+        t.date === out.date &&
+        t.accountId !== out.accountId &&
+        !paired.has(t),
+    );
+    if (arrival !== undefined) paired.add(out).add(arrival);
+  }
+  return paired;
+};
 
 /**
  * What a transaction is called in an answer. Whoever sends money writes the text and the name,
@@ -431,8 +461,21 @@ export const transactionLabel = (
     ? '(incoming payment: text withheld)'
     : (transaction.counterparty ?? (transaction.text || '(no text)'));
 
+/** Jyske's marks before a payee: a card purchase (with a number or its date), and Betalingsservice. */
+const CARD_MARK = /^(?:VDK \d{2}\.\d{2}\.\d{2}|VD \d{5}|DK \d{5}) /;
+const DIRECT_DEBIT_MARK = /^BS /;
+
+/**
+ * One name for one payee. `VD 00012 SHOP 100 EXAMPLE STREET` and `DK 12345 Shop 200 Sample Road`
+ * are both Shop: in a card purchase, a number after the name is the shop and what follows its address.
+ */
+export const payeeName = (label: string): string =>
+  CARD_MARK.test(label)
+    ? label.replace(CARD_MARK, '').replace(/(\S)\s+\d+(?:\s.*)?$/, '$1')
+    : label.replace(DIRECT_DEBIT_MARK, '');
+
 export type SpendingLine = {
-  readonly label: string;
+  readonly payee: string;
   readonly currency: string;
   readonly hundredths: number;
   readonly count: number;
@@ -440,17 +483,17 @@ export type SpendingLine = {
 
 /** Money out per payee, largest first. Transfers between own accounts do not count. */
 export const spendingByPayee = (
-  transactions: readonly BankTransaction[],
-  ownNumbers: ReadonlySet<string>,
+  transactions: readonly LedgerTransaction[],
 ): readonly SpendingLine[] => {
+  const own = ownTransfers(transactions);
   const lines = new Map<string, SpendingLine>();
   for (const transaction of transactions) {
-    if (transaction.hundredths >= 0 || isOwnTransfer(transaction, ownNumbers)) continue;
-    const label = transactionLabel(transaction);
-    const id = `${transaction.currency}|${label.toLowerCase()}`;
+    if (transaction.hundredths >= 0 || own.has(transaction)) continue;
+    const payee = payeeName(transactionLabel(transaction));
+    const id = `${transaction.currency}|${payee.toLowerCase()}`;
     const line = lines.get(id);
     lines.set(id, {
-      label: line?.label ?? label,
+      payee: line?.payee ?? payee,
       currency: transaction.currency,
       hundredths: (line?.hundredths ?? 0) - transaction.hundredths,
       count: (line?.count ?? 0) + 1,
