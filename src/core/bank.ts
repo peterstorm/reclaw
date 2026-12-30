@@ -448,6 +448,14 @@ export type AccountSync =
   /** The current consent leaves the account out, or the bank lets nothing be fetched for it. */
   | { readonly kind: 'not-covered'; readonly label: string };
 
+/** What a sync prints. It is complete when no account failed and at least one was read. */
+export const syncReport = (results: readonly AccountSync[]) => ({
+  accounts: results.map((r) =>
+    r.kind === 'failed' ? { ...r, error: describeBankError(r.error) } : r,
+  ),
+  complete: results.every((r) => r.kind !== 'failed') && results.some((r) => r.kind === 'synced'),
+});
+
 type UnreadableRows = { readonly label: string; readonly rows: readonly string[] };
 
 type ConsentTerm = { readonly bankName: string; readonly validUntil: Date };

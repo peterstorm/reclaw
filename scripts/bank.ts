@@ -27,6 +27,7 @@ import {
   formatAmount,
   parsePeriod,
   spendingByPayee,
+  syncReport,
   transactionLines,
 } from '../src/core/bank.js';
 import { localDate } from '../src/core/clock.js';
@@ -66,12 +67,9 @@ const connect = async (): Promise<BankPorts> => ({
 
 const printSync = (results: readonly AccountSync[]): void => {
   if (results.length === 0) fail('no linked account to sync');
-  print(
-    results.map((r) => (r.kind === 'failed' ? { ...r, error: describeBankError(r.error) } : r)),
-  );
-  const complete = results.every((r) => r.kind !== 'failed');
-  const anyRead = results.some((r) => r.kind === 'synced');
-  if (!complete || !anyRead) process.exitCode = 1;
+  const { accounts, complete } = syncReport(results);
+  print(accounts);
+  if (!complete) process.exitCode = 1;
 };
 
 const PERIOD_PROBLEM: Record<PeriodError, string> = {

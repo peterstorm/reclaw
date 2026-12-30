@@ -21,6 +21,7 @@ import {
   readTransactions,
   spendingByPayee,
   syncMessage,
+  syncReport,
   transactionLabel,
   transactionLines,
 } from './bank.js';
@@ -138,10 +139,10 @@ describe('readTransactions', () => {
     expect(read(purchase(), purchase(), other).transactions).toHaveLength(2);
   });
 
-  it('keeps two equal purchases that have no reference', () => {
+  it('keeps every one of several equal purchases that have no reference', () => {
     const coffee = purchase({ entry_reference: null });
-    const keys = read(coffee, coffee).transactions.map((t) => t.transaction.key);
-    expect(new Set(keys).size).toBe(2);
+    const keys = read(coffee, coffee, coffee).transactions.map((t) => t.transaction.key);
+    expect(new Set(keys).size).toBe(3);
   });
 
   it('never gives a repeated purchase the key of another whose text ends in a number', () => {
@@ -198,6 +199,8 @@ describe('parseCallback', () => {
   it.each([
     ['https://bank.example/callback?error=access_denied&state=s1', 'access_denied'],
     ['https://bank.example/callback', 'no code and state'],
+    ['https://bank.example/callback?code=c1', 'no code and state'],
+    ['https://bank.example/callback?state=s1', 'no code and state'],
     ['c1', 'not a web address'],
   ])('refuses %s', (pasted, reason) => {
     const refused = parseCallback(pasted);
@@ -289,6 +292,19 @@ describe('the messages', () => {
     );
     expect(syncMessage([jyske(100)], [ended], [], NOW)).toContain('ended the access early');
     expect(syncMessage([jyske(-1)], [ended], [], NOW)).toBeNull();
+  });
+
+  it('reports a failure in words, and is complete only when an account was read and none failed', () => {
+    const notCovered: AccountSync = { kind: 'not-covered', label: 'Budget' };
+    expect(syncReport([synced, ended])).toEqual({
+      accounts: [synced, { ...ended, error: 'the bank access has ended (REVOKED_SESSION)' }],
+      complete: false,
+    });
+    expect(syncReport([synced, notCovered])).toEqual({
+      accounts: [synced, notCovered],
+      complete: true,
+    });
+    expect(syncReport([notCovered]).complete).toBe(false);
   });
 });
 

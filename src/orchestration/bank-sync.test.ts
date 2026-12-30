@@ -265,6 +265,21 @@ describe('syncing', () => {
     expect(stored()).toHaveLength(4);
   });
 
+  it('keeps all it had when an answer cannot be stored, and can store the next one', async () => {
+    const { bank, ledger, ports, stored } = await linked();
+    bank.rows = ok([row('9', { status: 'PDNG' })]);
+    await syncBank(ports, 'all');
+    const before = stored();
+    const unstorable = {
+      read: { transactions: [], unreadable: [] },
+      balances: [{ type: 'CLBD', hundredths: Number.NaN, currency: 'DKK' }],
+      today: '2026-12-31',
+    };
+    expect(() => ledger.saveSync('a', unstorable, daysLater(1))).toThrow('NOT NULL');
+    expect(stored()).toEqual(before);
+    expect(await syncBank(ports, 'all')).toMatchObject([{ kind: 'synced' }]);
+  });
+
   it('stores the balance of the day', async () => {
     const { ledger } = await linked();
     expect(ledger.latestBalances('a')).toEqual({
