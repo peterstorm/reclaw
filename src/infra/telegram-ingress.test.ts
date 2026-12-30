@@ -40,6 +40,7 @@ function makeIngress(attachmentDir = '/tmp/reclaw-ingress-unused') {
     pdfTextExtractor: undefined,
     sendMessage,
     stopTurn: vi.fn(),
+    pressButton: vi.fn(),
   };
   return { deps, lifecycle, sendMessage, files };
 }

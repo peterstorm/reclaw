@@ -93,6 +93,8 @@ export type IngressDeps = {
   readonly sendMessage: (chatId: number, text: string) => Promise<number>;
   /** The user pressed a turn's stop button: end turn `turnId` in `chatId`; false when it already finished. */
   readonly stopTurn: (chatId: number, turnId: TurnId) => boolean;
+  /** The user pressed another button: the toast that answers it, or undefined when nobody knows the button. */
+  readonly pressButton: (chatId: number, data: string) => Promise<string | undefined>;
 };
 
 type TelegramReplyMessage = {
@@ -286,6 +288,7 @@ function replyContextFromTelegram(
     author,
     ...(text !== undefined ? { text } : {}),
   });
+  // unread-failure: a message without its reply context is still a message
   return parsed.ok ? parsed.value : undefined;
 }
 
@@ -497,6 +500,24 @@ export function receiveStopPress(
 }
 
 /**
+ * Forward an authorized press of any other button and return its toast. A failure
+ * is only logged, as for the toast itself: whoever handles a button answers for it.
+ */
+export async function receiveButtonPress(
+  deps: Pick<IngressDeps, 'authorizedUserIds' | 'stopTurn' | 'pressButton'>,
+  press: ButtonPress,
+): Promise<string | undefined> {
+  const stopped = receiveStopPress(deps, press);
+  if (stopped !== undefined || !deps.authorizedUserIds.has(press.from.id)) return stopped;
+  try {
+    return await deps.pressButton(press.message?.chat.id ?? press.from.id, press.data);
+  } catch (err) {
+    console.error('[telegram] A button press failed:', err instanceof Error ? err.message : err);
+    return undefined;
+  }
+}
+
+/**
  * Answer a button press so the client stops its spinner. A failed answer is only
  * logged: throwing here would fail the ingress and stop polling over a toast.
  */
@@ -513,13 +534,13 @@ export async function answerPress(answer: () => Promise<unknown>): Promise<void>
 
 // ─── Registration ─────────────────────────────────────────────────────────────
 
-/** FR-001: route text, document and photo messages from authorized users to the handler, and stop-button presses to the running turn. */
+/** FR-001: route text, document and photo messages from authorized users to the handler, and button presses to the running turn or their own handler. */
 export function registerIngressHandlers(bot: Bot, deps: IngressDeps): void {
   bot.on('message:text', (ctx) => receiveText(deps, ctx));
   bot.on('message:document', (ctx) => receiveDocument(deps, ctx));
   bot.on('message:photo', (ctx) => receivePhoto(deps, ctx));
   bot.on('callback_query:data', async (ctx) => {
-    const text = receiveStopPress(deps, ctx.callbackQuery);
+    const text = await receiveButtonPress(deps, ctx.callbackQuery);
     await answerPress(() => ctx.answerCallbackQuery(text === undefined ? undefined : { text }));
   });
 }

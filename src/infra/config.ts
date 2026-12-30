@@ -55,6 +55,23 @@ const chatFallbackSchema = z
     return chain.ok ? chain.value : reject(chain.error);
   });
 
+const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
+
+/** FUGUE_URL: the origin of a Fugue host. A token goes with every request, so only loopback may be http. */
+const fugueUrlSchema = z.string().transform((raw, ctx) => {
+  const url = URL.canParse(raw) ? new URL(raw) : undefined;
+  const isSafe =
+    url?.protocol === 'https:' ||
+    (url?.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname));
+  if (url !== undefined && isSafe && url.href === `${url.origin}/`) return url.origin;
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    message:
+      'FUGUE_URL must be https://host or, on this machine, http://localhost:port, without a path',
+  });
+  return z.NEVER;
+});
+
 export const AppConfigSchema = z.object({
   telegramToken: z.string().min(1),
   authorizedUserIds: z.array(z.number().int().positive()).min(1),
@@ -76,6 +93,8 @@ export const AppConfigSchema = z.object({
   googlePassword: z.string().optional(),
   // The OAuth app /mail logs in to Gmail with; /mail is off without it.
   gmailClient: z.object({ clientId: z.string(), clientSecret: z.string() }).optional(),
+  // The Fugue host whose reviews are shown in the chat (ADR 0027); none are without it.
+  fugue: z.object({ url: fugueUrlSchema, token: z.string() }).optional(),
   obsidianVaultPath: z.string().optional(),
   // Location for skills that fetch weather, sun times, etc. Defaults to
   // Copenhagen so existing behavior is preserved when env vars are unset.
@@ -163,18 +182,38 @@ function parseCommaSeparatedIds(
   return ids.length > 0 ? ids : undefined;
 }
 
-/** The Gmail OAuth client, when both of its variables are set. One without the other is an error. */
+/** Two variables that only work together: both values, or none. One without the other is an error. */
+function parsePair(
+  env: Record<string, string | undefined>,
+  firstKey: string,
+  secondKey: string,
+  errors: string[],
+): readonly [string, string] | undefined {
+  const first = parseOptionalString(env[firstKey]);
+  const second = parseOptionalString(env[secondKey]);
+  if (first !== undefined && second !== undefined) return [first, second];
+  if (first !== undefined || second !== undefined) {
+    errors.push(`${firstKey} and ${secondKey}: set both or neither`);
+  }
+  return undefined;
+}
+
+/** The Gmail OAuth client, when both of its variables are set. */
 function rawGmailClient(
   env: Record<string, string | undefined>,
   errors: string[],
 ): Readonly<{ clientId: string; clientSecret: string }> | undefined {
-  const clientId = parseOptionalString(env.GMAIL_CLIENT_ID);
-  const clientSecret = parseOptionalString(env.GMAIL_CLIENT_SECRET);
-  if (clientId !== undefined && clientSecret !== undefined) return { clientId, clientSecret };
-  if (clientId !== undefined || clientSecret !== undefined) {
-    errors.push('GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET: set both or neither');
-  }
-  return undefined;
+  const pair = parsePair(env, 'GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', errors);
+  return pair && { clientId: pair[0], clientSecret: pair[1] };
+}
+
+/** The Fugue host and the team token for it, when both variables are set. */
+function rawFugue(
+  env: Record<string, string | undefined>,
+  errors: string[],
+): Readonly<{ url: string; token: string }> | undefined {
+  const pair = parsePair(env, 'FUGUE_URL', 'FUGUE_TOKEN', errors);
+  return pair && { url: pair[0], token: pair[1] };
 }
 
 type RawChatTarget = Readonly<{ backend: string | undefined; model?: string }>;
@@ -235,6 +274,7 @@ export function parseEnvToRaw(env: Record<string, string | undefined>): {
     googleEmail: env.GOOGLE_EMAIL,
     googlePassword: env.GOOGLE_PASSWORD,
     gmailClient: rawGmailClient(env, errors),
+    fugue: rawFugue(env, errors),
     obsidianVaultPath: env.OBSIDIAN_VAULT_PATH,
     latitude: parseFloatEnv('LATITUDE', env.LATITUDE, errors),
     longitude: parseFloatEnv('LONGITUDE', env.LONGITUDE, errors),

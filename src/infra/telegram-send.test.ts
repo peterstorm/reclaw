@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createTelegramSender } from './telegram-send.js';
+import { createTelegramSender, isRefusedByTelegram } from './telegram-send.js';
 
 // ─── Fake Bot API ─────────────────────────────────────────────────────────────
 //
@@ -230,6 +230,19 @@ describe('createTelegramSender — inline buttons', () => {
     for (const call of editMessageText.mock.calls) {
       expect(call).toEqual([5, 42, 'the reply', { parse_mode: 'HTML' }]);
     }
+  });
+});
+
+describe('isRefusedByTelegram', () => {
+  it('is only what trying again cannot change', () => {
+    const answered = (error_code: number) => Object.assign(new Error('x'), { error_code });
+    expect([400, 403, 429, 500].map((code) => isRefusedByTelegram(answered(code)))).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(isRefusedByTelegram(new Error('network'))).toBe(false);
   });
 });
 

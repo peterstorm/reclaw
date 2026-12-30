@@ -76,6 +76,11 @@ function isNotModified(err: unknown): boolean {
   return errorMessage(err).includes('message is not modified');
 }
 
+/** Whether Telegram refused a call for good, such as an edit of a deleted message: trying again changes nothing. */
+export function isRefusedByTelegram(err: unknown): boolean {
+  return isRecord(err) && (err.error_code === 400 || err.error_code === 403);
+}
+
 /** How a Telegram 429 says to wait: its own positive retry_after, or our backoff schedule. */
 type RateLimit =
   | { readonly kind: 'retry-after'; readonly seconds: number }

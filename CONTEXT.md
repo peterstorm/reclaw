@@ -100,6 +100,19 @@ Decision: `docs/adr/0017-web-reader-sandbox.md`.
 | **Egress proxy** | The sandbox's only way out: a per-run HTTP proxy that connects to public addresses on ports 80 and 443. | The host's network |
 | **Run login** | The access token a sandboxed run is given, without the refresh token. | The host CLI's own login |
 
+## Fugue reviews
+
+Code: `src/core/fugue-review.ts`, `src/infra/{fugue-client,shown-reviews}.ts`,
+`src/orchestration/fugue-reviews.ts`. Decision: `docs/adr/0027-fugue-reviews-in-the-chat.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Review** | An output of a Fugue run that somebody has to approve or reject before the run goes on. | A learning review (FSRS) |
+| **Opening** | Fugue's name for one review. A run that is sent back to its gate gets another opening. A decision names it. | The gate (`nodeId`), which stays the same |
+| **Shown review** | A review with its messages in the chat, kept until its run has ended. | An open review: what Fugue lists as waiting |
+| **Review token** | The random name of a shown review in its buttons. | `FUGUE_TOKEN`, the team's credential |
+| **Round** | One pass: ask what is open, show what is new, bring the rest up to date. | A recall round (learning) |
+
 ## Mail search (/mail)
 
 Code: `src/core/mail-{search,message,answer,text}.ts`, `src/core/mailbox.ts` (ports),

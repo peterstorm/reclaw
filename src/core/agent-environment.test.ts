@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SKILL_ENVIRONMENT_VARIABLES,
   type SkillEnvironmentVariable,
   buildAgentProcessEnvironment,
   resolveSkillEnvironment,
@@ -137,6 +138,20 @@ describe('buildAgentProcessEnvironment', () => {
 
     expect(inherited).toEqual({ PATH: '/bin', TELEGRAM_TOKEN: 'secret' });
     expect(explicit).toEqual({ GARMIN_EMAIL: 'runner@example.com' });
+  });
+});
+
+describe('the Fugue token', () => {
+  it('reaches no agent and can be granted to no skill: an agent must not approve its own work', () => {
+    const service = { PATH: '/bin', FUGUE_URL: 'https://fugue.example', FUGUE_TOKEN: 'secret' };
+    for (const target of [
+      { backend: 'claude' },
+      { backend: 'pi' },
+      { backend: 'pi', provider: 'google' },
+    ]) {
+      expect(buildAgentProcessEnvironment(service, target)).toEqual({ PATH: '/bin' });
+    }
+    expect(SKILL_ENVIRONMENT_VARIABLES.filter((name) => name.startsWith('FUGUE'))).toEqual([]);
   });
 });
 

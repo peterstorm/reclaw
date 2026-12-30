@@ -110,6 +110,7 @@ const makeTelegram = (): TelegramAdapter => ({
   sendChunkedMessage: vi.fn().mockResolvedValue([1]),
   onMessage: vi.fn(),
   onStopPressed: vi.fn(),
+  onButtonPressed: vi.fn(),
 });
 
 const closeQueues = async (queues: Queues): Promise<void> => {

@@ -43,6 +43,7 @@ function telegram(overrides: Partial<TelegramAdapter> = {}): TelegramAdapter {
     sendChunkedMessage: vi.fn().mockResolvedValue([]),
     onMessage: vi.fn(),
     onStopPressed: vi.fn(),
+    onButtonPressed: vi.fn(),
     ...overrides,
   };
 }

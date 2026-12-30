@@ -68,6 +68,7 @@ const telegram = () =>
     sendChunkedMessage: vi.fn().mockResolvedValue([STATUS_ID]),
     onMessage: vi.fn(),
     onStopPressed: vi.fn(),
+    onButtonPressed: vi.fn(),
   }) satisfies TelegramAdapter;
 
 type FakeTelegram = ReturnType<typeof telegram>;
