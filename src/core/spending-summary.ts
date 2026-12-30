@@ -184,7 +184,7 @@ const unsortedLines = (spent: readonly CategorySpending[]): readonly string[] =>
   const more = payees.length - listed.length;
   return [
     '',
-    `Not in a category yet: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Tell me where they belong.`,
+    `Not in a category yet: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Ask me to look them up.`,
   ];
 };
 

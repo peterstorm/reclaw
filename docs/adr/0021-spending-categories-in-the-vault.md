@@ -31,7 +31,8 @@ merchant category code either.
 
 ## Consequences
 
-- The user, or chat on their behalf, sorts a new payee by adding one line to the note.
+- Chat looks up a new payee on the web and adds one line to the note; the user can correct it. The answer
+  is then the same every month, because only the note decides.
 - `bank.ts spending` and `summary` need the note. `transactions` and `status` do not.
 - What was bought is unknown: a bank payment has a shop and an amount.
 - Purchases are counted, not shopping days, since the day of booking is not always the day of purchase.
@@ -41,5 +42,5 @@ merchant category code either.
 
 - **A rules file in the repository, or an ignored one beside it.** The first publishes the payees. The
   second has no backup, and the user cannot edit it from a phone.
-- **A model that sorts payees.** It would answer differently from month to month, and it would have to be
+- **A model that sorts payees for each summary.** It would answer differently from month to month, and it would have to be
   checked against the list this note already is.

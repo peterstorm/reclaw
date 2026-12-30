@@ -173,7 +173,7 @@ describe('the monthly message', () => {
         'Bills that changed',
         '• Phone Company: 99 kr → 129 kr',
         '',
-        'Not in a category yet: Cloud Storage (25 kr). Tell me where they belong.',
+        'Not in a category yet: Cloud Storage (25 kr). Ask me to look them up.',
       ].join('\n'),
     );
   });
@@ -235,7 +235,7 @@ describe('the monthly message', () => {
       paid(`Unknown ${'ABCDEFGHIJ'[i]}`, 100 - i),
     );
     const text = summary(unknown, '2027-03-04');
-    expect(text).toContain('Unknown H (93 kr) and 2 more. Tell me where they belong.');
+    expect(text).toContain('Unknown H (93 kr) and 2 more. Ask me to look them up.');
     expect(text).not.toContain('Unknown I');
   });
 
