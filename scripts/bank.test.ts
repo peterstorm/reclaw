@@ -25,7 +25,8 @@ const bank = (...args: string[]) => {
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 };
 
-describe.skipIf(!hasBun)('bank command', () => {
+// Each test starts Bun, which takes seconds on a loaded machine.
+describe.skipIf(!hasBun)('bank command', { timeout: 30_000 }, () => {
   it('answers for the period it is given', () => {
     const answer = bank('spending', '--from', '2026-01-01', '--to', '2026-01-31');
     expect(answer).toMatchObject({ status: 0, stderr: '' });
