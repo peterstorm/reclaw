@@ -1,0 +1,9 @@
+name: Grocery Sync
+# Reads new nemlig.com orders and Netto+ receipts into
+# ~/.local/state/reclaw/groceries/groceries.sqlite. Runs the in-process script below, no LLM
+# (ADR 0022, ADR 0023). Silent, also before the first login; one message when a login has ended.
+schedule: "50 6 * * *"
+permissionProfile: scheduled
+script: grocery-sync.ts
+validityWindowMinutes: 240
+timeout: 900

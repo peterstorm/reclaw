@@ -20,7 +20,7 @@ import {
 } from '../core/bank.js';
 import { errorMessage } from '../core/error-message.js';
 import { type Result, err, ok } from '../core/types.js';
-import type { HttpFetch } from './http-fetch.js';
+import { type HttpFetch, readJson } from './http-fetch.js';
 
 const API = 'https://api.enablebanking.com';
 const TOKEN_SECONDS = 600;
@@ -62,16 +62,6 @@ const signToken = (app: EnableBankingApp, now: Date): string => {
   const unsigned = `${base64url(header)}.${base64url(claims)}`;
   const signature = createSign('RSA-SHA256').update(unsigned).sign(app.privateKeyPem);
   return `${unsigned}.${signature.toString('base64url')}`;
-};
-
-const readJson = async (response: Response): Promise<unknown> => {
-  const text = await response.text();
-  try {
-    return JSON.parse(text);
-  } catch {
-    // unread-failure: an HTML error page is null, which the status explains and no schema accepts
-    return null;
-  }
 };
 
 export const enableBankingGateway = (

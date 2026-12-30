@@ -141,6 +141,22 @@ Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-
 | **Purchase** | One booked payment to a payee. Two on one day are two. | A shopping day: Jyske gives the day of booking, not always the day of the purchase |
 | **Put aside** | Money sent to a payee under Savings. It left the linked accounts and is not spent. | Own transfer |
 
+## Groceries (store accounts → local ledger)
+
+Code: `src/core/{groceries,grocery-ports,nemlig,netto}.ts`,
+`src/infra/{nemlig,netto,store-request,stores,grocery-ledger}.ts`,
+`src/orchestration/grocery-sync.ts`, `scripts/groceries.ts`, skill `grocery-sync`.
+Decisions: `docs/adr/0022-nemlig-orders-read-as-the-website-does.md`,
+`docs/adr/0023-netto-receipts-read-as-the-app-does.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Store** | A shop whose account can be read. nemlig.com and Netto. | A payee in the bank ledger |
+| **Session** | What stands in for the password after a login: nemlig's cookies, Netto's refresh token. The store replaces it while it is read. | A Claude or Pi conversation session |
+| **Receipt** | One charged purchase, delivered or carried home, with its product lines, as the store lists it. | A bank payment, which has only a shop and an amount |
+| **Shelf (group)** | The store's own grouping of products, such as `Køl`. Netto names none, so it is one group. | A spending category, which the user decides |
+| **Fees** | What of a receipt was no product: delivery, packaging, deposits, less any bonus. | — |
+
 ## Instagram ingest (posts → vault notes)
 
 Code: `src/core/instagram-*.ts`, `src/orchestration/instagram-ingest.ts`,

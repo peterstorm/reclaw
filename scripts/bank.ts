@@ -22,10 +22,10 @@ import {
   type AccountSync,
   BANK_TIME_ZONE,
   JYSKE_BANK,
-  type PeriodError,
   accountName,
   describeBankError,
   describeLinkError,
+  describePeriodError,
   formatAmount,
   parsePeriod,
   spendingByPayee,
@@ -86,15 +86,9 @@ const printSync = (results: readonly AccountSync[]): void => {
   if (!complete) process.exitCode = 1;
 };
 
-const PERIOD_PROBLEM: Record<PeriodError, string> = {
-  'no-start': '--from YYYY-MM-DD is required',
-  'not-a-day': 'dates are YYYY-MM-DD, and the day must exist',
-  reversed: '--from is after --to (without --to, the period ends today)',
-};
-
 const period = () => {
   const parsed = parsePeriod(values.from, values.to ?? localDate(now(), BANK_TIME_ZONE));
-  return parsed.ok ? parsed.value : fail(PERIOD_PROBLEM[parsed.error]);
+  return parsed.ok ? parsed.value : fail(describePeriodError(parsed.error));
 };
 
 /** One entry per command in USAGE. */

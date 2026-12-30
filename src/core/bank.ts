@@ -589,7 +589,15 @@ export const transactionLines = (
 };
 
 type Period = { readonly from: IsoDate; readonly to: IsoDate };
-export type PeriodError = 'no-start' | 'not-a-day' | 'reversed';
+type PeriodError = 'no-start' | 'not-a-day' | 'reversed';
+
+export const describePeriodError = (error: PeriodError): string => PERIOD_PROBLEM[error];
+
+const PERIOD_PROBLEM: Record<PeriodError, string> = {
+  'no-start': '--from YYYY-MM-DD is required',
+  'not-a-day': 'dates are YYYY-MM-DD, and the day must exist',
+  reversed: '--from is after --to (without --to, the period ends today)',
+};
 
 /** The days a question is about, both included. */
 export const parsePeriod = (from: string | undefined, to: string): Result<Period, PeriodError> => {
