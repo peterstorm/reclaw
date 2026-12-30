@@ -4,6 +4,7 @@
  *
  *   bun scripts/groceries.ts login nemlig     asks for email and password; run it yourself, in a terminal
  *   bun scripts/groceries.ts login netto      gives an address to log in at; also in a terminal
+ *   bun scripts/groceries.ts login coop       the same, in three steps, with MitID
  *   bun scripts/groceries.ts sync <store>     fetch new receipts now
  *   bun scripts/groceries.ts status           login and receipts per store
  *   bun scripts/groceries.ts receipts --from YYYY-MM-DD [--to YYYY-MM-DD]
@@ -16,6 +17,7 @@
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
+import { match } from 'ts-pattern';
 import {
   BANK_TIME_ZONE,
   describePeriodError,
@@ -33,13 +35,13 @@ import {
   parseStore,
   productsBought,
 } from '../src/core/groceries.js';
-import type { Result } from '../src/core/types.js';
+import { type Result, ok } from '../src/core/types.js';
+import { type CoopLoginStep, startCoopLogin } from '../src/infra/coop.js';
 import { GROCERY_LEDGER_PATH, openGroceryLedger } from '../src/infra/grocery-ledger.js';
 import { logInToNemlig } from '../src/infra/nemlig.js';
 import { startNettoLogin } from '../src/infra/netto.js';
-import { storePause } from '../src/infra/store-request.js';
 import { connectStore } from '../src/infra/stores.js';
-import { syncStore } from '../src/orchestration/grocery-sync.js';
+import { type GrocerySync, logInAndSync, syncStore } from '../src/orchestration/grocery-sync.js';
 
 const USAGE = `usage: groceries.ts login <store> | sync <store> | status | receipts | products (stores: ${ALL_STORES.join(', ')})`;
 
@@ -65,7 +67,7 @@ const store = (): Store => parseStore(storeName) ?? fail(USAGE);
 const receipts = () => {
   const period = parsePeriod(values.from, values.to ?? localDate(now(), BANK_TIME_ZONE));
   if (!period.ok) return fail(describePeriodError(period.error));
-  return ledger.receipts(period.value.from, period.value.to);
+  return ledger.receipts(period.value);
 };
 
 /** Ask in the terminal. A hidden answer is not shown while it is typed. */
@@ -74,37 +76,79 @@ const ask = async (question: string, hidden = false): Promise<string> => {
   const nowhere = new Writable({ write: (_chunk, _encoding, done) => done() });
   const output = hidden ? nowhere : process.stdout;
   const terminal = createInterface({ input: process.stdin, output, terminal: true });
+  // Without this, Ctrl-C ends in a page of stack trace.
+  terminal.on('SIGINT', () => process.exit(130));
   const answer = await terminal.question('');
   terminal.close();
   if (hidden) process.stdout.write('\n');
   return answer;
 };
 
-const sync = async (from: Store): Promise<void> => {
-  const ports = { ledger, now, connect: connectStore, pause: storePause };
-  const synced = await syncStore(ports, from);
+const ports = { ledger, now, connect: connectStore };
+const printSync = (from: Store, synced: Result<GrocerySync, StoreError>): void =>
   print(synced.ok ? synced.value : fail(describeStoreError(from, synced.error)));
+
+const say = (text: string): void => {
+  process.stdout.write(`\n${text}\n\n`);
 };
+const askEmail = async (at: Store): Promise<string> =>
+  (await ask(`Email at ${STORES[at]}: `)).trim();
+
+const nextCoopPage = (step: Exclude<CoopLoginStep, { readonly kind: 'done' }>): string =>
+  match(step)
+    .with(
+      { kind: 'approve' },
+      (
+        page,
+      ) => `2. Open this address in the same window and approve in MitID. It ends on a page that wants to
+   open the Coop app. Copy the address of that page and paste it here.
+
+${page.url}`,
+    )
+    .with(
+      { kind: 'finish' },
+      (page) => `3. Open this address in the same window. It ends on a page that does not load
+   (https://mobile-app/…). Copy its whole address and paste it here at once.
+
+${page.url}`,
+    )
+    .with(
+      { kind: 'unusable' },
+      ({ reason }) =>
+        `That address cannot be used: ${reason}.\nPaste the right one, or stop with Ctrl-C and start again.`,
+    )
+    .exhaustive();
 
 /** How each store lets the user in. Gives the session to keep. */
-const LOG_IN: Readonly<Record<Store, (email: string) => Promise<Result<string, StoreError>>>> = {
-  nemlig: async (email) =>
+const LOG_IN: Readonly<Record<Store, () => Promise<Result<string, StoreError>>>> = {
+  nemlig: async () =>
     logInToNemlig(fetch, {
-      email,
+      email: await askEmail('nemlig'),
       password: await ask('Password (not shown, not stored): ', true),
     }),
-  netto: async (email) => {
-    const login = startNettoLogin(fetch, email);
-    process.stdout.write(`
-1. Open this address in a browser and log in to Netto+:
+  netto: async () => {
+    const login = startNettoLogin(fetch, await askEmail('netto'));
+    say(`1. Open this address in a browser and log in to Netto+:
 
 ${login.url}
 
 2. The browser then ends on a page that does not load (http://localhost/#…). Copy its whole
-   address and paste it here at once: the code in it is good for a short time.
-
-`);
+   address and paste it here at once: the code in it is good for a short time.`);
     return login.finish(await ask('Address: '));
+  },
+  coop: async () => {
+    const login = startCoopLogin(fetch);
+    say(`1. Open this address in a new private window of your browser. Log in with your email or phone
+   number until the page says "Log ind med MitID". Do not go on from there: copy the address of
+   that page and paste it here.
+
+${login.url}`);
+    for (;;) {
+      const step = await login.follow(await ask('Address: '));
+      if (!step.ok) return step;
+      if (step.value.kind === 'done') return ok(step.value.session);
+      say(nextCoopPage(step.value));
+    }
   },
 };
 
@@ -115,19 +159,25 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     async () => {
       const to = store();
       if (!process.stdin.isTTY) fail('log in yourself, in a terminal, and not through chat');
-      const email = (await ask(`Email at ${STORES[to]}: `)).trim();
-      const session = await LOG_IN[to](email);
-      if (!session.ok) return fail(describeStoreError(to, session.error));
-      ledger.saveLogin(to, session.value);
-      process.stdout.write('Logged in. Reading your receipts, about one a second…\n');
-      await sync(to);
+      const synced = await logInAndSync(ports, to, async () => {
+        const session = await LOG_IN[to]();
+        if (session.ok) say('Logged in. Reading your receipts, about one a second…');
+        return session;
+      });
+      printSync(to, synced);
     },
   ],
-  ['sync', () => sync(store())],
+  [
+    'sync',
+    async () => {
+      const from = store();
+      printSync(from, await syncStore(ports, from));
+    },
+  ],
   [
     'status',
     () => {
-      const all = ledger.receipts('1970-01-01', '9999-12-31');
+      const all = ledger.receipts();
       print(
         ALL_STORES.map((of) => {
           const login = ledger.login(of);

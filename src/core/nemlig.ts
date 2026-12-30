@@ -4,8 +4,12 @@
 // of open-source clients (ADR 0022) and can change any day, so what does not fit is an error.
 
 import { z } from 'zod';
-import { type ListedPurchase, type ReceiptLine, kronerSchema } from './groceries.js';
-import { isoDateSchema } from './iso-date.js';
+import {
+  type ListedPurchase,
+  type ReceiptLine,
+  kronerSchema,
+  localDaySchema,
+} from './groceries.js';
 
 export const antiForgerySchema = z.object({ Value: z.string().min(1) });
 export const tokenSchema = z.object({ access_token: z.string().min(1) });
@@ -14,13 +18,8 @@ const orderSchema = z
   .object({
     Id: z.number().int(),
     Total: kronerSchema,
-    // Danish local time without a zone, so its first ten characters are the day.
-    DeliveryTime: z.object({
-      Start: z
-        .string()
-        .transform((at) => at.slice(0, 10))
-        .pipe(isoDateSchema),
-    }),
+    // Danish local time without a zone.
+    DeliveryTime: z.object({ Start: localDaySchema }),
     HasInvoice: z.boolean(),
   })
   .transform(

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "kind": "loom-verification-manifest",
+  "checks": [
+    {
+      "id": "project:tests",
+      "scope": "wave",
+      "executable": "node_modules/.bin/vitest",
+      "args": ["run", "--reporter=junit", "--outputFile=.loom/completion-reports/suite.junit.xml"],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/suite.junit.xml"
+      }
+    }
+  ],
+  "affectedRunner": {
+    "executable": "node_modules/.bin/vitest",
+    "args": [
+      "run",
+      "--reporter=junit",
+      "--outputFile=.loom/completion-reports/affected.junit.xml",
+      "{files}"
+    ],
+    "cwd": ".",
+    "timeoutMs": 120000,
+    "report": {
+      "kind": "required-file",
+      "path": ".loom/completion-reports/affected.junit.xml"
+    }
+  }
+}

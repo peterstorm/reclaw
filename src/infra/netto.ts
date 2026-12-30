@@ -3,7 +3,7 @@
 // Reads the user's own receipts from the service behind the Netto+ app (ADR 0023). It only ever
 // reads; the POSTs are the login and its renewal.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { z } from 'zod';
 import { type StoreError, parseAnswer } from '../core/groceries.js';
 import type { StoreGateway } from '../core/grocery-ports.js';
@@ -20,7 +20,7 @@ import {
 } from '../core/netto.js';
 import { type Result, err, ok } from '../core/types.js';
 import type { HttpFetch } from './http-fetch.js';
-import { requestStore } from './store-request.js';
+import { pkcePair, requestStore } from './store-request.js';
 
 const TOKEN_SERVICE = 'https://idp.dsgapps.dk/token';
 const RECEIPT_SERVICE = 'https://p-club.dsgapps.dk/api/cp/receipt';
@@ -50,11 +50,11 @@ const requestTokens = async (
  * session. Nobody else can use the code in it: that takes the verifier, which stays in here.
  */
 export const startNettoLogin = (fetch: HttpFetch, email: string) => {
-  const verifier = randomBytes(48).toString('base64url');
+  const { verifier, challenge } = pkcePair();
   return {
     url: nettoLoginUrl({
       email,
-      codeChallenge: createHash('sha256').update(verifier).digest('base64url'),
+      codeChallenge: challenge,
       nonce: randomBytes(16).toString('base64url'),
     }),
     finish: async (address: string): Promise<Result<string, StoreError>> => {
@@ -71,36 +71,34 @@ export const startNettoLogin = (fetch: HttpFetch, email: string) => {
   };
 };
 
+const askReceipts = (fetch: HttpFetch, path: string, tokens: NettoTokens) =>
+  requestStore(fetch, `${RECEIPT_SERVICE}${path}`, {
+    headers: {
+      Authorization: `Bearer ${tokens.access_token}`,
+      'x-id_token': `Bearer ${tokens.id_token}`,
+      'X-tenantAlias': TENANT,
+    },
+  });
+
 /** The session is the refresh token alone: a visit starts with a renewal. */
 export const nettoGateway = (
   fetch: HttpFetch,
   session: string,
   renewed: (session: string) => void,
 ): StoreGateway => {
-  let refreshToken = session;
   let current: NettoTokens | null = null;
 
   const renew = async (): Promise<Result<NettoTokens, StoreError>> => {
     const tokens = await requestTokens(fetch, {
       grant_type: 'refresh_token',
-      refresh_token: refreshToken,
+      refresh_token: current?.refresh_token ?? session,
     });
     if (tokens.ok) {
       current = tokens.value;
-      refreshToken = tokens.value.refresh_token;
-      renewed(refreshToken);
+      renewed(tokens.value.refresh_token);
     }
     return tokens;
   };
-
-  const ask = (path: string, tokens: NettoTokens) =>
-    requestStore(fetch, `${RECEIPT_SERVICE}${path}`, {
-      headers: {
-        Authorization: `Bearer ${tokens.access_token}`,
-        'x-id_token': `Bearer ${tokens.id_token}`,
-        'X-tenantAlias': TENANT,
-      },
-    });
 
   const call = async <S extends z.ZodTypeAny>(
     what: string,
@@ -109,13 +107,13 @@ export const nettoGateway = (
   ): Promise<Result<z.output<S>, StoreError>> => {
     const tokens = current === null ? await renew() : ok(current);
     if (!tokens.ok) return tokens;
-    let answer = await ask(path, tokens.value);
+    let answer = await askReceipts(fetch, path, tokens.value);
     if (!answer.ok) return answer;
     // A first sync of years can outlast an access token.
     if (answer.value.status === 401 || expiredSchema.safeParse(answer.value.body).success) {
       const again = await renew();
       if (!again.ok) return again;
-      answer = await ask(path, again.value);
+      answer = await askReceipts(fetch, path, again.value);
       if (!answer.ok) return answer;
     }
     const { status, body } = answer.value;

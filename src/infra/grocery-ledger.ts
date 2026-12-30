@@ -144,7 +144,7 @@ export const openGroceryLedger = (path: string): GroceryLedger => {
         z.array(idRow).parse(db.prepare('SELECT id FROM receipt WHERE store = ?').all(store)),
       ),
     saveReceipt: saveReceipt(db),
-    receipts: (from, to) => {
+    receipts: (period) => {
       const lines = db.prepare(
         'SELECT * FROM receipt_line WHERE store = ? AND receipt_id = ? ORDER BY position',
       );
@@ -153,7 +153,7 @@ export const openGroceryLedger = (path: string): GroceryLedger => {
         .parse(
           db
             .prepare('SELECT * FROM receipt WHERE date BETWEEN ? AND ? ORDER BY date, store, id')
-            .all(from, to),
+            .all(period?.from ?? '0000-01-01', period?.to ?? '9999-12-31'),
         )
         .map((receipt) => ({
           ...receipt,

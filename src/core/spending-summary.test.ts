@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { LedgerTransaction } from './bank.js';
+import { type IsoDate, isoDateSchema } from './iso-date.js';
 import { type CategoryRules, describeNoteError, parseCategoryNote } from './spending-categories.js';
 import {
   type Month,
@@ -62,8 +63,15 @@ const paid = (
   };
 };
 
-const summary = (transactions: readonly LedgerTransaction[], readThrough: string | null) =>
-  monthlySummary(FEBRUARY, { transactions, readThrough }, RULES);
+const summary = (
+  transactions: readonly LedgerTransaction[],
+  readThrough: string | null,
+  lost: readonly string[] = [],
+) => {
+  const day = (raw: string): IsoDate => isoDateSchema.parse(raw);
+  const read = { readThrough: readThrough === null ? null : day(readThrough), lost: lost.map(day) };
+  return monthlySummary(FEBRUARY, { transactions, ...read }, RULES);
+};
 
 describe('months', () => {
   it('knows their first and last day', () => {
@@ -208,6 +216,53 @@ describe('the monthly message', () => {
     expect(text).not.toContain('100 kr more');
   });
 
+  it('gives no weekly rate when an account was last read before the month', () => {
+    const text = summary([paid('Bus', 10, '2027-01-01'), paid('Corner Shop', 200)], '2027-01-31');
+    expect(text).toContain('Groceries in shops: 200 kr, 1 purchase, 200 kr each');
+    // One day is enough for a rate.
+    expect(summary([paid('Corner Shop', 200, '2027-02-01')], '2027-02-01')).toContain(
+      '1 purchase, about 7 a week',
+    );
+  });
+
+  it('names the shops by visits, not by money', () => {
+    const visits = (shop: string, times: number, kroner: number) =>
+      Array.from({ length: times }, () => paid(shop, kroner));
+    const note = '## Groceries in shops\n- Shop';
+    const rows = [
+      ...visits('Shop Dear', 1, 5000),
+      ...visits('Shop Mid', 2, 900),
+      ...visits('Shop Near', 5, 20),
+      ...visits('Shop Far', 3, 100),
+    ];
+    const read = { readThrough: isoDateSchema.parse('2027-03-04'), lost: [] };
+    expect(monthlySummary(FEBRUARY, { transactions: rows, ...read }, rulesOf(note))).toContain(
+      '5 of them under 100 kr. Most often: Shop Near 5×, Shop Far 3×, Shop Mid 2×',
+    );
+  });
+
+  it.each([
+    ['before both months', '2026-12-31', false],
+    ['on the first day of the month before', '2027-01-01', true],
+    ['on the last day of the month', '2027-02-28', true],
+    ['after the month', '2027-03-01', false],
+  ])('compares nothing when an account was lost in one of the months: %s', (_, day, gap) => {
+    const text = summary([...january, paid('Bus', 300)], '2027-03-04', ['2027-03-02', day]);
+    expect(text.includes('100 kr more')).toBe(!gap);
+    expect(text.includes('an account the bank access no longer covers')).toBe(gap);
+    expect(text).not.toContain('Not complete');
+  });
+
+  it('says from which day the first lost account is missing', () => {
+    expect(summary(january, '2027-03-04', ['2027-02-20', '2027-01-15'])).toBe(
+      [
+        '📊 February 2027',
+        'The ledger has no payments in kroner in this month.',
+        'Not counted after 15 January: an account the bank access no longer covers.',
+      ].join('\n'),
+    );
+  });
+
   it('leaves out bills to come, own transfers and other currencies, and names the last', () => {
     const text = summary(
       [
@@ -227,6 +282,16 @@ describe('the monthly message', () => {
   it('says so when the month has no payments', () => {
     expect(summary(january, '2027-03-04')).toBe(
       '📊 February 2027\nThe ledger has no payments in kroner in this month.',
+    );
+  });
+
+  it('does not pass off a month that was never read as one without payments', () => {
+    expect(summary(january, '2027-01-31')).toBe(
+      [
+        '📊 February 2027',
+        'The ledger has no payments in kroner in this month.',
+        'Not complete: an account has not been read since the month ended.',
+      ].join('\n'),
     );
   });
 

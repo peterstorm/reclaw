@@ -143,6 +143,10 @@ describe('the lines of a receipt', () => {
     ]);
   });
 
+  it('are refused when there is none: the receipt would never be read again', () => {
+    expect(nettoLinesSchema.safeParse({ lineItems: [] }).success).toBe(false);
+  });
+
   it('are read from a list of one as well', () => {
     expect(nettoLinesSchema.parse([{ salesTotal: 9, lineItems: [line()] }])).toEqual([cola]);
   });

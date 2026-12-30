@@ -17,14 +17,12 @@ export type GroceryPorts = {
   readonly ledger: GroceryLedger;
   readonly connect: ConnectStore;
   readonly now: () => Date;
-  /** Between two receipts: the first sync reads years of them, and the store is not ours. */
-  readonly pause: () => Promise<void>;
 };
 
 export type GrocerySync = { readonly added: number; readonly reread: number };
 
 const readStore = async (
-  { ledger, connect, now, pause }: GroceryPorts,
+  { ledger, connect, now }: GroceryPorts,
   store: Store,
 ): Promise<Result<GrocerySync, StoreError>> => {
   const login = ledger.login(store);
@@ -39,49 +37,78 @@ const readStore = async (
   if (!listed.ok) return failed(listed.error);
   const stored = ledger.receiptIds(store);
   const wanted = purchasesToRead(store, listed.value, stored, localDate(now(), BANK_TIME_ZONE));
+  let unreadable: StoreError | null = null;
   for (const purchase of wanted) {
-    await pause();
     const receipt = await gateway.receipt(purchase);
-    if (!receipt.ok) return failed(receipt.error);
-    ledger.saveReceipt(receipt.value);
+    if (receipt.ok) ledger.saveReceipt(receipt.value);
+    // One odd receipt must not keep the others out.
+    else if (receipt.error.kind === 'unreadable') unreadable ??= receipt.error;
+    else return failed(receipt.error);
   }
+  if (unreadable !== null) return err(unreadable);
   const reread = wanted.filter(({ id }) => stored.has(id)).length;
   return ok({ added: wanted.length - reread, reread });
 };
 
-/**
- * Read what is new, and what a refund may have changed. Each receipt is saved when it is read, so a
- * sync that stops half way goes on from there the next time.
- */
-export const syncStore = async (
-  ports: GroceryPorts,
-  store: Store,
-): Promise<Result<GrocerySync, StoreError>> => {
-  const release = ports.ledger.claimSync();
+/** One at a time, across processes: a second one would use up or overwrite the same session. */
+const alone = async <T>(
+  { ledger }: GroceryPorts,
+  work: () => Promise<Result<T, StoreError>>,
+): Promise<Result<T, StoreError>> => {
+  const release = ledger.claimSync();
   if (release === null) return err({ kind: 'busy' });
   try {
-    return await readStore(ports, store);
+    return await work();
   } finally {
     release();
   }
 };
 
 /**
- * The daily run over every store that is logged in. An ended login is reported once and is silent
- * from then on: only the user can mend it. Any other failure throws, for a retry, unless there is an
- * ended login to report: the retry would not know of it.
+ * Read what is new, and what a refund may have changed. Each receipt is saved when it is read, so a
+ * sync that stops half way goes on from there the next time. A receipt that cannot be understood is an
+ * error only after the others are read, and is tried again at the next sync.
+ */
+export const syncStore = (
+  ports: GroceryPorts,
+  store: Store,
+): Promise<Result<GrocerySync, StoreError>> => alone(ports, () => readStore(ports, store));
+
+/** Let the user in with `logIn`, which gives the session, and read the store with it. */
+export const logInAndSync = (
+  ports: GroceryPorts,
+  store: Store,
+  logIn: () => Promise<Result<string, StoreError>>,
+): Promise<Result<GrocerySync, StoreError>> =>
+  alone(ports, async () => {
+    const session = await logIn();
+    if (!session.ok) return session;
+    ports.ledger.saveLogin(store, session.value);
+    return readStore(ports, store);
+  });
+
+/**
+ * The daily run over every store that is logged in. An ended login is reported on the day it ended
+ * and not again: only the user can mend it. That day comes from the ledger, so a retry repeats the
+ * report of a run that did not get to send it. Any other failure throws, for a retry, unless there is
+ * an ended login to report.
  */
 export const runScheduledGrocerySync = async (ports: GroceryPorts): Promise<ScriptOutcome> => {
-  const failures: { readonly text: string; readonly ended: boolean }[] = [];
+  const { ledger, now } = ports;
+  const failures: string[] = [];
   for (const store of ALL_STORES) {
-    if (ports.ledger.login(store).kind !== 'active') continue;
+    if (ledger.login(store).kind !== 'active') continue;
     const synced = await syncStore(ports, store);
-    if (synced.ok) continue;
-    const { error } = synced;
-    failures.push({ text: describeStoreError(store, error), ended: error.kind === 'login-ended' });
+    if (synced.ok || synced.error.kind === 'login-ended') continue;
+    failures.push(describeStoreError(store, synced.error));
   }
-  if (failures.length === 0) return { kind: 'silent' };
-  const text = failures.map((failure) => failure.text).join('\n');
-  if (!failures.some(({ ended }) => ended)) throw new Error(text);
-  return { kind: 'message', text: `🛒 ${text}` };
+  const today = localDate(now(), BANK_TIME_ZONE);
+  const ended = ALL_STORES.filter((store) => {
+    const login = ledger.login(store);
+    return login.kind === 'ended' && localDate(new Date(login.at), BANK_TIME_ZONE) === today;
+  }).map((store) => describeStoreError(store, { kind: 'login-ended' }));
+  if (ended.length > 0)
+    return { kind: 'message', text: `🛒 ${[...ended, ...failures].join('\n')}` };
+  if (failures.length > 0) throw new Error(failures.join('\n'));
+  return { kind: 'silent' };
 };

@@ -23,7 +23,10 @@ Several open-source clients read the JSON behind its order pages with a plain HT
   changes it. The status number is not used, because clients saw the same number on an order to come.
 - **An answer in another shape is an error,** with the names of the fields and never their values, which
   could be the user's address.
-- **A login that ended is reported once.** Later runs are silent until the user logs in again.
+- **A login that ended is reported on that day.** The day is in the ledger, so a retry repeats a report that did not
+  get through. Later runs are silent until the user logs in again.
+- **A login and a sync take turns,** across processes, so that a sync under way cannot overwrite a new session.
+- **A store gets one request a second at most,** whichever reader asks.
 
 ## Consequences
 
@@ -34,7 +37,7 @@ Several open-source clients read the JSON behind its order pages with a plain HT
 
 ## Rejected alternatives
 
-- **Existing clients** (`nemlig-cli`, `nemlig-mcp`, `nemlig-rs`). They can fill and place a basket, which is
+- **Existing clients** (nemlig-cli, nemlig-mcp, nemlig-rs). They can fill and place a basket, which is
   more than is needed here, and they would hold the login.
 - **Order emails.** They would pass through the mail isolation of ADR 0018 for less detail.
 - **A browser session.** Slower and heavier, and the plain login works.

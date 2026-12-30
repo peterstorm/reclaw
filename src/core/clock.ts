@@ -6,17 +6,19 @@
 // any instant in the window between local midnight and the UTC offset (e.g. a
 // 00:30 Europe/Copenhagen instant is the *previous* UTC day).
 
+import type { IsoDate } from './iso-date.js';
+
 /**
  * The local calendar date as `YYYY-MM-DD` for an instant in the given IANA
  * timezone. `en-CA` renders dates in ISO `YYYY-MM-DD` order.
  */
-export function localDate(instant: Date, timeZone: string): string {
+export function localDate(instant: Date, timeZone: string): IsoDate {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(instant);
+  }).format(instant) as IsoDate;
 }
 
 /**

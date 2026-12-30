@@ -80,7 +80,7 @@ export const describeBankError = (error: BankError): string =>
     .exhaustive();
 
 /** The fields that did not fit, without their values. */
-const issuesOf = (error: z.ZodError): readonly string[] =>
+export const issuesOf = (error: z.ZodError): readonly string[] =>
   error.issues.map((issue) => `${issue.path.join('.')} ${issue.code}`);
 
 /** Parse a response body, naming the fields that did not fit. */

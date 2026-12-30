@@ -93,6 +93,7 @@ const listedSchema = z
   .transform(({ id, type, salesTotal, postingDate }, ctx): ListedPurchase => {
     const at = postingTime(postingDate, id);
     const date = isoDateSchema.safeParse(at === null ? null : localDate(at, BANK_TIME_ZONE));
+    // unread-failure: the issue below says what is missing, in the words of the receipt
     if (!date.success) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a receipt without a day' });
       return z.NEVER;
@@ -114,7 +115,10 @@ const lineSchema = z
     ean: z.union([z.number(), z.string()]).nullish(),
     itemType: z.string().nullish(),
     qtyInSalesUnit: z.number().finite().nullish(),
-    /** The whole line, when it is there. Both are after discounts. */
+    /**
+     * The whole line. `salesPrice` can be the price of one piece, so it is taken only when this is
+     * missing. Both are after discounts.
+     */
     salesTotal: kronerSchema.nullish(),
     salesPrice: kronerSchema.nullish(),
   })
@@ -135,7 +139,8 @@ const lineSchema = z
     };
   });
 
-const detailSchema = z.object({ lineItems: z.array(lineSchema) });
+/** A receipt without any line is not ready or not whole. It must not be stored: it is read only once. */
+const detailSchema = z.object({ lineItems: z.array(lineSchema).min(1) });
 
 /** The product lines, without deposits. The receipt was seen both alone and in a list of one. */
 export const nettoLinesSchema = z

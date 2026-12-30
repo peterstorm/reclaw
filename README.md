@@ -663,6 +663,7 @@ src/
     category-note.ts          # reads the user's spending categories from the vault (ADR 0021)
     nemlig.ts                 # the user's own nemlig.com orders, read as the website does (ADR 0022)
     netto.ts                  # the user's own Netto+ receipts, read as the app does (ADR 0023)
+    coop.ts                   # the user's own Coop receipts, read as the app does (ADR 0024)
     store-request.ts          # one request to a store account, shared by the store adapters
     stores.ts                 # which adapter reads which store
     grocery-ledger.ts         # SQLite file with every receipt read, and the store logins

@@ -4,6 +4,14 @@
 // functions turn it into text a person would see (`visibleText`, `htmlToVisibleText`) and into
 // one line that is safe to send to Telegram (`safeLine`).
 
+import {
+  RAW_TEXT_ELEMENTS,
+  VOID_ELEMENTS,
+  decodeHtmlEntities,
+  rawTextEnd,
+  readTag,
+} from './html.js';
+
 /** Characters that take no space on screen but hide or reorder text: zero-width, bidi, controls. */
 const INVISIBLE = /\p{Cf}|\u034f|(?![\n\t])\p{Cc}/gu;
 
@@ -25,65 +33,6 @@ export function visibleLine(raw: string): string {
 
 // ─── HTML ─────────────────────────────────────────────────────────────────────
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  aelig: 'æ',
-  AElig: 'Æ',
-  oslash: 'ø',
-  Oslash: 'Ø',
-  aring: 'å',
-  Aring: 'Å',
-  eacute: 'é',
-  ouml: 'ö',
-  Ouml: 'Ö',
-  auml: 'ä',
-  Auml: 'Ä',
-  uuml: 'ü',
-  Uuml: 'Ü',
-  euro: '€',
-  pound: '£',
-  ndash: '–',
-  mdash: '—',
-  hellip: '…',
-  laquo: '«',
-  raquo: '»',
-  lsquo: '‘',
-  rsquo: '’',
-  ldquo: '“',
-  rdquo: '”',
-  bull: '•',
-  middot: '·',
-  copy: '©',
-  reg: '®',
-  deg: '°',
-};
-
-function codePointText(codePoint: number): string {
-  return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '';
-}
-
-/** Decoded in one pass, so `&amp;lt;` becomes the text `&lt;` and never a tag. */
-function decodeHtmlEntities(text: string): string {
-  return text.replace(
-    /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));/gi,
-    (entity: string, hex?: string, decimal?: string, name?: string) => {
-      if (hex !== undefined) return codePointText(Number.parseInt(hex, 16));
-      if (decimal !== undefined) return codePointText(Number.parseInt(decimal, 10));
-      return name !== undefined && Object.hasOwn(NAMED_ENTITIES, name)
-        ? (NAMED_ENTITIES[name] ?? entity)
-        : entity;
-    },
-  );
-}
-
-/** Elements whose content is code or metadata, not text on the page. */
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'title', 'template', 'textarea']);
-const VOID_ELEMENTS = new Set(['br', 'hr', 'img', 'input', 'link', 'meta', 'area', 'col', 'wbr']);
 const LINE_ELEMENTS = new Set(
   'address article blockquote br div footer h1 h2 h3 h4 h5 h6 header hr li ol p pre section table tr ul'.split(
     ' ',
@@ -95,59 +44,11 @@ const ENDS_PARAGRAPH = new Set(
 );
 const HIDING_STYLE = /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?!\.?\d*[1-9])/i;
 
-type Tag = Readonly<{ name: string; closing: boolean; hides: boolean; end: number }>;
-
-/** Index of the `>` that ends the tag at `start`, or -1. A quote opens only right after `=`. */
-function tagEnd(html: string, start: number): number {
-  let quote: string | null = null;
-  let previous = '';
-  for (let i = start; i < html.length; i++) {
-    const char = html.charAt(i);
-    if (quote !== null) {
-      if (char === quote) quote = null;
-    } else if (char === '>') {
-      return i;
-    } else if ((char === '"' || char === "'") && previous === '=') {
-      quote = char;
-    }
-    if (char.trim() !== '') previous = char;
-  }
-  return -1;
-}
-
 function hidesContent(attributes: string): boolean {
   const style = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attributes);
   const css = decodeHtmlEntities(style?.[1] ?? style?.[2] ?? style?.[3] ?? '');
   const names = attributes.replace(/"[^"]*"|'[^']*'/g, '');
   return HIDING_STYLE.test(css) || /(?:^|\s)hidden(?:\s|=|$)/i.test(names);
-}
-
-/** The tag starting at `start`; `text` when the `<` starts none; `unterminated` when it never ends. */
-function readTag(html: string, start: number): Tag | 'text' | 'unterminated' {
-  if (!/^<[/!?a-z]/i.test(html.slice(start, start + 2))) return 'text';
-  if (html.startsWith('<!--', start)) {
-    const close = html.indexOf('-->', start + 4);
-    if (close === -1) return 'unterminated';
-    return { name: '!--', closing: false, hides: false, end: close + 3 };
-  }
-  const end = tagEnd(html, start + 1);
-  if (end === -1) return 'unterminated';
-  const [, slash, name = '', attributes = ''] =
-    /^<(\/?)([^\s/>]*)([\s\S]*)$/.exec(html.slice(start, end)) ?? [];
-  const closing = slash === '/';
-  return {
-    name: name.toLowerCase(),
-    closing,
-    hides: !closing && hidesContent(attributes),
-    end: end + 1,
-  };
-}
-
-/** Where the content of a raw-text element ends: its closing tag, or the end of the document. */
-function rawTextEnd(html: string, name: string, from: number): number {
-  const close = new RegExp(`</${name}`, 'gi');
-  close.lastIndex = from;
-  return close.exec(html)?.index ?? html.length;
 }
 
 /**
@@ -181,7 +82,7 @@ export function htmlToVisibleText(html: string): string {
     } else if (hidden !== null) {
       if (tag.name === hidden.name) hidden.depth += tag.closing ? -1 : 1;
       if (hidden.depth === 0) hidden = null;
-    } else if (tag.hides && !VOID_ELEMENTS.has(tag.name)) {
+    } else if (!tag.closing && hidesContent(tag.attributes) && !VOID_ELEMENTS.has(tag.name)) {
       hidden = { name: tag.name, depth: 1 };
     } else if (LINE_ELEMENTS.has(tag.name)) {
       out.push('\n');

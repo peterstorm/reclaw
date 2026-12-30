@@ -6,7 +6,12 @@ import type { ListedPurchase, Receipt, Store, StoreError } from '../core/groceri
 import { isoDateSchema } from '../core/iso-date.js';
 import { err, ok } from '../core/types.js';
 import { openGroceryLedger } from '../infra/grocery-ledger.js';
-import { type GroceryPorts, runScheduledGrocerySync, syncStore } from './grocery-sync.js';
+import {
+  type GroceryPorts,
+  logInAndSync,
+  runScheduledGrocerySync,
+  syncStore,
+} from './grocery-sync.js';
 
 // The ledger is the real one, in memory: its SQL is half of what "reading twice" means.
 
@@ -25,13 +30,13 @@ const setUp = (loggedIn: readonly Store[] = ['nemlig']) => {
     failing: new Map<string, StoreError>(),
     read: [] as string[],
     connectedWith: [] as string[],
+    crashing: false,
   };
   const ledger = openGroceryLedger(':memory:');
   for (const store of loggedIn) ledger.saveLogin(store, 'session 1');
   const ports: GroceryPorts = {
     ledger,
     now: () => new Date('2026-12-30T05:50:00Z'),
-    pause: async () => {},
     connect: (name, session, renewed) => {
       store.connectedWith.push(`${name} ${session}`);
       return {
@@ -41,6 +46,7 @@ const setUp = (loggedIn: readonly Store[] = ['nemlig']) => {
           return failure === undefined ? ok(store.purchases) : err(failure);
         },
         receipt: async ({ id, date, hundredths }) => {
+          if (store.crashing) throw new Error('crash');
           store.read.push(id);
           const failure = store.failing.get(id);
           if (failure !== undefined) return err(failure);
@@ -58,7 +64,7 @@ const setUp = (loggedIn: readonly Store[] = ['nemlig']) => {
       };
     },
   };
-  const stored = () => ledger.receipts('2000-01-01', '2100-01-01');
+  const stored = () => ledger.receipts();
   return { store, ledger, ports, stored };
 };
 
@@ -87,7 +93,8 @@ describe('syncStore', () => {
     ]);
     expect(store.connectedWith).toEqual(['nemlig session 1']);
     expect(ledger.login('nemlig')).toEqual({ kind: 'active', session: 'session 2' });
-    expect(ledger.receipts('2026-12-01', '2026-12-31').map(({ id }) => id)).toEqual(['new']);
+    const [from, to] = [isoDateSchema.parse('2026-10-02'), isoDateSchema.parse('2026-12-28')];
+    expect(ledger.receipts({ from, to }).map(({ id }) => id)).toEqual(['new']);
   });
 
   it('reads only a recent receipt again, and replaces it', async () => {
@@ -118,6 +125,17 @@ describe('syncStore', () => {
     expect(stored().map(({ id }) => id)).toEqual(['old', 'new']);
   });
 
+  it('reads the others when one receipt cannot be understood, and reports that one', async () => {
+    const { store, ledger, ports, stored } = setUp();
+    const odd = { kind: 'unreadable', what: 'receipt new', issues: ['no total'] } as const;
+    store.failing.set('new', odd);
+    expect(await syncStore(ports, 'nemlig')).toEqual({ ok: false, error: odd });
+    expect(stored().map(({ id }) => id)).toEqual(['old']);
+    expect(ledger.login('nemlig').kind).toBe('active');
+    store.failing.clear();
+    expect(await syncStore(ports, 'nemlig')).toMatchObject({ value: { added: 1 } });
+  });
+
   it.each(['list', 'new'])('forgets the session when the login ended at %s', async (step) => {
     const { store, ledger, ports } = setUp();
     store.failing.set(step, { kind: 'login-ended' });
@@ -142,14 +160,29 @@ describe('the scheduled run', () => {
     expect(stored()).toHaveLength(2);
   });
 
-  it('says once that the login has ended', async () => {
+  it('says on the day it ended that the login has ended, also in a retry', async () => {
     const { store, ports } = setUp();
     store.failing.set('list', { kind: 'login-ended' });
+    const report = {
+      kind: 'message',
+      text: expect.stringMatching(/^🛒 nemlig\.com needs a login\.[^\n]*$/),
+    };
+    expect(await runScheduledGrocerySync(ports)).toEqual(report);
+    expect(await runScheduledGrocerySync(ports)).toEqual(report);
+    const tomorrow = { ...ports, now: () => new Date('2026-12-31T05:50:00Z') };
+    expect(await runScheduledGrocerySync(tomorrow)).toEqual({ kind: 'silent' });
+  });
+
+  it('does not lose the report of an ended login when a later store crashes', async () => {
+    const { store, ports } = setUp(['nemlig', 'netto']);
+    store.failing.set('nemlig', { kind: 'login-ended' });
+    store.crashing = true;
+    await expect(runScheduledGrocerySync(ports)).rejects.toThrow('crash');
+    store.crashing = false;
     expect(await runScheduledGrocerySync(ports)).toEqual({
       kind: 'message',
       text: expect.stringContaining('nemlig.com needs a login.'),
     });
-    expect(await runScheduledGrocerySync(ports)).toEqual({ kind: 'silent' });
   });
 
   it('throws on a failure that a retry may mend', async () => {
@@ -208,6 +241,55 @@ it('syncs one at a time, since two would use up the same session', () =>
     ledger.close();
     other.close();
   }));
+
+it('gives its place back when a sync crashes', () =>
+  withLedgerFile(async (path) => {
+    const { ports, store } = setUp();
+    const ledger = openGroceryLedger(path);
+    ledger.saveLogin('netto', 'session 1');
+    store.crashing = true;
+    await expect(syncStore({ ...ports, ledger }, 'netto')).rejects.toThrow('crash');
+    store.crashing = false;
+    expect(await syncStore({ ...ports, ledger }, 'netto')).toMatchObject({ ok: true });
+    ledger.close();
+  }));
+
+describe('a login', () => {
+  it('is kept, and read with at once, while no sync can come between', () =>
+    withLedgerFile(async (path) => {
+      const { ports, store } = setUp();
+      const ledger = openGroceryLedger(path);
+      const own = { ...ports, ledger };
+      const synced = await logInAndSync(own, 'netto', async () => {
+        expect(await syncStore(own, 'netto')).toEqual({ ok: false, error: { kind: 'busy' } });
+        return ok('new session');
+      });
+      expect(synced).toEqual({ ok: true, value: { added: 2, reread: 0 } });
+      expect(store.connectedWith).toEqual(['netto new session']);
+      ledger.close();
+    }));
+
+  it('that fails changes nothing', async () => {
+    const { ledger, ports, store } = setUp();
+    const wrong = err({ kind: 'wrong-login' } as const);
+    expect(await logInAndSync(ports, 'nemlig', async () => wrong)).toEqual(wrong);
+    expect(ledger.login('nemlig')).toEqual({ kind: 'active', session: 'session 1' });
+    expect(store.connectedWith).toEqual([]);
+  });
+});
+
+it('keeps the stored receipt whole when a new version of it cannot be saved', async () => {
+  const { ledger, ports, stored } = setUp();
+  await syncStore(ports, 'nemlig');
+  const before = stored();
+  const [receipt] = before;
+  const [line] = receipt?.lines ?? [];
+  if (receipt === undefined || line === undefined) throw new Error('nothing stored');
+  // SQLite has no NaN: it becomes NULL, which the column refuses.
+  const broken = { ...receipt, lines: [line, { ...line, quantity: Number.NaN }] };
+  expect(() => ledger.saveReceipt(broken)).toThrow();
+  expect(stored()).toEqual(before);
+});
 
 it('keeps the ledger file for its owner only, since it holds the login', () =>
   withLedgerFile((path) => {

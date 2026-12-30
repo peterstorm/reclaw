@@ -82,8 +82,13 @@ const words = (text: string): string =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 
-/** Payee words to category, the longest first: `Shop Pharmacy` decides before `Shop`. */
-export type CategoryRules = readonly (readonly [words: string, category: Category])[];
+/**
+ * Payee words to category, the longest first: `Shop Pharmacy` decides before `Shop`. Only
+ * `parseCategoryNote` makes them, since `categorise` relies on that order and on the spelling.
+ */
+export type CategoryRules = readonly (readonly [words: string, category: Category])[] & {
+  readonly __brand: 'CategoryRules';
+};
 
 const categoryOf = (title: string): Category | undefined =>
   (Object.keys(CATEGORY_TITLES) as Category[]).find(
@@ -98,16 +103,17 @@ const categoryOf = (title: string): Category | undefined =>
 export const parseCategoryNote = (markdown: string): Result<CategoryRules, NoteError> => {
   const rules = new Map<string, Category>();
   const problems: NoteProblem[] = [];
-  let section: Category | 'before' | 'unknown' = 'before';
+  /** Null: no category here, so the lines are not read. */
+  let section: Category | null = null;
   for (const [index, text] of markdown.split(/\r?\n/).entries()) {
     const line = index + 1;
     const heading = /^##\s+(.+)$/.exec(text)?.[1]?.trim();
     if (heading !== undefined) {
-      section = categoryOf(heading) ?? 'unknown';
-      if (section === 'unknown') problems.push({ line, kind: 'unknown-category', title: heading });
+      section = categoryOf(heading) ?? null;
+      if (section === null) problems.push({ line, kind: 'unknown-category', title: heading });
       continue;
     }
-    if (section === 'before' || section === 'unknown' || text.trim() === '') continue;
+    if (section === null || text.trim() === '') continue;
     const payee = words(/^\s*[-*]\s+(.+)$/.exec(text)?.[1] ?? '');
     const taken = rules.get(payee);
     if (payee === '') problems.push({ line, kind: 'not-a-payee' });
@@ -116,7 +122,7 @@ export const parseCategoryNote = (markdown: string): Result<CategoryRules, NoteE
     else rules.set(payee, section);
   }
   if (problems.length > 0) return err({ kind: 'unreadable', problems });
-  return ok([...rules].sort(([a], [b]) => b.length - a.length));
+  return ok([...rules].sort(([a], [b]) => b.length - a.length) as unknown as CategoryRules);
 };
 
 /** The category of a payee, by whole words anywhere in its name. Null: no line of the note fits. */

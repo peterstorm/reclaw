@@ -50,6 +50,7 @@ const json = (body: unknown, setCookies: readonly string[] = [], status = 200): 
   });
 
 const ignore = () => {};
+const LOGGED_IN = '.ASPXAUTH=abc';
 const HISTORY = '/webapi/order/GetBasicOrderHistory';
 const headersOf = (asked: Asked | undefined) => new Headers(asked?.init?.headers);
 
@@ -73,7 +74,7 @@ describe('the order list', () => {
       [HISTORY]: () =>
         json({ Orders: [order(1), order(2, { HasInvoice: false, Total: 0.1 + 0.2 })] }),
     });
-    expect(await nemligGateway(fetch, '', ignore).purchases()).toEqual({
+    expect(await nemligGateway(fetch, LOGGED_IN, ignore).purchases()).toEqual({
       ok: true,
       value: [
         { id: '1', date: '2026-09-21', hundredths: 49_620, charged: true, linesAt: '1' },
@@ -106,12 +107,12 @@ describe('the order list', () => {
     ],
   ])('reports %s', async (_, answer, error) => {
     const { fetch } = site({ [HISTORY]: answer });
-    expect(await nemligGateway(fetch, '', ignore).purchases()).toEqual({ ok: false, error });
+    expect(await nemligGateway(fetch, LOGGED_IN, ignore).purchases()).toEqual({ ok: false, error });
   });
 
   it('reports a site that cannot be reached', async () => {
     const down = () => Promise.reject(new Error('no route'));
-    expect(await nemligGateway(down, '', ignore).purchases()).toEqual({
+    expect(await nemligGateway(down, LOGGED_IN, ignore).purchases()).toEqual({
       ok: false,
       error: { kind: 'unreachable', message: 'no route' },
     });
@@ -128,7 +129,7 @@ describe('the lines of an order', () => {
   };
   const linesOf = (Lines: readonly unknown[]) => {
     const { fetch } = site({ '/webapi/v2/order/GetOrderHistory/1': () => json({ Lines }) });
-    return nemligGateway(fetch, '', ignore).receipt(purchase);
+    return nemligGateway(fetch, LOGGED_IN, ignore).receipt(purchase);
   };
 
   it('are the products, less refunds, without deposits and what was sold out', async () => {
@@ -196,6 +197,20 @@ it('hands over the cookies when the site has renewed or removed some, and only t
   expect(sessions).toEqual(['.ASPXAUTH=new; basket=x=y']);
 });
 
+it('has ended when an answer takes the login cookie away, even with an empty list', async () => {
+  const { asked, fetch } = site({
+    [HISTORY]: () => json({ Orders: [] }, ['.ASPXAUTH=; expires=Thu, 01 Jan 1970']),
+  });
+  const sessions: string[] = [];
+  const gateway = nemligGateway(fetch, LOGGED_IN, (renewed) => sessions.push(renewed));
+  const ended = { ok: false, error: { kind: 'login-ended' } };
+  expect(await gateway.purchases()).toEqual(ended);
+  expect(sessions).toEqual([]);
+  // And nothing more is asked as a stranger.
+  expect(await gateway.purchases()).toEqual(ended);
+  expect(asked).toHaveLength(1);
+});
+
 describe('the login', () => {
   const steps = (login: () => Response) =>
     site({
@@ -212,6 +227,8 @@ describe('the login', () => {
 
     const post = asked[2];
     expect(post?.init?.method).toBe('POST');
+    // Followed, a redirect would carry the password along.
+    expect(asked.map(({ init }) => init?.redirect)).toEqual(['manual', 'manual', 'manual']);
     expect(headersOf(post).get('X-XSRF-TOKEN')).toBe('form');
     expect(headersOf(post).get('Authorization')).toBe('Bearer bearer');
     expect(headersOf(post).get('Cookie')).toBe('XSRF=1');
