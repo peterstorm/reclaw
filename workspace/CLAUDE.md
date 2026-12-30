@@ -61,6 +61,13 @@ Jyske Bank accounts, synced daily (`bank-sync`, 06:40) into a local ledger. Run 
 - **Incoming payments show no text or sender**, on purpose: the sender wrote it (ADR 0020). Do not read the ledger file or the raw rows to get around it; the user can look in the bank's app.
 - Setup and limits: vault note `personal/finance/enable-banking-research`.
 
+## Groceries
+What was bought, product by product, from nemlig.com (`grocery-sync`, daily 06:50). Run from the reclaw repo root:
+
+- **Questions:** `bun scripts/groceries.ts products --from YYYY-MM-DD [--to …]` (per shelf and product), `receipts --from …` (per order), `status`. These read the local file; `sync nemlig` fetches now.
+- **Login:** only the user can do it, in a terminal on the homelab: `cd ~/dev/claude-plugins/reclaw && bun scripts/groceries.ts login nemlig`. Never ask for the password in chat or take it from there. It lasts about a year.
+- Read only: never order, change the basket or call other nemlig addresses. The repo is public: no real purchases in it.
+
 ## iCloud Calendar
 Shared "J & P" calendar, synced via vdirsyncer every 15 minutes. For adding events, follow the `calendar-add` skill at `~/.dotfiles/claude/project/meta/skills/calendar-add/SKILL.md`.
 

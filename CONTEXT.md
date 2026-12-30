@@ -141,6 +141,19 @@ Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-
 | **Purchase** | One booked payment to a payee. Two on one day are two. | A shopping day: Jyske gives the day of booking, not always the day of the purchase |
 | **Put aside** | Money sent to a payee under Savings. It left the linked accounts and is not spent. | Own transfer |
 
+## Groceries (store accounts → local ledger)
+
+Code: `src/core/{groceries,grocery-ports,nemlig}.ts`, `src/infra/{nemlig,grocery-ledger}.ts`,
+`src/orchestration/grocery-sync.ts`, `scripts/groceries.ts`, skill `grocery-sync`.
+Decision: `docs/adr/0022-nemlig-orders-read-as-the-website-does.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Store** | A shop whose account can be read. Only nemlig.com so far. | A payee in the bank ledger |
+| **Receipt** | One charged and delivered purchase with its product lines, as the store lists it. | A bank payment, which has only a shop and an amount |
+| **Shelf (group)** | The store's own grouping of products, such as `Køl`. | A spending category, which the user decides |
+| **Fees** | What of a receipt was no product: delivery, packaging, deposits, less any bonus. | — |
+
 ## Instagram ingest (posts → vault notes)
 
 Code: `src/core/instagram-*.ts`, `src/orchestration/instagram-ingest.ts`,
