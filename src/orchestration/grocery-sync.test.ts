@@ -118,6 +118,17 @@ describe('syncStore', () => {
     expect(stored().map(({ id }) => id)).toEqual(['old', 'new']);
   });
 
+  it('reads the others when one receipt cannot be understood, and reports that one', async () => {
+    const { store, ledger, ports, stored } = setUp();
+    const odd = { kind: 'unreadable', what: 'receipt new', issues: ['no total'] } as const;
+    store.failing.set('new', odd);
+    expect(await syncStore(ports, 'nemlig')).toEqual({ ok: false, error: odd });
+    expect(stored().map(({ id }) => id)).toEqual(['old']);
+    expect(ledger.login('nemlig').kind).toBe('active');
+    store.failing.clear();
+    expect(await syncStore(ports, 'nemlig')).toMatchObject({ value: { added: 1 } });
+  });
+
   it.each(['list', 'new'])('forgets the session when the login ended at %s', async (step) => {
     const { store, ledger, ports } = setUp();
     store.failing.set(step, { kind: 'login-ended' });

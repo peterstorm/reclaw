@@ -84,6 +84,7 @@ describe.skipIf(!hasBun)('groceries command', { timeout: 30_000 }, () => {
           last: '2026-12-10',
         },
         { store: 'Netto', login: 'none', receipts: 0, first: null, last: null },
+        { store: 'Coop', login: 'none', receipts: 0, first: null, last: null },
       ],
     ],
   ])('answers %j', (args, answer) => {
@@ -97,8 +98,10 @@ describe.skipIf(!hasBun)('groceries command', { timeout: 30_000 }, () => {
     // No terminal here, as in chat: a password must never come from there.
     [['login', 'nemlig'], 'log in yourself, in a terminal'],
     [['login', 'netto'], 'log in yourself, in a terminal'],
+    [['login', 'coop'], 'log in yourself, in a terminal'],
     [['sync', 'nemlig'], 'groceries.ts login nemlig'],
     [['sync', 'netto'], 'groceries.ts login netto'],
+    [['sync', 'coop'], 'groceries.ts login coop'],
     [['sync', 'corner-shop'], 'usage: groceries.ts'],
     [['products'], '--from YYYY-MM-DD is required'],
     [[], 'usage: groceries.ts'],

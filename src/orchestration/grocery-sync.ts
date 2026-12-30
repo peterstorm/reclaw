@@ -39,19 +39,24 @@ const readStore = async (
   if (!listed.ok) return failed(listed.error);
   const stored = ledger.receiptIds(store);
   const wanted = purchasesToRead(store, listed.value, stored, localDate(now(), BANK_TIME_ZONE));
+  let unreadable: StoreError | null = null;
   for (const purchase of wanted) {
     await pause();
     const receipt = await gateway.receipt(purchase);
-    if (!receipt.ok) return failed(receipt.error);
-    ledger.saveReceipt(receipt.value);
+    if (receipt.ok) ledger.saveReceipt(receipt.value);
+    // One odd receipt must not keep the others out.
+    else if (receipt.error.kind === 'unreadable') unreadable ??= receipt.error;
+    else return failed(receipt.error);
   }
+  if (unreadable !== null) return err(unreadable);
   const reread = wanted.filter(({ id }) => stored.has(id)).length;
   return ok({ added: wanted.length - reread, reread });
 };
 
 /**
  * Read what is new, and what a refund may have changed. Each receipt is saved when it is read, so a
- * sync that stops half way goes on from there the next time.
+ * sync that stops half way goes on from there the next time. A receipt that cannot be understood is an
+ * error only after the others are read, and is tried again at the next sync.
  */
 export const syncStore = async (
   ports: GroceryPorts,

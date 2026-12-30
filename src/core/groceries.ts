@@ -10,7 +10,7 @@ import type { IsoDate } from './iso-date.js';
 import { type Result, err, ok } from './types.js';
 
 /** The stores whose account can be read, and their names. */
-export const STORES = { nemlig: 'nemlig.com', netto: 'Netto' } as const;
+export const STORES = { nemlig: 'nemlig.com', netto: 'Netto', coop: 'Coop' } as const;
 export type Store = keyof typeof STORES;
 export const ALL_STORES = Object.keys(STORES) as readonly Store[];
 
@@ -51,7 +51,7 @@ export type ListedPurchase = Pick<Receipt, 'id' | 'date' | 'hundredths'> & {
 // ─── Sync ─────────────────────────────────────────────────────────────────────
 
 /** How long a receipt may still change: nemlig refunds a missing or bad item after the delivery. */
-const REFUND_DAYS: Readonly<Record<Store, number>> = { nemlig: 14, netto: 0 };
+const REFUND_DAYS: Readonly<Record<Store, number>> = { nemlig: 14, netto: 0, coop: 0 };
 
 /**
  * The purchases whose lines must be read. One of today may still change, an order at the door, so it

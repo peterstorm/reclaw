@@ -62,10 +62,10 @@ Jyske Bank accounts, synced daily (`bank-sync`, 06:40) into a local ledger. Run 
 - Setup and limits: vault note `personal/finance/enable-banking-research`.
 
 ## Groceries
-What was bought, product by product, from nemlig.com and Netto+ (`grocery-sync`, daily 06:50). Run from the reclaw repo root:
+What was bought, product by product, from nemlig.com, Netto+ and Coop's app (Kvickly, SuperBrugsen, Brugsen, 365discount) (`grocery-sync`, daily 06:50). Run from the reclaw repo root:
 
-- **Questions:** `bun scripts/groceries.ts products --from YYYY-MM-DD [--to …]` (per shelf and product), `receipts --from …` (per purchase), `status`. These read the local file; `sync nemlig` and `sync netto` fetch now. Today's purchases come tomorrow.
-- **Login:** only the user can do it, in a terminal on the homelab: `cd ~/dev/claude-plugins/reclaw && bun scripts/groceries.ts login nemlig` (asks for email and password; lasts about a year) or `… login netto` (gives an address to log in at, and takes back the one the browser ends on). Never ask for a password or that address in chat or take it from there.
+- **Questions:** `bun scripts/groceries.ts products --from YYYY-MM-DD [--to …]` (per shelf and product), `receipts --from …` (per purchase), `status`. These read the local file; `sync nemlig`, `sync netto` and `sync coop` fetch now. Today's purchases come tomorrow.
+- **Login:** only the user can do it, in a terminal on the homelab: `cd ~/dev/claude-plugins/reclaw && bun scripts/groceries.ts login nemlig` (asks for email and password; lasts about a year) or `… login netto` (gives an address to log in at, and takes back the one the browser ends on) or `… login coop` (the same three times, with MitID in between; use a new private window). Never ask for a password or such an address in chat or take it from there.
 - Read only: never order, change the basket or call other addresses of the stores. The repo is public: no real purchases in it.
 
 ## iCloud Calendar

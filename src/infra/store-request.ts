@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { errorMessage } from '../core/error-message.js';
 import type { StoreError } from '../core/groceries.js';
 import { type Result, err, ok } from '../core/types.js';
-import { type HttpFetch, readJson } from './http-fetch.js';
+import { type HttpFetch, parseJson } from './http-fetch.js';
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -18,6 +18,8 @@ type StoreAnswer = {
   readonly status: number;
   /** Null when it was no JSON. */
   readonly body: unknown;
+  /** The same as it came: Coop sends a receipt as a page. */
+  readonly text: string;
   readonly setCookies: readonly string[];
 };
 
@@ -39,9 +41,11 @@ export const requestStore = async (
       redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    const text = await response.text();
     return ok({
       status: response.status,
-      body: await readJson(response),
+      body: parseJson(text),
+      text,
       setCookies: response.headers.getSetCookie(),
     });
   } catch (thrown) {
