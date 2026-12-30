@@ -1,5 +1,5 @@
 /**
- * Daily spending: what was booked since yesterday's message, and the month so far.
+ * Daily spending: what the ledger first stored in the 24 hours up to 07:00, and the month so far.
  * This file only wires the adapters; `src/orchestration/bank-summary.ts` says what a run does.
  */
 

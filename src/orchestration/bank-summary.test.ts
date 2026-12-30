@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LedgerAccount } from '../core/bank-ports.js';
 import type { StoredTransaction } from '../core/bank.js';
 import { parseCategoryNote } from '../core/spending-categories.js';
-import { parseMonth } from '../core/spending-summary.js';
+import { parseMonth } from '../core/spending.js';
 import { err } from '../core/types.js';
 import {
   type DailyPorts,
@@ -143,7 +143,7 @@ describe('the daily message', () => {
     },
   });
 
-  it('tells what was booked, from all the ledger holds up to today, and again on a retry', async () => {
+  it('tells what was booked, from all the ledger holds, and again on a retry', async () => {
     const asked: string[][] = [];
     const run = daily({
       transactions: (from, to) => {
@@ -157,7 +157,7 @@ describe('the daily message', () => {
       text: expect.stringMatching(/^🧾 Newly booked: 50 kr\n.*not booked yet: 200 kr$/s),
     });
     expect(await runDailySpending(run)).toEqual(first);
-    expect(asked[0]).toEqual(['1970-01-01', '2027-02-04']);
+    expect(asked[0]).toEqual(['1970-01-01', '9999-12-31']);
   });
 
   it('is silent when nothing was booked', async () => {
@@ -168,7 +168,6 @@ describe('the daily message', () => {
 
   it.each([
     ['an older read', { latestBalances: balancesOn('2027-02-03') }],
-    ['an account out of reach', { accounts: () => [{ ...account('a', AFTER), uid: null }] }],
     ['an account without balances', { latestBalances: () => null }],
   ])('shows no reserved money of %s', async (_, fields) => {
     const outcome = await runDailySpending(daily(fields));

@@ -1,15 +1,9 @@
-import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { LedgerTransaction } from './bank.js';
 import { type IsoDate, isoDateSchema } from './iso-date.js';
 import { type CategoryRules, describeNoteError, parseCategoryNote } from './spending-categories.js';
-import {
-  type Month,
-  monthBefore,
-  monthlySummary,
-  parseMonth,
-  spendingByCategory,
-} from './spending-summary.js';
+import { monthlySummary } from './spending-summary.js';
+import { type Month, parseMonth } from './spending.js';
 
 const rulesOf = (note: string): CategoryRules => {
   const rules = parseCategoryNote(note);
@@ -72,67 +66,6 @@ const summary = (
   const read = { readThrough: readThrough === null ? null : day(readThrough), lost: lost.map(day) };
   return monthlySummary(FEBRUARY, { transactions, ...read }, RULES);
 };
-
-describe('months', () => {
-  it('knows their first and last day', () => {
-    expect(parseMonth('2028-02')).toEqual({ from: '2028-02-01', to: '2028-02-29' });
-    expect(monthBefore('2027-01-04')).toEqual({ from: '2026-12-01', to: '2026-12-31' });
-    expect(monthBefore('2027-03-31')).toEqual({ from: '2027-02-01', to: '2027-02-28' });
-  });
-
-  it.each(['2027-13', '2027', '2027-02-01', 'February', ''])('refuses %j', (raw) => {
-    expect(parseMonth(raw)).toBeNull();
-  });
-});
-
-describe('spendingByCategory', () => {
-  const line = (payee: string, hundredths: number, currency = 'DKK') => ({
-    payee,
-    hundredths,
-    currency,
-    count: 1,
-  });
-
-  it('groups payees, largest group first, and keeps currencies and unknown payees apart', () => {
-    const groups = spendingByCategory(
-      [
-        line('Corner Shop', 500),
-        line('Who Knows', 400),
-        line('Village Store', 100),
-        line('Bus', 50, 'EUR'),
-        line('Bus', 20),
-      ],
-      RULES,
-    );
-    expect(groups.map((g) => [g.category, g.currency, g.hundredths, g.count])).toEqual([
-      ['groceries', 'DKK', 600, 2],
-      [null, 'DKK', 400, 1],
-      ['transport', 'EUR', 50, 1],
-      ['transport', 'DKK', 20, 1],
-    ]);
-  });
-
-  it('loses no payee and no krone', () => {
-    const payees = fc.uniqueArray(
-      fc.record({
-        payee: fc.constantFrom('Corner Shop', 'Bus', 'Who Knows', 'Noodle Bar', 'Rainy Day'),
-        currency: fc.constantFrom('DKK', 'EUR'),
-        hundredths: fc.integer({ min: 1, max: 1_000_000 }),
-        count: fc.integer({ min: 1, max: 40 }),
-      }),
-      { selector: (l) => `${l.currency}${l.payee}` },
-    );
-    fc.assert(
-      fc.property(payees, (lines) => {
-        const groups = spendingByCategory(lines, RULES);
-        expect(new Set(groups.flatMap((g) => g.payees))).toEqual(new Set(lines));
-        const sum = (of: readonly { hundredths: number }[]) =>
-          of.reduce((all, one) => all + one.hundredths, 0);
-        expect(sum(groups)).toBe(sum(lines));
-      }),
-    );
-  });
-});
 
 describe('the monthly message', () => {
   // January is complete, so February can be compared with it.

@@ -35,7 +35,7 @@ import {
 } from '../src/core/bank.js';
 import { localDate } from '../src/core/clock.js';
 import { CATEGORY_TITLES, describeNoteError } from '../src/core/spending-categories.js';
-import { parseMonth, spendingByCategory } from '../src/core/spending-summary.js';
+import { parseMonth, spendingByCategory } from '../src/core/spending.js';
 import { BANK_LEDGER_PATH, openBankLedger } from '../src/infra/bank-ledger.js';
 import { readCategoryNote } from '../src/infra/category-note.js';
 import { enableBankingGateway, loadEnableBankingApp } from '../src/infra/enable-banking.js';
@@ -185,10 +185,12 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     'daily',
     async () => {
       const day = await summariseDay({ ledger, readRules, now });
-      const text = day.ok ? day.value : fail(describeNoteError(day.error));
-      process.stdout.write(
-        `${text ?? 'Nothing new was booked for this morning, so no message.'}\n`,
-      );
+      const message = day.ok ? day.value : fail(describeNoteError(day.error));
+      const lines =
+        message.kind === 'news'
+          ? [message.text]
+          : ['No message this morning: the ledger has nothing newly booked.', ...message.behind];
+      process.stdout.write(`${lines.join('\n')}\n`);
     },
   ],
 ]);

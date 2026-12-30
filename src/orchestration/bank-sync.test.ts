@@ -162,6 +162,39 @@ describe('syncing', () => {
     expect(stored().map((t) => t.counterparty)).toEqual(['Shop 1', 'Shop 2, Amager', 'Shop 3']);
   });
 
+  it('keeps the time a row was first seen, which is when the answer had come', async () => {
+    const { bank, ledger, ports, stored } = await linked();
+    const first = stored().map((t) => t.firstSeenAt);
+    expect(first).toEqual([START, START]);
+    const began = daysLater(1);
+    const answered = new Date(began.getTime() + 60_000);
+    bank.now = began;
+    bank.rows = ok([row('1'), row('2'), row('3')]);
+    const balances: BankGateway['balances'] = async (uid) => {
+      bank.now = answered;
+      return ports.gateway.balances(uid);
+    };
+    await syncBank({ ...ports, gateway: { ...ports.gateway, balances } }, 'all');
+    expect(stored().map((t) => t.firstSeenAt)).toEqual([...first, answered]);
+    // The sync itself is of the day it began.
+    expect(ledger.accounts()[0]?.history.syncedAt).toEqual(began);
+  });
+
+  it('takes both answers of a history sync for one read', async () => {
+    const world = setUp();
+    await linkBank(world.ports, JYSKE_BANK, 'state-1');
+    await acceptConsent(world.ports, callback('state-1'));
+    const transactions: BankGateway['transactions'] = async (uid, window) => {
+      if (window.kind === 'since') {
+        world.bank.now = new Date(START.getTime() + 60_000);
+        world.bank.rows = ok([row('1'), row('2'), row('3')]);
+      }
+      return world.ports.gateway.transactions(uid, window);
+    };
+    await syncBank({ ...world.ports, gateway: { ...world.ports.gateway, transactions } }, 'all');
+    expect(world.stored().map((t) => t.firstSeenAt)).toEqual([START, START, START]);
+  });
+
   it('replaces a pending purchase by the booked one', async () => {
     const { bank, ports, stored } = await linked();
     bank.rows = ok([row('9', { status: 'PDNG', entry_reference: null })]);
@@ -274,6 +307,7 @@ describe('syncing', () => {
       read: { transactions: [], unreadable: [] },
       balances: [{ type: 'CLBD', hundredths: Number.NaN, currency: 'DKK' }],
       today: '2026-12-31',
+      seenAt: daysLater(1),
     };
     expect(() => ledger.saveSync('a', unstorable, daysLater(1))).toThrow('NOT NULL');
     expect(stored()).toEqual(before);

@@ -54,7 +54,8 @@ const spend = (...purchases: readonly (readonly [payee: string, kroner: number])
   const ledger = openLedger();
   ledger.saveConsent(consent([account]), 'state-1');
   const read = readTransactions(rows, today);
-  ledger.saveSync('a', { read, today, balances: [] }, new Date(`${today}T06:00:00Z`));
+  const at = new Date(`${today}T06:00:00Z`);
+  ledger.saveSync('a', { read, today, balances: [], seenAt: at }, at);
   ledger.close();
 };
 
@@ -96,13 +97,14 @@ describe.skipIf(!hasBun)('bank command', { timeout: 30_000 }, () => {
     expect(answer.stdout).toMatch(/^📊 January 2026\n.*• Transport: 20 kr\n$/s);
   });
 
-  it('says so when there is no message for this morning', () => {
+  it('says so when there is no message for this morning, and how far it knows', () => {
     writeCategoryNote('## Transport\n- Bus\n');
     spend(['Bus', 20]);
     expect(bank('daily')).toEqual({
       status: 0,
       stderr: '',
-      stdout: 'Nothing new was booked for this morning, so no message.\n',
+      stdout:
+        'No message this morning: the ledger has nothing newly booked.\nNot up to date: an account was last read on 1 February.\n',
     });
   });
 

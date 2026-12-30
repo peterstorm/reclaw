@@ -1,0 +1,172 @@
+// ─── Spending (functional core) ───────────────────────────────────────────────
+//
+// What the monthly summary and the daily message share: months, money out per category, how far the
+// ledger can be trusted, and the words for all of it.
+
+import type { LedgerTransaction, SpendingLine } from './bank.js';
+import { MS_PER_DAY } from './credential-health.js';
+import { type IsoDate, isoDateSchema } from './iso-date.js';
+import { type Category, type CategoryRules, categorise } from './spending-categories.js';
+
+// ─── Months ───────────────────────────────────────────────────────────────────
+
+/** The first and the last day of one calendar month, and no other period. */
+export type Month = { readonly from: IsoDate; readonly to: IsoDate } & {
+  readonly __brand: 'Month';
+};
+
+const isoDay = (time: number): IsoDate =>
+  isoDateSchema.parse(new Date(time).toISOString().slice(0, 10));
+
+const monthAt = (year: number, monthIndex: number): Month =>
+  ({
+    from: isoDay(Date.UTC(year, monthIndex, 1)),
+    to: isoDay(Date.UTC(year, monthIndex + 1, 0)),
+  }) as Month;
+
+const yearAndMonth = (day: string): [year: number, monthIndex: number] => [
+  Number(day.slice(0, 4)),
+  Number(day.slice(5, 7)) - 1,
+];
+
+/** `2027-01`, or null when that is not a month. */
+export const parseMonth = (raw: string): Month | null => {
+  const first = isoDateSchema.safeParse(`${raw}-01`);
+  // unread-failure: the caller names what was typed
+  return first.success ? monthAt(...yearAndMonth(first.data)) : null;
+};
+
+export const monthOf = (day: IsoDate): Month => monthAt(...yearAndMonth(day));
+
+/** The month before the one this day is in. */
+export const monthBefore = (day: string): Month => {
+  const [year, monthIndex] = yearAndMonth(day);
+  return monthAt(year, monthIndex - 1);
+};
+
+export const dayAfter = (day: IsoDate): IsoDate => isoDay(Date.parse(day) + MS_PER_DAY);
+
+export const daysIn = (from: string, to: string): number =>
+  (Date.parse(to) - Date.parse(from)) / MS_PER_DAY + 1;
+
+// ─── Spending per category ────────────────────────────────────────────────────
+
+export type CategorySpending = {
+  /** Null: the note does not name these payees yet. */
+  readonly category: Category | null;
+  readonly currency: string;
+  readonly hundredths: number;
+  readonly count: number;
+  readonly payees: readonly SpendingLine[];
+};
+
+/** The payees of `spendingByPayee`, grouped, largest first. Two currencies are never added up. */
+export const spendingByCategory = (
+  payees: readonly SpendingLine[],
+  rules: CategoryRules,
+): readonly CategorySpending[] => {
+  const groups = new Map<string, CategorySpending>();
+  for (const line of payees) {
+    const category = categorise(line.payee, rules);
+    const id = `${line.currency}|${category}`;
+    const group = groups.get(id);
+    groups.set(id, {
+      category,
+      currency: line.currency,
+      hundredths: (group?.hundredths ?? 0) + line.hundredths,
+      count: (group?.count ?? 0) + line.count,
+      payees: [...(group?.payees ?? []), line],
+    });
+  }
+  return [...groups.values()].sort((a, b) => b.hundredths - a.hundredths);
+};
+
+type Categorised = CategorySpending & { readonly category: Category };
+
+export const categorised = (groups: readonly CategorySpending[]): readonly Categorised[] =>
+  groups.filter((group): group is Categorised => group.category !== null);
+
+/** Money put aside left the account and is still the user's. */
+export const withoutSavings = (groups: readonly CategorySpending[]): readonly CategorySpending[] =>
+  groups.filter(({ category }) => category !== 'savings');
+
+// ─── What the ledger covers ───────────────────────────────────────────────────
+
+export type LedgerView = {
+  /** From the first the ledger holds: that day says what can be compared. */
+  readonly transactions: readonly LedgerTransaction[];
+  /** The day by which every account that can be read was read. Null: one never was, or there is none. */
+  readonly readThrough: IsoDate | null;
+  /** The last read of each account that the bank access no longer covers. */
+  readonly lost: readonly IsoDate[];
+};
+
+export const within = (transactions: readonly LedgerTransaction[], month: Month) =>
+  transactions.filter((t) => t.date >= month.from && t.date <= month.to);
+
+/** The first day in the period on which an account was read for the last time. */
+export const firstLost = (
+  lost: LedgerView['lost'],
+  from: IsoDate,
+  to: IsoDate,
+): IsoDate | undefined => lost.filter((day) => day >= from && day <= to).sort()[0];
+
+/** The day the ledger starts on. */
+export const firstDayOf = (transactions: readonly LedgerTransaction[]): string | undefined =>
+  transactions.map((t) => t.date).sort()[0];
+
+/**
+ * Whether the ledger has every payment of these days, in every account. Only then can they be
+ * compared: days that are missing always look cheaper. The last of them is whole once every account
+ * was read on `readBy`.
+ */
+export const covers = (
+  { from, to, readBy }: { readonly from: IsoDate; readonly to: IsoDate; readonly readBy: IsoDate },
+  { readThrough, lost }: Omit<LedgerView, 'transactions'>,
+  firstDay: string | undefined,
+): boolean =>
+  firstDay !== undefined &&
+  firstDay <= from &&
+  readThrough !== null &&
+  readThrough >= readBy &&
+  firstLost(lost, from, to) === undefined;
+
+export const lostLine = (day: IsoDate): string =>
+  `Not counted after ${shortDay(day)}: an account the bank access no longer covers.`;
+
+export const foreignLine = (count: number): readonly string[] =>
+  count === 0 ? [] : [`Not counted: ${plural(count, 'payment', 'payments')} in another currency.`];
+
+// ─── Words ────────────────────────────────────────────────────────────────────
+
+/** The user's accounts are in kroner. Payments in another currency are named, not converted. */
+export const CURRENCY = 'DKK';
+
+const LISTED = 8;
+
+export const kroner = (hundredths: number): string =>
+  `${Math.round(hundredths / 100).toLocaleString('en-US')} kr`;
+
+export const plural = (count: number, one: string, many: string): string =>
+  `${count} ${count === 1 ? one : many}`;
+
+export const total = (lines: readonly { readonly hundredths: number }[]): number =>
+  lines.reduce((sum, line) => sum + line.hundredths, 0);
+
+export const shortDay = (day: string): string =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  });
+
+export const unsortedLines = (spent: readonly CategorySpending[]): readonly string[] => {
+  const payees = spent.find(({ category }) => category === null)?.payees ?? [];
+  if (payees.length === 0) return [];
+  const listed = payees.slice(0, LISTED).map((l) => `${l.payee} (${kroner(l.hundredths)})`);
+  const more = payees.length - listed.length;
+  return [
+    '',
+    `Not in a category yet: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Ask me to look them up.`,
+  ];
+};

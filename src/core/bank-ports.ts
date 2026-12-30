@@ -7,6 +7,7 @@ import type {
   Bank,
   BankError,
   Consent,
+  DatedBalances,
   FetchWindow,
   ReadTransactions,
   StoredTransaction,
@@ -69,7 +70,11 @@ export type BankLedger = {
    */
   readonly saveSync: (
     accountId: string,
-    fetched: Fetched & { readonly balances: readonly Balance[] },
+    fetched: Fetched & {
+      readonly balances: readonly Balance[];
+      /** What its new rows are first seen at. */
+      readonly seenAt: Date;
+    },
     now: Date,
   ) => number;
   /** Why rows read on this day are missing. Kept, so that a retry can repeat the warning. */
@@ -77,8 +82,6 @@ export type BankLedger = {
   /** Both dates included, oldest first. */
   readonly transactions: (from: string, to: string) => readonly StoredTransaction[];
   /** The newest stored balances of an account and their date. */
-  readonly latestBalances: (
-    accountId: string,
-  ) => { readonly date: string; readonly balances: readonly Balance[] } | null;
+  readonly latestBalances: (accountId: string) => DatedBalances | null;
   readonly close: () => void;
 };

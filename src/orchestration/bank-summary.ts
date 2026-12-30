@@ -3,19 +3,15 @@
 import type { BankLedger } from '../core/bank-ports.js';
 import { BANK_TIME_ZONE } from '../core/bank.js';
 import { localDate } from '../core/clock.js';
-import { dailySpending } from '../core/daily-spending.js';
+import { type DailyMessage, dailySpending } from '../core/daily-spending.js';
 import type { ScriptOutcome } from '../core/script-skill.js';
 import {
   type CategoryRules,
   type NoteError,
   describeNoteError,
 } from '../core/spending-categories.js';
-import {
-  type LedgerView,
-  type Month,
-  monthBefore,
-  monthlySummary,
-} from '../core/spending-summary.js';
+import { monthlySummary } from '../core/spending-summary.js';
+import { type LedgerView, type Month, monthBefore } from '../core/spending.js';
 import { type Result, ok } from '../core/types.js';
 
 export type SummaryPorts = {
@@ -26,8 +22,9 @@ export type SummaryPorts = {
 
 /** Older than any payment a bank still shows. */
 const LEDGER_START = '1970-01-01';
+const LEDGER_END = '9999-12-31';
 
-/** How far the accounts were read, as `monthlySummary` wants it. */
+/** How far the accounts were read. */
 const readState = (ledger: SummaryPorts['ledger']): Pick<LedgerView, 'readThrough' | 'lost'> => {
   const reads = ledger.accounts().map(({ uid, history: { syncedAt } }) => ({
     covered: uid !== null,
@@ -65,21 +62,18 @@ export type DailyPorts = SummaryPorts & {
   readonly ledger: Pick<BankLedger, 'latestBalances'>;
 };
 
-/** Today's message, or null when nothing the user spent was booked since the last one. */
+/** This morning's message. */
 export const summariseDay = async ({
   ledger,
   readRules,
   now,
-}: DailyPorts): Promise<Result<string | null, NoteError>> => {
+}: DailyPorts): Promise<Result<DailyMessage, NoteError>> => {
   const rules = await readRules();
   if (!rules.ok) return rules;
   const day = localDate(now(), BANK_TIME_ZONE);
-  const balances = ledger.accounts().flatMap(({ id, uid }) => {
-    const latest = uid === null ? null : ledger.latestBalances(id);
-    // An older balance may have reserved what is booked by now.
-    return latest?.date === day ? [latest.balances] : [];
-  });
-  const transactions = ledger.transactions(LEDGER_START, day);
+  const balances = ledger.accounts().flatMap(({ id }) => ledger.latestBalances(id) ?? []);
+  // Also a row with a later day of booking: it is news when it is first stored.
+  const transactions = ledger.transactions(LEDGER_START, LEDGER_END);
   return ok(dailySpending(day, { transactions, balances, ...readState(ledger) }, rules.value));
 };
 
@@ -91,5 +85,6 @@ export const runDailySpending = async (ports: DailyPorts): Promise<ScriptOutcome
       kind: 'message',
       text: `🧾 No daily spending message: ${describeNoteError(day.error)}`,
     };
-  return day.value === null ? { kind: 'silent' } : { kind: 'message', text: day.value };
+  // The sync itself tells the user when it could not read an account.
+  return day.value.kind === 'news' ? { kind: 'message', text: day.value.text } : { kind: 'silent' };
 };

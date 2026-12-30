@@ -1,10 +1,10 @@
 // ─── The daily spending message (functional core) ────────────────────────────
 //
-// What was booked since the last message, and what the month has come to. Null on a day without news.
+// What the ledger first stored in the 24 hours up to the message, and what the month has come to.
 
 import {
   BANK_TIME_ZONE,
-  type Balance,
+  type DatedBalances,
   type LedgerTransaction,
   type StoredTransaction,
   ownTransfers,
@@ -15,8 +15,11 @@ import type { IsoDate } from './iso-date.js';
 import { BILLS, type Category, type CategoryRules, FOOD } from './spending-categories.js';
 import {
   CURRENCY,
+  type CategorySpending,
   type LedgerView,
   type Month,
+  covers,
+  firstDayOf,
   firstLost,
   foreignLine,
   kroner,
@@ -29,7 +32,8 @@ import {
   total,
   unsortedLines,
   within,
-} from './spending-summary.js';
+  withoutSavings,
+} from './spending.js';
 
 /** The hour in `workspace/skills/daily-spending.yaml`: what is read later is the next day's news. */
 export const DAILY_HOUR = 7;
@@ -37,69 +41,89 @@ const LISTED = 10;
 const MS_PER_HOUR = 3_600_000;
 
 export type DailyView = Omit<LedgerView, 'transactions'> & {
-  /** All the ledger holds up to the day of the message. */
+  /** All the ledger holds. */
   readonly transactions: readonly StoredTransaction[];
-  /** The balances read on the day of the message, per account. */
-  readonly balances: readonly (readonly Balance[])[];
+  /** The newest balances of each account. */
+  readonly balances: readonly DatedBalances[];
 };
+
+export type DailyMessage =
+  | { readonly kind: 'news'; readonly text: string }
+  /** Nothing the user spent is news. `behind` says when that may only be because of a missing read. */
+  | { readonly kind: 'quiet'; readonly behind: readonly string[] };
 
 /** The day whose message tells about a row: a read at noon is news the next morning. */
 export const messageDay = (seen: Date): IsoDate =>
   localDate(new Date(seen.getTime() + (24 - DAILY_HOUR) * MS_PER_HOUR), BANK_TIME_ZONE);
 
+// ─── News ─────────────────────────────────────────────────────────────────────
+
+type BookedTransaction = StoredTransaction & { readonly state: 'booked' };
+
+const isBooked = (t: StoredTransaction): t is BookedTransaction => t.state === 'booked';
+
+/** When an account was first read, and the oldest day that read gave. */
+type FirstRead = { readonly at: Date; readonly from: string };
+
+const firstReads = (booked: readonly BookedTransaction[]): ReadonlyMap<string, FirstRead> => {
+  const reads = new Map<string, FirstRead>();
+  for (const { accountId, firstSeenAt: at, date } of booked) {
+    const first = reads.get(accountId);
+    const age = first === undefined ? -1 : at.getTime() - first.at.getTime();
+    if (first === undefined || age < 0 || (age === 0 && date < first.from))
+      reads.set(accountId, { at, from: date });
+  }
+  return reads;
+};
+
 /**
- * Money out that this day's message is the first to know. All an account holds is new on the day it
- * is first read, so those rows are its history and not news.
+ * Money out that belongs to this day's message. What an account's first read gave is its history, and
+ * so is an older row that a later read of the full history adds.
  */
 const newlyBooked = (
-  booked: readonly StoredTransaction[],
+  booked: readonly BookedTransaction[],
   day: IsoDate,
-): readonly StoredTransaction[] => {
-  const firstRead = new Map<string, Date>();
-  for (const { accountId, firstSeenAt } of booked) {
-    const first = firstRead.get(accountId);
-    if (first === undefined || firstSeenAt < first) firstRead.set(accountId, firstSeenAt);
-  }
-  const newHere = new Set(
-    [...firstRead].flatMap(([accountId, first]) => (messageDay(first) === day ? [accountId] : [])),
-  );
+): readonly BookedTransaction[] => {
+  const reads = firstReads(booked);
+  const isHistory = ({ accountId, firstSeenAt, date }: BookedTransaction): boolean => {
+    const first = reads.get(accountId);
+    return first === undefined || firstSeenAt <= first.at || date < first.from;
+  };
   // Paired over all rows: the two ends of an own transfer may be read on different days.
   const own = ownTransfers(booked);
   return booked.filter(
-    (t) =>
-      t.hundredths < 0 &&
-      !own.has(t) &&
-      !newHere.has(t.accountId) &&
-      messageDay(t.firstSeenAt) === day,
+    (t) => t.hundredths < 0 && !own.has(t) && messageDay(t.firstSeenAt) === day && !isHistory(t),
   );
 };
 
-/** Money put aside left the account and is still the user's. */
-const spentOn = (transactions: readonly LedgerTransaction[], rules: CategoryRules) =>
-  spendingByCategory(spendingByPayee(transactions), rules).filter(
-    ({ category }) => category !== 'savings',
-  );
+// ─── Sums ─────────────────────────────────────────────────────────────────────
 
-type Spent = ReturnType<typeof spentOn>;
+type Spent = readonly CategorySpending[];
+
+const spentOn = (transactions: readonly LedgerTransaction[], rules: CategoryRules): Spent =>
+  withoutSavings(spendingByCategory(spendingByPayee(transactions), rules));
 
 const inCategories = (spent: Spent, categories: ReadonlySet<Category>): Spent =>
   spent.filter(({ category }) => category !== null && categories.has(category));
 
 /**
  * Jyske names no card purchase before it is booked, only two balances: the booked one, and what is
- * left of it after the purchases it has reserved money for.
+ * left of it after the purchases it has reserved money for. An older balance may have reserved what
+ * is booked by now, so only those of the day count.
  */
-const reserved = (balances: DailyView['balances']): number =>
-  total(
-    balances.map((account) => {
+const reserved = (accounts: DailyView['balances'], day: IsoDate): number =>
+  accounts
+    .filter(({ date }) => date === day)
+    .reduce((sum, { balances }) => {
       const inKroner = (type: string) =>
-        account.find((b) => b.type === type && b.currency === CURRENCY)?.hundredths;
+        balances.find((b) => b.type === type && b.currency === CURRENCY)?.hundredths;
       const booked = inKroner('ITAV');
       const left = inKroner('FWAV');
-      const held = booked === undefined || left === undefined ? 0 : booked - left;
-      return { hundredths: Math.max(0, held) };
-    }),
-  );
+      // More left than booked is a credit limit, and hides no reservation of another account.
+      return booked === undefined || left === undefined ? sum : sum + Math.max(0, booked - left);
+    }, 0);
+
+// ─── Lines ────────────────────────────────────────────────────────────────────
 
 const payeeLines = (spent: Spent): readonly string[] => {
   const payees = spent.flatMap((group) => group.payees).sort((a, b) => b.hundredths - a.hundredths);
@@ -121,38 +145,34 @@ const comparison = (now: number, before: number): string => {
 
 /**
  * Food up to yesterday against the same days of the month before: today's purchases are booked after
- * the message. Empty when the ledger does not have all of those days.
+ * the message. Empty when the ledger does not cover all of those days.
  */
 const foodChange = (
   day: IsoDate,
-  booked: readonly LedgerTransaction[],
-  lost: LedgerView['lost'],
+  view: DailyView,
+  booked: readonly BookedTransaction[],
   rules: CategoryRules,
 ): string => {
   const last = monthBefore(day);
   const yesterday = Number(day.slice(8)) - 1;
-  const covered = booked.some((t) => t.date <= last.from) && !firstLost(lost, last.from, day);
+  const covered = covers({ from: last.from, to: day, readBy: day }, view, firstDayOf(booked));
   if (yesterday === 0 || !covered) return '';
-  const upToYesterday = (month: Month) =>
-    total(
-      inCategories(
-        spentOn(
-          within(booked, month).filter((t) => Number(t.date.slice(8)) <= yesterday),
-          rules,
-        ),
-        FOOD,
-      ),
-    );
+  const upToYesterday = (month: Month): number => {
+    const days = within(booked, month).filter((t) => Number(t.date.slice(8)) <= yesterday);
+    const inKroner = days.filter((t) => t.currency === CURRENCY);
+    return total(inCategories(spentOn(inKroner, rules), FOOD));
+  };
   return comparison(upToYesterday(monthOf(day)), upToYesterday(last));
 };
 
 const monthLines = (
   day: IsoDate,
-  booked: readonly LedgerTransaction[],
-  lost: LedgerView['lost'],
+  view: DailyView,
+  booked: readonly BookedTransaction[],
   rules: CategoryRules,
 ): readonly string[] => {
-  const spent = spentOn(within(booked, monthOf(day)), rules);
+  const inKroner = within(booked, monthOf(day)).filter((t) => t.currency === CURRENCY);
+  const spent = spentOn(inKroner, rules);
   if (spent.length === 0) return [];
   const bills = total(inCategories(spent, BILLS));
   const food = inCategories(spent, FOOD);
@@ -162,59 +182,56 @@ const monthLines = (
     `This month: ${kroner(total(spent))}${bills > 0 ? `, of which bills ${kroner(bills)}` : ''}`,
     ...(food.length === 0
       ? []
-      : [
-          `🍽️ Food: ${kroner(total(food))}${foodChange(day, booked, lost, rules)}`,
-          ...(trips === 0 ? [] : [`🛒 ${plural(trips, 'grocery purchase', 'grocery purchases')}`]),
-        ]),
+      : [`🍽️ Food: ${kroner(total(food))}${foodChange(day, view, booked, rules)}`]),
+    ...(trips === 0 ? [] : [`🛒 ${plural(trips, 'grocery purchase', 'grocery purchases')}`]),
   ];
+};
+
+const behindLines = (day: IsoDate, readThrough: DailyView['readThrough']): readonly string[] => {
+  if (readThrough === null) return ['Not up to date: an account was never read.'];
+  return readThrough < day
+    ? [`Not up to date: an account was last read on ${shortDay(readThrough)}.`]
+    : [];
 };
 
 /** Why the month may hold more than the message says. */
 const gapLines = (
   day: IsoDate,
   { readThrough, lost }: DailyView,
-  booked: readonly LedgerTransaction[],
+  booked: readonly BookedTransaction[],
 ): readonly string[] => {
   const { from } = monthOf(day);
-  const firstDay = booked.map((t) => t.date).sort()[0];
+  const firstDay = firstDayOf(booked);
   const lostOn = firstLost(lost, from, day);
   return [
     ...(firstDay !== undefined && firstDay > from
       ? [`Counted from ${shortDay(firstDay)}, where the ledger starts.`]
       : []),
-    ...(readThrough === null || readThrough < day
-      ? [
-          `Not up to date: an account ${readThrough === null ? 'was never read' : `was last read on ${shortDay(readThrough)}`}.`,
-        ]
-      : []),
+    ...behindLines(day, readThrough),
     ...(lostOn === undefined ? [] : [lostLine(lostOn)]),
   ];
 };
 
-/** The message of one day, or null when nothing the user spent was booked since the last one. */
+/** The message of one day. A day whose message was never sent is not made up for by the next one. */
 export const dailySpending = (
   day: IsoDate,
   view: DailyView,
   rules: CategoryRules,
-): string | null => {
-  const booked = view.transactions.filter((t) => t.state === 'booked');
+): DailyMessage => {
+  const booked = view.transactions.filter(isBooked);
   const news = spentOn(newlyBooked(booked, day), rules);
-  if (news.length === 0) return null;
+  if (news.length === 0) return { kind: 'quiet', behind: behindLines(day, view.readThrough) };
   const inKroner = news.filter((group) => group.currency === CURRENCY);
   const foreign = news.filter((group) => group.currency !== CURRENCY);
-  const held = reserved(view.balances);
-  return [
-    `🧾 Newly booked: ${kroner(total(inKroner))}`,
+  const held = reserved(view.balances, day);
+  const text = [
+    `🧾 Newly booked${inKroner.length === 0 ? '' : `: ${kroner(total(inKroner))}`}`,
     ...payeeLines(inKroner),
     ...foreignLine(foreign.reduce((sum, group) => sum + group.count, 0)),
-    ...monthLines(
-      day,
-      booked.filter((t) => t.currency === CURRENCY),
-      view.lost,
-      rules,
-    ),
+    ...monthLines(day, view, booked, rules),
     ...(held === 0 ? [] : [`💳 Reserved on the card, not booked yet: ${kroner(held)}`]),
     ...gapLines(day, view, booked),
     ...unsortedLines(inKroner),
   ].join('\n');
+  return { kind: 'news', text };
 };

@@ -55,18 +55,26 @@ const known = (counterparty: string, kroner: number, date: string, fields = {}) 
 /** The account was read before, so that today's rows are news. */
 const START = known('Bus', 10, '2027-02-01');
 
-const messageOf = (
+const answerOf = (
   on: typeof DAY,
   transactions: readonly StoredTransaction[],
   view: Partial<DailyView> = {},
 ) => dailySpending(on, { transactions, readThrough: on, lost: [], balances: [], ...view }, RULES);
+/** The text, or null on a quiet day. */
+const messageOf = (...asked: Parameters<typeof answerOf>): string | null => {
+  const answer = answerOf(...asked);
+  return answer.kind === 'news' ? answer.text : null;
+};
 const message = (transactions: readonly StoredTransaction[], view: Partial<DailyView> = {}) =>
   messageOf(DAY, transactions, view);
 
-const balancesOf = (booked: number, left: number) => [
-  { type: 'ITAV', hundredths: booked, currency: 'DKK' },
-  { type: 'FWAV', hundredths: left, currency: 'DKK' },
-];
+const balancesOf = (booked: number, left: number, date: string = DAY) => ({
+  date,
+  balances: [
+    { type: 'ITAV', hundredths: booked, currency: 'DKK' },
+    { type: 'FWAV', hundredths: left, currency: 'DKK' },
+  ],
+});
 
 describe('the day a row is news', () => {
   it.each([
@@ -140,6 +148,41 @@ describe('the daily message', () => {
     );
   });
 
+  it('tells what the first sync after a first read adds, also on the same day of news', () => {
+    // Linked in the evening, so its history has the same message day as the next morning's sync.
+    const evening = { firstSeenAt: new Date('2027-02-09T18:00:00Z') };
+    const history = [paid('Corner Shop', 100, '2027-02-08', evening), paid('Bus', 9, DAY, evening)];
+    expect(message(history)).toBeNull();
+    expect(message([...history, paid('Bus', 20)])).toMatch(/^🧾 Newly booked: 20 kr\n/);
+  });
+
+  it('takes older rows that a later read of the history adds for history', () => {
+    const older = paid('Corner Shop', 900, '2027-01-31');
+    expect(message([START, older])).toBeNull();
+    // From the oldest day that was known on, a row is one the bank booked late.
+    const late = paid('Corner Shop', 80, '2027-02-01');
+    const before = known('Bus', 5, '2027-02-05');
+    expect(message([before, START, older, late])).toMatch(/^🧾 Newly booked: 80 kr\n/);
+  });
+
+  it('tells a row with a later day of booking when it is first stored', () => {
+    expect(message([START, paid('Bus', 20, '2027-02-12')])).toMatch(/^🧾 Newly booked: 20 kr\n/);
+  });
+
+  it('says on a quiet day whether an account is behind', () => {
+    const quiet = (readThrough: DailyView['readThrough']) =>
+      answerOf(DAY, [START], { readThrough });
+    expect(quiet(DAY)).toEqual({ kind: 'quiet', behind: [] });
+    expect(quiet(day('2027-02-09'))).toEqual({
+      kind: 'quiet',
+      behind: ['Not up to date: an account was last read on 9 February.'],
+    });
+    expect(quiet(null)).toEqual({
+      kind: 'quiet',
+      behind: ['Not up to date: an account was never read.'],
+    });
+  });
+
   it('leaves out the month while nothing of it is booked', () => {
     const news = paid('Corner Shop', 90, '2027-02-28', {
       firstSeenAt: new Date('2027-03-01T05:40:00Z'),
@@ -170,13 +213,25 @@ describe('the daily message', () => {
     expect(text).toContain('This month: 30 kr');
   });
 
-  it('reads no reserved money from balances it does not know', () => {
+  it('is sent, without a sum, when all that is new is in another currency', () => {
+    expect(message([START, paid('Bus', 30, DAY, { currency: 'EUR' })])).toMatch(
+      /^🧾 Newly booked\nNot counted: 1 payment in another currency\.\n/,
+    );
+  });
+
+  it('reads no reserved money from balances it does not know or of another day', () => {
     const balances = [
-      [{ type: 'CLBD', hundredths: 500, currency: 'DKK' }],
+      { date: DAY, balances: [{ type: 'CLBD', hundredths: 500, currency: 'DKK' }] },
       // More left than booked: a credit limit, and nothing reserved.
       balancesOf(100, 900),
+      balancesOf(900, 100, '2027-02-09'),
     ];
     expect(message([START, paid('Bus', 20)], { balances })).not.toContain('Reserved');
+  });
+
+  it('does not set the credit limit of one account off against what another has reserved', () => {
+    const balances = [balancesOf(90_000, 43_700), balancesOf(100, 90_000)];
+    expect(message([START, paid('Bus', 20)], { balances })).toContain('not booked yet: 463 kr');
   });
 
   it('shortens a long list and still names its sum', () => {
@@ -233,6 +288,9 @@ describe('food compared with the month before', () => {
     const news = paid('Village Store', 100);
     expect(message([...soFar.slice(1), news])).not.toContain('last month');
     expect(message([...soFar, news], { lost: [day('2027-01-20')] })).not.toContain('last month');
+    expect(message([...soFar, news], { readThrough: day('2027-02-09') })).not.toContain(
+      'last month',
+    );
   });
 
   it('is left out on the first day of a month', () => {
