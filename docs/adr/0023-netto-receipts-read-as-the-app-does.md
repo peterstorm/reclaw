@@ -36,8 +36,8 @@ Salling Group's own page.
 - Salling does not offer this access, and one of the projects holds that its terms forbid it. It can stop
   working any day, and in the worst case Salling could close the account. The user chose it knowing this.
 - Netto names no shelf, so all its products are under one group, `Netto`.
-- The meaning of a line's amount (`salesTotal`, else `salesPrice`) comes from others' descriptions. It is right
-  when `receipts` shows no more fees than the deposits on the receipt.
+- The meaning of a line's amount (`salesTotal`, else `salesPrice`) comes from others' descriptions. The first real
+  receipts bear it out: what their products leave of the total fits the deposits.
 - Bilka and Føtex use the same service under another tenant, and would be small additions.
 
 ## Rejected alternatives
