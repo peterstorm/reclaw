@@ -23,7 +23,8 @@ import { REGISTRY_PATH, STUDY_LOG_PATH } from '../core/curriculum.js';
 import type { BasenameIndex, LearningVault } from '../core/learning-vault-port.js';
 import type { VaultScope } from '../core/source-repair.js';
 
-const readIfExists = async (path: string): Promise<string | null> => {
+/** Null: there is no such file. One that cannot be read throws. */
+export const readIfExists = async (path: string): Promise<string | null> => {
   try {
     return await readFile(path, 'utf8');
   } catch (e) {

@@ -66,6 +66,8 @@ What was bought, product by product, from nemlig.com, Netto+ and Coop's app (Kvi
 
 - **Questions:** `bun scripts/groceries.ts products --from YYYY-MM-DD [--to …]` (per shelf and product), `receipts --from …` (per purchase), `status`. These read the local file; `sync nemlig`, `sync netto` and `sync coop` fetch now. Today's purchases come tomorrow.
 - **Login:** only the user can do it, in a terminal on the homelab: `cd ~/dev/claude-plugins/reclaw && bun scripts/groceries.ts login nemlig` (asks for email and password; lasts about a year) or `… login netto` (gives an address to log in at, and takes back the one the browser ends on) or `… login coop` (the same three times, with MitID in between; use a new private window). Never ask for a password or such an address in chat or take it from there.
+- **Food week and prices:** `watchlist` (followed products: usual price, pace, when they run out, what is bought often and not listed), `prices` (today, per shop), `week` (the Sunday message now), `find <name or barcode>` (numbers at Prej). The last three cost one of 200 requests a week each. `grocery-prices` tells new good prices at 12:00, each once; `food-week` sends the plan on Sunday at 09:00 (ADR 0026).
+- **"Follow X" / "leave X out" / "my budget is X":** edit the vault note `personal/finance/grocery-watchlist` (its text says how), with `find` for the `- Prej:` line. Compare size and brand; without a sure match leave that line out and say so. Then run `watchlist` to check that the note parses. The user decides what is followed; never add a product unasked.
 - Read only: never order, change the basket or call other addresses of the stores. The repo is public: no real purchases in it.
 
 ## iCloud Calendar

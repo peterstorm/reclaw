@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -20,7 +20,8 @@ afterEach(() => {
 const groceries = (...args: string[]) => {
   const run = spawnSync('bun', ['scripts/groceries.ts', ...args], {
     encoding: 'utf8',
-    env: { ...process.env, HOME: home },
+    // No key: a test never uses one of the week's requests.
+    env: { ...process.env, HOME: home, PREJ_API_KEY: '' },
   });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 };
@@ -38,6 +39,16 @@ const fill = (): void => {
   const date = isoDateSchema.parse('2026-12-10');
   ledger.saveReceipt({ store: 'nemlig', id: '1', date, hundredths: 18_700, lines: [coffee] });
   ledger.close();
+};
+
+const followCoffee = (): void => {
+  const finance = join(home, 'dev/notes/remotevault/personal/finance');
+  mkdirSync(finance, { recursive: true });
+  writeFileSync(join(finance, 'spending-categories.md'), '## Groceries in shops\n- Corner Shop\n');
+  writeFileSync(
+    join(finance, 'grocery-watchlist.md'),
+    '## Shops\n- Netto\n## Products\n### Coffee\n- Prej: 1\n- nemlig.com: 100\n',
+  );
 };
 
 // Each test starts Bun, which takes seconds on a loaded machine.
@@ -105,12 +116,43 @@ describe.skipIf(!hasBun)('groceries command', { timeout: 30_000 }, () => {
     [['sync', 'coop'], 'groceries.ts login coop'],
     [['sync', 'corner-shop'], 'usage: groceries.ts'],
     [['products'], '--from YYYY-MM-DD is required'],
+    [['watchlist'], 'no note personal/finance/grocery-watchlist.md'],
+    [['prices'], 'no note personal/finance/grocery-watchlist.md'],
+    [['week'], 'no note personal/finance/grocery-watchlist.md'],
+    [['find'], 'usage: groceries.ts'],
+    [['find', 'cola'], 'no key for Prej'],
     [[], 'usage: groceries.ts'],
   ])('refuses %j with the reason and prints nothing', (args, reason) => {
     expect(groceries(...args)).toEqual({
       status: 1,
       stdout: '',
       stderr: expect.stringContaining(reason),
+    });
+  });
+
+  it('answers about the followed products', () => {
+    fill();
+    followCoffee();
+    const run = groceries('watchlist');
+    expect(run).toMatchObject({ status: 0, stderr: '' });
+    expect(JSON.parse(run.stdout)).toMatchObject({
+      shops: ['Netto'],
+      weeklyBudget: null,
+      products: [{ name: 'Coffee', hasPrices: true }],
+      notListed: [],
+    });
+  });
+
+  it('has the weekly message without prices, and no prices without a key', () => {
+    followCoffee();
+    expect(groceries('week')).toMatchObject({
+      status: 0,
+      stdout: expect.stringContaining('No prices today: there is no key for Prej'),
+    });
+    expect(groceries('prices')).toEqual({
+      status: 1,
+      stdout: '',
+      stderr: expect.stringContaining('no key for Prej'),
     });
   });
 });

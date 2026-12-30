@@ -21,11 +21,13 @@ export type SummaryPorts = {
 };
 
 /** Older than any payment a bank still shows. */
-const LEDGER_START = '1970-01-01';
+export const LEDGER_START = '1970-01-01';
 const LEDGER_END = '9999-12-31';
 
 /** How far the accounts were read. */
-const readState = (ledger: SummaryPorts['ledger']): Pick<LedgerView, 'readThrough' | 'lost'> => {
+export const readState = (
+  ledger: SummaryPorts['ledger'],
+): Pick<LedgerView, 'readThrough' | 'lost'> => {
   const reads = ledger.accounts().map(({ uid, history: { syncedAt } }) => ({
     covered: uid !== null,
     day: syncedAt === null ? null : localDate(syncedAt, BANK_TIME_ZONE),

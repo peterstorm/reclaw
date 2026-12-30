@@ -1,0 +1,10 @@
+name: Food Week
+# The week's food from the bank, what the receipts say is running low, and the one or two shops where it is
+# cheapest today. Runs the in-process script below, no LLM. On Sunday, before the week's shopping: card
+# purchases are booked on weekdays only, so the week is complete. After the 06:40 and 06:50 syncs.
+schedule: "0 9 * * 0"
+permissionProfile: scheduled
+script: food-week.ts
+environment: [PREJ_API_KEY]
+validityWindowMinutes: 600
+timeout: 90
