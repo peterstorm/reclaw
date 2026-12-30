@@ -54,7 +54,7 @@ describe('the receipt list', () => {
     type: 'full',
     storeName: 'Netto Testby',
     salesTotal: 65.95,
-    // Two days after the purchase, as was seen.
+    // The moment of the request, not of the purchase.
     createdAt: '2026-03-27T10:32:13.211Z',
     postingDate: 1774441701,
     ...fields,

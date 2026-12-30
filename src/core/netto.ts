@@ -84,10 +84,10 @@ const postingTime = (postingDate: number | null | undefined, id: string): Date |
 const listedSchema = z
   .object({
     id: z.string().min(1),
-    /** `merged` for Scan&Go, `full` for the checkout. */
+    /** `merged` or `full`. It does not tell Scan&Go from the till: a till receipt is `merged` too. */
     type: z.string().nullish(),
     salesTotal: kronerSchema,
-    // `createdAt` is not the purchase: it is often empty, and was seen two days late.
+    // `createdAt` is not the purchase: Netto fills in the moment of the request.
     postingDate: z.number().finite().nullish(),
   })
   .transform(({ id, type, salesTotal, postingDate }, ctx): ListedPurchase => {

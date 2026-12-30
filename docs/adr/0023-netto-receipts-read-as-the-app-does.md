@@ -26,7 +26,7 @@ Salling Group's own page.
 - **Requests say what they are.** They carry the two tokens and the name of the chain, and no made-up phone.
   The app's own secrets, which one of the projects published, are not used.
 - **The day comes from the time of posting,** in `postingDate` or at the end of the receipt's id. `createdAt` is
-  often empty, and was seen two days late.
+  the moment of the request.
 - **A receipt is read once,** the day after the purchase. A till receipt does not change.
 - **An answer without a receipt list is an error.** Netto sends exactly that, with status 200, to a stranger.
 
