@@ -3,7 +3,7 @@
 // Reads the user's own receipts from the service behind the Coop app (ADR 0024). It only ever
 // reads; the POSTs are the login and its renewal.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { parseCoopReceipt } from '../core/coop-receipt.js';
 import {
   COOP_CLIENT,
@@ -23,7 +23,7 @@ import { type ListedPurchase, type StoreError, parseAnswer } from '../core/groce
 import type { StoreGateway } from '../core/grocery-ports.js';
 import { type Result, err, ok } from '../core/types.js';
 import type { HttpFetch } from './http-fetch.js';
-import { requestStore, storePause } from './store-request.js';
+import { pkcePair, requestStore } from './store-request.js';
 
 const TOKEN_SERVICE = 'https://auth.coopdk.lobyco.net/oauth2/token';
 const RECEIPT_SERVICE =
@@ -69,13 +69,13 @@ export type CoopLoginStep =
  * can use the code in the last address: that takes the verifier, which stays in here.
  */
 export const startCoopLogin = (fetch: HttpFetch, now: Clock = systemClock) => {
-  const verifier = randomBytes(48).toString('base64url');
+  const { verifier, challenge } = pkcePair();
   const state = randomBytes(12).toString('hex');
   return {
     url: coopLoginUrl({
       state,
       nonce: randomBytes(16).toString('hex'),
-      codeChallenge: createHash('sha256').update(verifier).digest('base64url'),
+      codeChallenge: challenge,
       installation: randomBytes(11).toString('hex'),
     }),
     follow: async (address: string): Promise<Result<CoopLoginStep, StoreError>> => {
@@ -93,35 +93,38 @@ export const startCoopLogin = (fetch: HttpFetch, now: Clock = systemClock) => {
   };
 };
 
+/**
+ * The login has ended when what is stored is no session, or when its week is over and the token
+ * service refuses to renew it. Until then a renewal that fails is tried again at the next visit:
+ * Coop is known to refuse a good token now and then.
+ */
+const openSession = async (
+  fetch: HttpFetch,
+  stored: string,
+  renewed: (session: string) => void,
+  now: Clock,
+): Promise<Result<CoopSession, StoreError>> => {
+  const session = parseCoopSession(stored);
+  if (session === null) return err({ kind: 'login-ended' });
+  const state = coopSessionState(session, now());
+  if (state === 'fresh') return ok(session);
+  const next = await requestSession(fetch, now, {
+    grant_type: 'refresh_token',
+    refresh_token: session.refreshToken,
+  });
+  if (next.ok) renewed(formatCoopSession(next.value));
+  return next.ok || state === 'expired' ? next : ok(session);
+};
+
 export const coopGateway = (
   fetch: HttpFetch,
   stored: string,
   renewed: (session: string) => void,
-  { now, pause }: { readonly now: Clock; readonly pause: () => Promise<void> } = {
-    now: systemClock,
-    pause: storePause,
-  },
+  now: Clock = systemClock,
 ): StoreGateway => {
-  /**
-   * The login has ended only when its week is over and no new one is given. Until then a refused
-   * renewal is tried again at the next visit: Coop is known to refuse a good token now and then.
-   */
-  const openSession = async (): Promise<Result<CoopSession, StoreError>> => {
-    const session = parseCoopSession(stored);
-    if (session === null) return err({ kind: 'login-ended' });
-    const state = coopSessionState(session, now());
-    if (state === 'fresh') return ok(session);
-    const next = await requestSession(fetch, now, {
-      grant_type: 'refresh_token',
-      refresh_token: session.refreshToken,
-    });
-    if (next.ok) renewed(formatCoopSession(next.value));
-    return next.ok || state === 'expired' ? next : ok(session);
-  };
-
   let visit: ReturnType<typeof openSession> | null = null;
   const read = async (path: string, accept: string) => {
-    visit ??= openSession();
+    visit ??= openSession(fetch, stored, renewed, now);
     const session = await visit;
     if (!session.ok) return session;
     const answer = await requestStore(fetch, `${RECEIPT_SERVICE}/${path}`, {
@@ -149,7 +152,6 @@ export const coopGateway = (
         cursor = page.value.nextCursor || null;
         // A page with nothing new would go on for ever.
         if (cursor === null || found.size === before) return ok([...found.values()]);
-        await pause();
       }
     },
     receipt: async ({ id, date, linesAt }) => {

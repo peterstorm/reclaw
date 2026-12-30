@@ -16,3 +16,5 @@ credentials.json.*
 
 # tech-digest: stray feed dumps (now fetched to memory by scripts/fetch-feeds.ts)
 workspace/feed_*.xml
+
+.loom/completion-reports/

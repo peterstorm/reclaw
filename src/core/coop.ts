@@ -6,8 +6,7 @@
 
 import { z } from 'zod';
 import { MS_PER_DAY } from './credential-health.js';
-import { type ListedPurchase, kronerSchema } from './groceries.js';
-import { isoDateSchema } from './iso-date.js';
+import { type ListedPurchase, kronerSchema, localDaySchema } from './groceries.js';
 
 // ─── Login ────────────────────────────────────────────────────────────────────
 
@@ -135,6 +134,7 @@ export const formatCoopSession = (session: CoopSession): string => JSON.stringif
 export const parseCoopSession = (stored: string): CoopSession | null => {
   try {
     const parsed = sessionSchema.safeParse(JSON.parse(stored));
+    // unread-failure: as below, and the issues would name nothing the user can mend
     return parsed.success ? parsed.data : null;
   } catch {
     // unread-failure: a session that is no JSON is no session, and the answer to both is a login
@@ -142,7 +142,10 @@ export const parseCoopSession = (stored: string): CoopSession | null => {
   }
 };
 
-/** More than half a day old: so the daily sync renews every day, and a sync right after a login does not. */
+/**
+ * A session with more than this left of its week is fresh, so for its first half day. The daily sync
+ * then renews every day, and a sync right after a login does not.
+ */
 const FRESH_FOR_MS = 6.5 * MS_PER_DAY;
 
 export const coopSessionState = (
@@ -160,11 +163,8 @@ const listedSchema = z
   .object({
     /** Becomes part of an address. */
     receiptId: z.string().regex(/^[\w-]{1,64}$/),
-    // Danish local time, although it ends in Z: so its first ten characters are the day.
-    localPurchaseTimestamp: z
-      .string()
-      .transform((at) => at.slice(0, 10))
-      .pipe(isoDateSchema),
+    // Danish local time, although it ends in Z.
+    localPurchaseTimestamp: localDaySchema,
     totalAmount: z.object({ value: kronerSchema, currency: z.literal('DKK') }),
   })
   .transform(

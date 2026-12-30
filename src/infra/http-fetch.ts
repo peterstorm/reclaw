@@ -6,7 +6,8 @@ export const parseJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
   } catch {
-    // unread-failure: an HTML error page is null, which the status explains and no schema accepts
+    // unread-failure: a caller that needs JSON has a schema that refuses null, and one that expects a
+    // page reads the text
     return null;
   }
 };

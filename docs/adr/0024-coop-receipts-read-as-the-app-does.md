@@ -31,8 +31,9 @@ behind the app and describes what it saw.
   member, the card and the shop's address. Those are not kept, and no error repeats them.
 - **Nothing on the page is guessed.** An unknown kind of row, or products that miss the total by more than one
   krone, is an error. A smaller gap is Coop's own: its page shows discounts of an øre that the till never gave.
-- **One receipt that cannot be understood does not stop the others,** in any store. It is reported after they are
-  read, and tried again at the next sync.
+- **One receipt whose lines cannot be understood does not stop the others,** in any store. It is reported after
+  they are read, and tried again at the next sync. An entry of the list that does not fit still stops that store: it
+  means that the list has changed, and the store keeps the receipts until the reader is mended.
 - **HTML is read by `src/core/html.ts`,** which holds what `mail-text.ts` already had for tags and entities, and a
   small tree. That is less than a parser library would bring into the service.
 

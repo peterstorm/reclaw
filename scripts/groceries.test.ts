@@ -55,6 +55,7 @@ describe.skipIf(!hasBun)('groceries command', { timeout: 30_000 }, () => {
         },
       ],
     ],
+    [['receipts', '--from', '2026-12-11', '--to', '2026-12-31'], []],
     [
       ['products', '--from', '2026-12-01', '--to', '2026-12-31'],
       [

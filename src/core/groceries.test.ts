@@ -45,7 +45,10 @@ describe('purchasesToRead', () => {
     purchases: readonly ListedPurchase[],
     stored: readonly string[],
     store: Store = 'nemlig',
-  ) => purchasesToRead(store, purchases, new Set(stored), '2026-12-30').map(({ id }) => id);
+  ) =>
+    purchasesToRead(store, purchases, new Set(stored), isoDateSchema.parse('2026-12-30')).map(
+      ({ id }) => id,
+    );
 
   it('takes what is new and was delivered before today', () => {
     expect(

@@ -54,14 +54,13 @@ const session = (daysLeft: number): CoopSession => ({
 
 const open = (site: ReturnType<typeof coop>, stored: string) => {
   const sessions: (CoopSession | null)[] = [];
-  let pauses = 0;
-  const gateway = coopGateway(site.fetch, stored, (next) => sessions.push(parseCoopSession(next)), {
-    now: () => NOW,
-    pause: async () => {
-      pauses += 1;
-    },
-  });
-  return { gateway, sessions, pauses: () => pauses };
+  const gateway = coopGateway(
+    site.fetch,
+    stored,
+    (next) => sessions.push(parseCoopSession(next)),
+    () => NOW,
+  );
+  return { gateway, sessions };
 };
 const openWith = (site: ReturnType<typeof coop>, daysLeft: number) =>
   open(site, formatCoopSession(session(daysLeft)));
@@ -144,13 +143,16 @@ describe('a visit', () => {
     expect(site.asked).toEqual([]);
   });
 
-  it('has not ended when the week is over and the token service is down', async () => {
-    const site = coop({ renewal: () => json({}, 503) });
-    expect(await openWith(site, 0).gateway.purchases()).toEqual({
-      ok: false,
-      error: { kind: 'refused', status: 503 },
-    });
-  });
+  it.each([503, 400, 401])(
+    'has not ended when the token service answers %i for another reason',
+    async (status) => {
+      const site = coop({ renewal: () => json({ error: 'invalid_request' }, status) });
+      expect(await openWith(site, 0).gateway.purchases()).toEqual({
+        ok: false,
+        error: { kind: 'refused', status },
+      });
+    },
+  );
 
   it('does not call a login ended because Coop refuses a token that is still good', async () => {
     const site = coop({ accepts: () => false, renewal: INVALID_GRANT });
@@ -172,10 +174,10 @@ describe('the list', () => {
     const site = coop({ pages });
     const visit = openWith(site, 6.99);
     const list = await visit.gateway.purchases();
-    return { ids: list.ok && list.value.map(({ id }) => id), site, pauses: visit.pauses() };
+    return { ids: list.ok && list.value.map(({ id }) => id), site };
   };
 
-  it('goes on, with a pause, until a page has no cursor', async () => {
+  it('goes on until a page has no cursor', async () => {
     const read = await ids({
       '': { receipts: [listed('c')], nextCursor: 'a+b' },
       'a+b': { receipts: [listed('b')], nextCursor: 'n2' },
@@ -187,7 +189,6 @@ describe('the list', () => {
       '/list?limit=25&cursor=a%2Bb',
       '/list?limit=25&cursor=n2',
     ]);
-    expect(read.pauses).toBe(2);
   });
 
   it.each([

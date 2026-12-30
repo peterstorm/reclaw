@@ -18,7 +18,7 @@ merchant category code either.
 
 - **The categories are fixed in code** (`src/core/spending-categories.ts`), because the summary treats some
   of them differently: food is broken down, bills are compared one by one, savings are not spending.
-- **Which payee belongs where is in one vault note,** `personal/finance/spending-categories.md`: a heading
+- **Which payee belongs where is in one vault note,** spending-categories under personal/finance: a heading
   per category and a list of payees. A rule matches whole words of a payee's name, and the longest wins.
 - **The note is parsed strictly.** An unknown heading, a line that is no list item, or a payee under two
   categories is an error with its line number. No answer is given until it is mended, because a rule
@@ -27,7 +27,10 @@ merchant category code either.
 - **`workspace/skills/bank-summary.ts` is a script body.** No model takes part. It runs on the 4th at 07:00:
   a card purchase is booked up to four days late.
 - **A month is compared only with a complete one.** The ledger must cover both from their first day, and
-  every account must have been read after the month ended. Otherwise the message says what is missing.
+  every account that the bank access covers must have been read after the month ended. The message says when the
+  month itself starts late or is not read to its end. A month before that is not whole only drops the comparison.
+- **An account the bank access no longer covers holds nothing back.** It is named, and nothing is compared, only while
+  its last read lies in one of the two months.
 
 ## Consequences
 

@@ -40,9 +40,8 @@ import { type CoopLoginStep, startCoopLogin } from '../src/infra/coop.js';
 import { GROCERY_LEDGER_PATH, openGroceryLedger } from '../src/infra/grocery-ledger.js';
 import { logInToNemlig } from '../src/infra/nemlig.js';
 import { startNettoLogin } from '../src/infra/netto.js';
-import { storePause } from '../src/infra/store-request.js';
 import { connectStore } from '../src/infra/stores.js';
-import { syncStore } from '../src/orchestration/grocery-sync.js';
+import { type GrocerySync, logInAndSync, syncStore } from '../src/orchestration/grocery-sync.js';
 
 const USAGE = `usage: groceries.ts login <store> | sync <store> | status | receipts | products (stores: ${ALL_STORES.join(', ')})`;
 
@@ -68,7 +67,7 @@ const store = (): Store => parseStore(storeName) ?? fail(USAGE);
 const receipts = () => {
   const period = parsePeriod(values.from, values.to ?? localDate(now(), BANK_TIME_ZONE));
   if (!period.ok) return fail(describePeriodError(period.error));
-  return ledger.receipts(period.value.from, period.value.to);
+  return ledger.receipts(period.value);
 };
 
 /** Ask in the terminal. A hidden answer is not shown while it is typed. */
@@ -85,11 +84,9 @@ const ask = async (question: string, hidden = false): Promise<string> => {
   return answer;
 };
 
-const sync = async (from: Store): Promise<void> => {
-  const ports = { ledger, now, connect: connectStore, pause: storePause };
-  const synced = await syncStore(ports, from);
+const ports = { ledger, now, connect: connectStore };
+const printSync = (from: Store, synced: Result<GrocerySync, StoreError>): void =>
   print(synced.ok ? synced.value : fail(describeStoreError(from, synced.error)));
-};
 
 const say = (text: string): void => {
   process.stdout.write(`\n${text}\n\n`);
@@ -162,18 +159,25 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     async () => {
       const to = store();
       if (!process.stdin.isTTY) fail('log in yourself, in a terminal, and not through chat');
-      const session = await LOG_IN[to]();
-      if (!session.ok) return fail(describeStoreError(to, session.error));
-      ledger.saveLogin(to, session.value);
-      process.stdout.write('Logged in. Reading your receipts, about one a second…\n');
-      await sync(to);
+      const synced = await logInAndSync(ports, to, async () => {
+        const session = await LOG_IN[to]();
+        if (session.ok) say('Logged in. Reading your receipts, about one a second…');
+        return session;
+      });
+      printSync(to, synced);
     },
   ],
-  ['sync', () => sync(store())],
+  [
+    'sync',
+    async () => {
+      const from = store();
+      printSync(from, await syncStore(ports, from));
+    },
+  ],
   [
     'status',
     () => {
-      const all = ledger.receipts('1970-01-01', '9999-12-31');
+      const all = ledger.receipts();
       print(
         ALL_STORES.map((of) => {
           const login = ledger.login(of);

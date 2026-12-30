@@ -202,7 +202,7 @@ export function readHtml(html: string): HtmlElement {
   return root;
 }
 
-/** Everything inside an element that passes, outermost first. Does not look inside one that did. */
+/** The outermost elements inside this one that pass, in the order of the page. */
 export const findElements = (
   { children }: HtmlElement,
   passes: (element: HtmlElement) => boolean,

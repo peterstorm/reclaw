@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { LedgerAccount } from '../core/bank-ports.js';
 import type { LedgerTransaction } from '../core/bank.js';
+import { parseCategoryNote } from '../core/spending-categories.js';
 import { parseMonth } from '../core/spending-summary.js';
-import { err, ok } from '../core/types.js';
+import { err } from '../core/types.js';
 import { type SummaryPorts, runMonthlySummary, summariseMonth } from './bank-summary.js';
 
 const account = (id: string, syncedAt: Date | null): LedgerAccount => ({
@@ -38,7 +39,7 @@ const ports = (fields: Partial<SummaryPorts> = {}, accounts = [account('a', AFTE
         return [purchase];
       },
     },
-    readRules: async () => ok([['corner shop', 'groceries']]),
+    readRules: async () => parseCategoryNote('## Groceries in shops\n- Corner Shop'),
     now: () => new Date('2027-02-04T06:00:00Z'),
     ...fields,
   };
@@ -78,6 +79,27 @@ describe('the monthly summary', () => {
     const accounts = reads.map((read, i) => account(`account-${i}`, read));
     const summary = await summariseMonth(ports({}, accounts).all);
     expect(summary.ok && summary.value.includes('Not complete')).toBe(incomplete);
+  });
+
+  it('is not held back by an account that the consent no longer covers', async () => {
+    const dropped = { ...account('dropped', new Date('2026-10-01T05:40:00Z')), uid: null };
+    const summary = await summariseMonth(ports({}, [account('a', AFTER), dropped]).all);
+    // One purchase in the 31 days of January. It once read "about 7 a week".
+    expect(summary.ok && summary.value).toContain('1 purchase, about 0 a week');
+    expect(summary.ok && summary.value).not.toMatch(/Not complete|no longer covers/);
+  });
+
+  it('says when an account was lost in the month', async () => {
+    const dropped = { ...account('dropped', new Date('2027-01-09T23:30:00Z')), uid: null };
+    const never = { ...account('never', null), uid: null };
+    const summary = await summariseMonth(ports({}, [account('a', AFTER), dropped, never]).all);
+    expect(summary.ok && summary.value).toContain('Not counted after 10 January: an account');
+    expect(summary.ok && summary.value).not.toContain('Not complete');
+  });
+
+  it('is not complete when no account is covered', async () => {
+    const summary = await summariseMonth(ports({}, [{ ...account('a', AFTER), uid: null }]).all);
+    expect(summary.ok && summary.value).toContain('Not complete');
   });
 
   it('tells the user what to mend in the note', async () => {

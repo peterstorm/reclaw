@@ -55,7 +55,11 @@ describe('parseCoopReceipt', () => {
   });
 
   it('leaves deposits out of the products, but not a product that only sounds like one', () => {
-    const rows = item('2 x PANT', '2,00') + item('PANT B', '3,00') + item('PANTERTEST', '35,00');
+    const rows =
+      item('2 x PANT', '2,00') +
+      item('PANT B', '2,00') +
+      item('+ PANT', '1,00') +
+      item('PANTERTEST', '35,00');
     expect(read(rows)).toMatchObject({
       ok: true,
       value: { hundredths: 4000, lines: [line('PANTERTEST', 1, 3500)] },
@@ -95,9 +99,11 @@ describe('parseCoopReceipt', () => {
     });
   });
 
-  it('allows for the øre of discount that the till never gave', () => {
+  it('allows for the øre of discount that the till never gave, and for no more', () => {
     expect(read(item('TESTVARE', '40,00') + discount('-0,02'))).toMatchObject({ ok: true });
     expect(read(item('TESTVARE', '39,00'))).toMatchObject({ ok: true });
+    expect(read(item('TESTVARE', '41,00'))).toMatchObject({ ok: true });
+    expect(read(item('TESTVARE', '41,01'))).toMatchObject({ ok: false });
   });
 
   it.each([

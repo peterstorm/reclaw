@@ -5,8 +5,9 @@
 
 import { match } from 'ts-pattern';
 import { z } from 'zod';
+import { issuesOf } from './bank.js';
 import { MS_PER_DAY } from './credential-health.js';
-import type { IsoDate } from './iso-date.js';
+import { type IsoDate, isoDateSchema } from './iso-date.js';
 import { type Result, err, ok } from './types.js';
 
 /** The stores whose account can be read, and their names. */
@@ -18,7 +19,10 @@ export const parseStore = (raw: string | undefined): Store | null =>
   ALL_STORES.find((store) => store === raw) ?? null;
 
 export type ReceiptLine = {
-  /** The store's own number: a product that is renamed keeps it. */
+  /**
+   * The store's own number, which a renamed product keeps. Where there is none (Coop, and a line of
+   * Netto without `ean`) it is the name, so a renamed product counts as a new one.
+   */
   readonly productId: string;
   readonly name: string;
   readonly description: string;
@@ -61,7 +65,7 @@ export const purchasesToRead = (
   store: Store,
   listed: readonly ListedPurchase[],
   stored: ReadonlySet<string>,
-  today: string,
+  today: IsoDate,
 ): readonly ListedPurchase[] => {
   const settled = new Date(Date.parse(today) - REFUND_DAYS[store] * MS_PER_DAY)
     .toISOString()
@@ -110,7 +114,7 @@ export const parseAnswer = <S extends z.ZodTypeAny>(
     : err({
         kind: 'unreadable',
         what,
-        issues: parsed.error.issues.map((i) => `${i.path.join('.')} ${i.code}`),
+        issues: issuesOf(parsed.error),
       });
 };
 
@@ -119,6 +123,12 @@ export const kronerSchema = z
   .number()
   .finite()
   .transform((amount) => Math.round(amount * 100));
+
+/** The day of a time that is local already, whatever zone it claims: its first ten characters. */
+export const localDaySchema = z
+  .string()
+  .transform((at) => at.slice(0, 10))
+  .pipe(isoDateSchema);
 
 /**
  * Whether the store can be read. The session stands in for the password, which is never kept; only

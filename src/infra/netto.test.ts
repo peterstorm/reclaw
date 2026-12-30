@@ -130,6 +130,14 @@ describe('a visit', () => {
     expect(visit.sessions).toEqual([]);
   });
 
+  it('has not ended when the token service refuses for another reason', async () => {
+    const refused = async () => json({ error: 'invalid_request' }, 400);
+    expect(await nettoGateway(refused, 'refresh 1', () => {}).purchases()).toEqual({
+      ok: false,
+      error: { kind: 'refused', status: 400 },
+    });
+  });
+
   it('is no empty list when Netto answers as to a stranger', async () => {
     const { gateway } = open(netto({ list: {} }));
     expect(await gateway.purchases()).toEqual({

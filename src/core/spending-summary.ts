@@ -7,9 +7,7 @@ import {
   type LedgerTransaction,
   type SpendingLine,
   ownTransfers,
-  payeeName,
   spendingByPayee,
-  transactionLabel,
 } from './bank.js';
 import { MS_PER_DAY } from './credential-health.js';
 import { type IsoDate, isoDateSchema } from './iso-date.js';
@@ -24,16 +22,19 @@ import {
 
 // ─── Months ───────────────────────────────────────────────────────────────────
 
-/** The first and the last day of one calendar month. */
-export type Month = { readonly from: IsoDate; readonly to: IsoDate };
+/** The first and the last day of one calendar month, and no other period. */
+export type Month = { readonly from: IsoDate; readonly to: IsoDate } & {
+  readonly __brand: 'Month';
+};
 
 const isoDay = (time: number): IsoDate =>
   isoDateSchema.parse(new Date(time).toISOString().slice(0, 10));
 
-const monthAt = (year: number, monthIndex: number): Month => ({
-  from: isoDay(Date.UTC(year, monthIndex, 1)),
-  to: isoDay(Date.UTC(year, monthIndex + 1, 0)),
-});
+const monthAt = (year: number, monthIndex: number): Month =>
+  ({
+    from: isoDay(Date.UTC(year, monthIndex, 1)),
+    to: isoDay(Date.UTC(year, monthIndex + 1, 0)),
+  }) as Month;
 
 const yearAndMonth = (day: string): [year: number, monthIndex: number] => [
   Number(day.slice(0, 4)),
@@ -88,10 +89,10 @@ export const spendingByCategory = (
   return [...groups.values()].sort((a, b) => b.hundredths - a.hundredths);
 };
 
-type Sorted = CategorySpending & { readonly category: Category };
+type Categorised = CategorySpending & { readonly category: Category };
 
-const sorted = (groups: readonly CategorySpending[]): readonly Sorted[] =>
-  groups.filter((group): group is Sorted => group.category !== null);
+const categorised = (groups: readonly CategorySpending[]): readonly Categorised[] =>
+  groups.filter((group): group is Categorised => group.category !== null);
 
 // ─── The summary ──────────────────────────────────────────────────────────────
 
@@ -120,8 +121,10 @@ const change = (now: number, before: number | undefined): string => {
 export type LedgerView = {
   /** All the ledger holds up to the end of the month: its first day says what can be compared. */
   readonly transactions: readonly LedgerTransaction[];
-  /** The day by which every account was read. Null: one never was, or there is none. */
-  readonly readThrough: string | null;
+  /** The day by which every account that can be read was read. Null: one never was, or there is none. */
+  readonly readThrough: IsoDate | null;
+  /** The last read of each account that the bank access no longer covers. */
+  readonly lost: readonly IsoDate[];
 };
 
 const within = (transactions: readonly LedgerTransaction[], month: Month) =>
@@ -131,9 +134,10 @@ const foodLines = (
   spent: readonly CategorySpending[],
   before: ReadonlyMap<Category | null, number> | null,
   small: number,
-  days: number,
+  /** Null: no day was read in every account, so there is no rate. */
+  days: number | null,
 ): readonly string[] => {
-  const food = sorted(spent).filter(({ category }) => FOOD.has(category));
+  const food = categorised(spent).filter(({ category }) => FOOD.has(category));
   if (food.length === 0) return [];
   const previous =
     before === null ? undefined : [...FOOD].reduce((sum, c) => sum + (before.get(c) ?? 0), 0);
@@ -141,13 +145,14 @@ const foodLines = (
   const lines = food.map(({ category, hundredths, count, payees }) => {
     const head = `• ${CATEGORY_TITLES[category]}: ${kroner(hundredths)}`;
     if (category !== 'groceries') return `${head}, ${plural(count, 'purchase', 'purchases')}`;
-    const weekly = Math.round((count / days) * 7);
-    const shops = payees
+    const rate = days === null ? '' : `, about ${Math.round((count / days) * 7)} a week`;
+    const shops = [...payees]
+      .sort((a, b) => b.count - a.count)
       .slice(0, 3)
       .map((shop) => `${shop.payee} ${shop.count}×`)
       .join(', ');
     return [
-      `${head}, ${plural(count, 'purchase', 'purchases')}, about ${weekly} a week, ${kroner(hundredths / count)} each`,
+      `${head}, ${plural(count, 'purchase', 'purchases')}${rate}, ${kroner(hundredths / count)} each`,
       `   ${small} of them under ${kroner(SMALL_PURCHASE)}. Most often: ${shops}`,
     ].join('\n');
   });
@@ -164,7 +169,7 @@ const billLines = (
   earlier: readonly CategorySpending[],
 ): readonly string[] => {
   const bills = (groups: readonly CategorySpending[]) =>
-    sorted(groups).flatMap(({ category, payees }) => (BILLS.has(category) ? payees : []));
+    categorised(groups).flatMap(({ category, payees }) => (BILLS.has(category) ? payees : []));
   const known = new Map(bills(earlier).map((l) => [l.payee.toLowerCase(), l.hundredths]));
   const changed = bills(spent).flatMap((line) => {
     const was = known.get(line.payee.toLowerCase());
@@ -202,6 +207,33 @@ const shortDay = (day: string): string =>
     timeZone: 'UTC',
   });
 
+/** How much of the month, and of the one before it, the ledger holds. */
+const coverageOf = (
+  month: Month,
+  last: Month,
+  { readThrough, lost }: LedgerView,
+  booked: readonly LedgerTransaction[],
+) => {
+  const firstDay = booked.reduce((first, t) => (t.date < first ? t.date : first), String(month.to));
+  const from = firstDay > month.from ? firstDay : month.from;
+  // More can be booked on the day of a read, so a month is finished once a later day was read.
+  const finished = readThrough !== null && readThrough > month.to;
+  const to = finished || readThrough === null ? month.to : readThrough;
+  // Its payments are in one of the two months and not in the other, or in half of one.
+  const lostOn = lost.filter((day) => day >= last.from && day <= month.to).sort()[0];
+  return {
+    startsOn: from > month.from ? from : null,
+    days: to < from ? null : daysIn(from, to),
+    comparable: finished && lostOn === undefined && firstDay <= last.from,
+    missing: [
+      ...(finished ? [] : ['Not complete: an account has not been read since the month ended.']),
+      ...(lostOn === undefined
+        ? []
+        : [`Not counted after ${shortDay(lostOn)}: an account the bank access no longer covers.`]),
+    ],
+  };
+};
+
 /**
  * The message about one month. It compares with the month before only when the ledger has both from
  * their first day to their last: half a month always looks cheaper.
@@ -213,27 +245,21 @@ export const monthlySummary = (month: Month, ledger: LedgerView, rules: Category
   const inMonth = within(inKroner, month);
   const foreign = within(booked, month).length - inMonth.length;
   const title = `📊 ${monthName(month)}`;
-  const foreignLine =
-    foreign === 0
-      ? []
-      : [`Not counted: ${plural(foreign, 'payment', 'payments')} in another currency.`];
-  if (inMonth.length === 0)
-    return [title, 'The ledger has no payments in kroner in this month.', ...foreignLine].join(
-      '\n',
-    );
-
-  const firstDay = booked.reduce((first, t) => (t.date < first ? t.date : first), String(month.to));
-  const from = firstDay > month.from ? firstDay : month.from;
-  // More can be booked on the day of a read, so a month is finished once a later day was read.
-  const finished = ledger.readThrough !== null && ledger.readThrough > month.to;
-  const to = finished || ledger.readThrough === null ? month.to : ledger.readThrough;
   const last = monthBefore(month.from);
+  const { startsOn, days, comparable, missing } = coverageOf(month, last, ledger, booked);
+  const gaps = [
+    ...missing,
+    ...(foreign === 0
+      ? []
+      : [`Not counted: ${plural(foreign, 'payment', 'payments')} in another currency.`]),
+  ];
+  if (inMonth.length === 0)
+    return [title, 'The ledger has no payments in kroner in this month.', ...gaps].join('\n');
 
   const all = spendingByCategory(spendingByPayee(inMonth), rules);
-  const earlier =
-    finished && firstDay <= last.from
-      ? spendingByCategory(spendingByPayee(within(inKroner, last)), rules)
-      : null;
+  const earlier = comparable
+    ? spendingByCategory(spendingByPayee(within(inKroner, last)), rules)
+    : null;
   const before = earlier && new Map(earlier.map((g) => [g.category, g.hundredths]));
   // Money put aside left the account and is still the user's.
   const spent = all.filter(({ category }) => category !== 'savings');
@@ -241,22 +267,19 @@ export const monthlySummary = (month: Month, ledger: LedgerView, rules: Category
 
   const own = ownTransfers(inMonth);
   const income = total(inMonth.filter((t) => t.hundredths > 0 && !own.has(t)));
-  const small = inMonth.filter(
-    (t) =>
-      t.hundredths < 0 &&
-      -t.hundredths < SMALL_PURCHASE &&
-      !own.has(t) &&
-      categorise(payeeName(transactionLabel(t)), rules) === 'groceries',
-  ).length;
+  // Sorted out as all spending is. Both ends of an own transfer are as small, so it stays a pair.
+  const small = spendingByCategory(
+    spendingByPayee(inMonth.filter((t) => Math.abs(t.hundredths) < SMALL_PURCHASE)),
+    rules,
+  ).find(({ category }) => category === 'groceries');
 
-  const others = sorted(spent).filter(({ category }) => !FOOD.has(category));
+  const others = categorised(spent).filter(({ category }) => !FOOD.has(category));
   return [
     title,
     `In ${kroner(income)} · spent ${kroner(total(spent))}${saved > 0 ? ` · put aside ${kroner(saved)}` : ''}`,
-    ...(from > month.from ? [`Not a full month: the ledger starts on ${shortDay(from)}.`] : []),
-    ...(finished ? [] : ['Not complete: an account has not been read since the month ended.']),
-    ...foreignLine,
-    ...foodLines(spent, before, small, Math.max(1, daysIn(from, to))),
+    ...(startsOn === null ? [] : [`Not a full month: the ledger starts on ${shortDay(startsOn)}.`]),
+    ...gaps,
+    ...foodLines(spent, before, small?.count ?? 0, days),
     ...(others.length === 0 ? [] : ['', 'The rest']),
     ...others.map(
       ({ category, hundredths }) =>

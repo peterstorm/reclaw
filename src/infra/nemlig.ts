@@ -30,7 +30,7 @@ const SITE = 'https://www.nemlig.com';
  * when an answer brings no new order.
  */
 const PAGE = 100;
-/** Stops a list that never ends: 5,000 orders. */
+/** Stops a list that never ends. That is at most 4,900 orders: the last answer has to bring nothing new. */
 const MAX_PAGES = 50;
 
 type Post = { readonly body: unknown; readonly headers: Readonly<Record<string, string>> };
@@ -108,8 +108,11 @@ export const nemligGateway = (
 ): StoreGateway => {
   const visit = openVisit(fetch, parseCookies(session));
   let saved = session;
+  const loggedIn = () => visit.cookies().has(LOGIN_COOKIE);
   const call: typeof visit.call = async (...request) => {
-    const answer = await visit.call(...request);
+    const answer = loggedIn() ? await visit.call(...request) : null;
+    // Also when an answer took the cookie away: an empty list after that would look like no orders.
+    if (answer === null || !loggedIn()) return err({ kind: 'login-ended' });
     const now = formatCookies(visit.cookies());
     if (now !== saved) {
       saved = now;
