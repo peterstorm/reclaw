@@ -660,6 +660,7 @@ src/
     isolated-model.ts         # Claude runs without tools, MCP, hooks or transcript, for untrusted text
     enable-banking.ts         # bank accounts over PSD2: consent, balances, transactions (ADR 0020)
     bank-ledger.ts            # SQLite file with every booked transaction ever read
+    category-note.ts          # reads the user's spending categories from the vault (ADR 0021)
     research-llm-client.ts    # Gemini for research summarization
     vault-writer.ts           # write notes into Obsidian vault
     cortex-extract.ts         # post-session cortex extraction trigger
@@ -668,6 +669,7 @@ src/
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
+    bank-summary.ts           # the monthly spending message
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution
     worker.ts                 # BullMQ workers + activity/outbox/dead-letter wiring
