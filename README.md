@@ -658,6 +658,8 @@ src/
     gmail-client.ts           # read-only Gmail: token renewal, search, read one (ADR 0018)
     gmail-login-store.ts      # the 0600 login file scripts/gmail-login.ts writes
     isolated-model.ts         # Claude runs without tools, MCP, hooks or transcript, for untrusted text
+    enable-banking.ts         # bank accounts over PSD2: consent, balances, transactions (ADR 0020)
+    bank-ledger.ts            # SQLite file with every booked transaction ever read
     research-llm-client.ts    # Gemini for research summarization
     vault-writer.ts           # write notes into Obsidian vault
     cortex-extract.ts         # post-session cortex extraction trigger
@@ -665,6 +667,7 @@ src/
   orchestration/              # glue between infra + core
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
+    bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution
     worker.ts                 # BullMQ workers + activity/outbox/dead-letter wiring
