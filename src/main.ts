@@ -5,7 +5,7 @@ import type { Redis } from 'ioredis';
 import { formatAgentFailure } from './core/agent-failure.js';
 import { createAsyncMutex } from './core/async-mutex.js';
 import { describeChatFallback, skillsWithInertFallback } from './core/backend-fallback.js';
-import type { ShownReviews } from './core/fugue-review.js';
+import type { FugueAccess, ShownReviews } from './core/fugue-review.js';
 import {
   type ServiceModelSelections,
   resolveModelSelection,
@@ -130,7 +130,8 @@ type RedisStores = {
   readonly sessionStore: SessionStore;
   readonly quotaTracker: QuotaTracker;
   /** Undefined when no Fugue host is configured. */
-  readonly shownReviews: ShownReviews | undefined;
+  /** The configured Fugue host and what is shown of it. */
+  readonly fugue: { readonly access: FugueAccess; readonly shown: ShownReviews } | undefined;
   readonly disconnect: () => Promise<void>;
 };
 
@@ -460,18 +461,17 @@ async function buildComponents(
     scheduler,
     notebookLM: lazyNotebookLM(config, injected.createNotebookLMAdapterFn ?? loadNotebookLMAdapter),
     searchMail: await mailSearch(config),
-    fugueReviews: await fugueReviewsIn(telegram, redisStores.shownReviews, config),
+    fugueReviews: await fugueReviewsIn(telegram, redisStores.fugue, config),
   };
 }
 
 /** The reviews of the configured Fugue host, shown to every authorized user in their private chat. */
 async function fugueReviewsIn(
   telegram: TelegramAdapter,
-  shown: ShownReviews | undefined,
-  config: Pick<AppConfig, 'fugue' | 'authorizedUserIds' | 'timezone'>,
+  fugue: RedisStores['fugue'],
+  config: Pick<AppConfig, 'authorizedUserIds' | 'timezone'>,
 ): Promise<FugueReviews | undefined> {
-  const { fugue } = config;
-  if (fugue === undefined || shown === undefined) {
+  if (fugue === undefined) {
     console.info('[main] Fugue reviews: off (FUGUE_URL and FUGUE_TOKEN not set)');
     return undefined;
   }
@@ -481,15 +481,15 @@ async function fugueReviewsIn(
     import('./core/fugue-review.js'),
   ]);
   const reviews = createFugueReviews({
-    fugue: createFugueClient(fugue),
-    shown,
+    fugue: createFugueClient(fugue.access),
+    shown: fugue.shown,
     telegram,
     chatIds: config.authorizedUserIds,
     newToken: () => reviewTokenFrom(randomBytes(12).toString('base64url')),
     timeZone: config.timezone,
   });
   telegram.onButtonPressed(reviews.press);
-  console.info(`[main] Fugue reviews: on (${fugue.url})`);
+  console.info(`[main] Fugue reviews: on (${fugue.access.url})`);
   return reviews;
 }
 
@@ -543,20 +543,19 @@ function parseAuthorizedUserIds(rawIds: readonly number[]): TelegramUserId[] {
 async function openRedisStores(
   injected: Omit<InjectedComponents, 'createNotebookLMAdapterFn'>,
   connection: RedisConnection,
-  config: Pick<AppConfig, 'agentBackend' | 'fugue'>,
+  { agentBackend, fugue: access }: Pick<AppConfig, 'agentBackend' | 'fugue'>,
 ): Promise<RedisStores> {
   const redis = sharedRedis(() => connectRedis(connection));
   const injectedSession = injected.createSessionStoreFn?.(connection);
   const injectedQuota = injected.createQuotaTrackerFn?.(connection);
   return {
     sessionStore:
-      injectedSession?.sessionStore ??
-      (await sessionStoreOn(await redis.client(), config.agentBackend)),
+      injectedSession?.sessionStore ?? (await sessionStoreOn(await redis.client(), agentBackend)),
     quotaTracker: injectedQuota?.tracker ?? (await quotaTrackerOn(await redis.client())),
-    shownReviews:
-      config.fugue === undefined
-        ? undefined
-        : (injected.createShownReviewsFn?.() ?? (await shownReviewsOn(await redis.client()))),
+    fugue: access && {
+      access,
+      shown: injected.createShownReviewsFn?.() ?? (await shownReviewsOn(await redis.client())),
+    },
     disconnect: async () => {
       await Promise.all([
         injectedSession?.disconnect(),

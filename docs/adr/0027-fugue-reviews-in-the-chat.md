@@ -25,10 +25,11 @@ takes a decision about one of them.
 - **The message is reclaw's text first, then the output,** as plain text. The output is untrusted: it cannot pass for the
   question, be read as markup, or hide that it was cut. "Show all" sends the rest, up to 20 messages.
 - **A review is stored before it is sent,** in the Redis hash `reclaw:fugue-reviews`, and removed when its run has ended. A restart
-  neither forgets nor repeats one. When reclaw stops between storing and sending, the message can come twice, and the
-  buttons of both work.
+  does not forget one. When reclaw stops after a message is sent and before that is stored, the message comes twice. The
+  buttons of both work, but only the second is kept up to date.
 - **A review that Fugue lists no more** was decided somewhere else or has expired. Reclaw asks how the run is, and says that in the
-  same message until the run has ended. A run that fails after its review gets a new message, because an edited one
+  same message until the run has ended. It does not guess which way such a review went: the run can have been sent back and
+  decided again. A run that fails after its review gets a new message, because an edited one
   notifies nobody.
 - **No agent gets the token.** `FUGUE_TOKEN` is not in the environment of an agent run, and no skill can ask for it.
 

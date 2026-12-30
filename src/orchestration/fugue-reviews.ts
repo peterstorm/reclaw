@@ -5,13 +5,14 @@
 // round asks it, so a round that failed is made up for by the next one.
 
 import { match } from 'ts-pattern';
-import { createAsyncMutex } from '../core/async-mutex.js';
+import { type AsyncMutex, createAsyncMutex } from '../core/async-mutex.js';
 import { errorMessage } from '../core/error-message.js';
 import {
   type Decision,
+  type FollowedRun,
   type Fugue,
+  type FugueFailure,
   type OpenReview,
-  type Phase,
   type Progress,
   type ReviewToken,
   type ShownReview,
@@ -20,6 +21,7 @@ import {
   describeFugueFailure,
   outputText,
   parseReviewPress,
+  planRound,
   progressOf,
   reviewCallbackData,
   reviewText,
@@ -33,10 +35,13 @@ import {
 
 export const REVIEW_OVER = 'This review is over. Nothing was decided now.';
 /** The decision may have arrived all the same. Fugue takes one for each review, so another press is safe. */
-export const NO_ANSWER = 'No answer from Fugue. Please press again: it counts once.';
+export const NO_ANSWER = 'No good answer from Fugue. Please press again: it counts once.';
+export const refusedToast = (status: number): string =>
+  `Fugue refused it (${status}). Another press will not help.`;
+export const NOT_WORKED = 'That did not work. Please press again: it counts once.';
 export const ALL_SHOWN = 'That is the whole output.';
 export const NOT_ALL_SHOWN = 'That is not the whole output: it is too long for the chat.';
-export const NOT_SHOWN = 'The output could not be read. Please press again.';
+export const NOT_SHOWN = 'The output could not be shown. Please press again.';
 
 /** An output that is longer still is not sent to the chat in full. */
 const MAX_OUTPUT_MESSAGES = 20;
@@ -44,7 +49,7 @@ const MAX_OUTPUT_MESSAGES = 20;
 const DECIDED = {
   approve: { phase: 'approved', toast: 'Approved.' },
   reject: { phase: 'rejected', toast: 'Rejected.' },
-} as const satisfies Readonly<Record<Decision, { phase: Phase; toast: string }>>;
+} as const satisfies Readonly<Record<Decision, { phase: string; toast: string }>>;
 
 /** Nothing in a review is markup, and no link in it is fetched for a preview. */
 const PLAIN = { plain: true, noPreview: true } as const;
@@ -101,15 +106,22 @@ type Desk = FugueReviewsDeps & {
     token: ReviewToken,
     change: (current: ShownReview) => Promise<void>,
   ) => Promise<void>;
+  /** Forgets a review whose run has ended. */
+  readonly close: (token: ReviewToken) => Promise<void>;
 };
 
 function openDesk(deps: FugueReviewsDeps): Desk {
-  const mutex = createAsyncMutex();
+  const locks = new Map<ReviewToken, AsyncMutex>();
+  const lockOf = (token: ReviewToken): AsyncMutex => {
+    const lock = locks.get(token) ?? createAsyncMutex();
+    locks.set(token, lock);
+    return lock;
+  };
   return {
     ...deps,
     problems: createProblemLog(),
     changing: async (token, change) => {
-      const release = await mutex.acquire();
+      const release = await lockOf(token).acquire();
       try {
         const current = await deps.shown.find(token);
         if (current !== null) await change(current);
@@ -117,45 +129,84 @@ function openDesk(deps: FugueReviewsDeps): Desk {
         release();
       }
     },
+    close: async (token) => {
+      await deps.shown.remove(token);
+      locks.delete(token);
+    },
   };
 }
 
-const subjectOf = ({ runId }: { readonly runId: string }): string => `run ${runId}`;
-
 // ─── The messages ─────────────────────────────────────────────────────────────
 
-/** Sends a waiting review to each chat that has no message of it yet. */
-const deliver = ({ changing, chatIds, telegram, shown }: Desk, token: ReviewToken): Promise<void> =>
-  changing(token, async (current) => {
-    if (current.phase !== 'waiting') return;
-    let { messages } = current;
-    for (const chatId of chatIds.filter((id) => !messages.some((m) => m.chatId === id))) {
-      const options = { ...PLAIN, buttons: buttonsOf(current) };
-      const messageId = await telegram.sendMessage(chatId, current.text, options);
-      messages = [...messages, { chatId, messageId }];
-      await shown.save({ ...current, messages });
-    }
-  });
-
-/** What Telegram refuses for good, such as an edit of a deleted message, is logged and left. */
-async function unlessRefused(send: () => Promise<unknown>): Promise<void> {
+/** What Telegram refuses for good, such as an edit of a deleted message, is logged and null. */
+async function unlessRefused<T>(send: () => Promise<T>): Promise<T | null> {
   try {
-    await send();
+    return await send();
   } catch (err) {
     if (!isRefusedByTelegram(err)) throw err;
     console.warn(`[fugue-reviews] Telegram refused a message: ${errorMessage(err)}`);
+    return null;
   }
 }
 
-/** Rewrites the messages without buttons. */
-async function rewrite({ telegram }: Desk, review: ShownReview, status: string): Promise<void> {
-  const said = decidedText(status, review);
-  for (const { chatId, messageId } of review.messages) {
-    await unlessRefused(() => telegram.editMessage(chatId, messageId, said, PLAIN));
+/** One chat that fails must not hold up the others. Answers whether none did; the next round tries those again. */
+async function inEachChat<T extends { readonly chatId: number }>(
+  { problems }: Desk,
+  chats: readonly T[],
+  act: (chat: T) => Promise<void>,
+): Promise<boolean> {
+  let allDone = true;
+  for (const chat of chats) {
+    const subject = `chat ${chat.chatId}`;
+    try {
+      await act(chat);
+      problems.clear(subject);
+    } catch (err) {
+      problems.report(subject, errorMessage(err));
+      allDone = false;
+    }
   }
+  return allDone;
 }
 
-/** The phase is stored before the messages say it, the status after: a failure in between is made up for by the next round. */
+const chatsBut = ({ chatIds }: Desk, done: readonly number[]) =>
+  chatIds.filter((chatId) => !done.includes(chatId)).map((chatId) => ({ chatId }));
+
+/**
+ * Sends a waiting review to each chat that has no message of it yet. A stop between a
+ * send and its save sends that message again; the first copy is then never edited.
+ */
+const deliver = (desk: Desk, token: ReviewToken): Promise<void> =>
+  desk.changing(token, async (current) => {
+    if (current.state.phase !== 'waiting') return;
+    let { messages } = current;
+    const missing = chatsBut(
+      desk,
+      messages.map(({ chatId }) => chatId),
+    );
+    await inEachChat(desk, missing, async ({ chatId }) => {
+      const options = { ...PLAIN, buttons: buttonsOf(current) };
+      const messageId = await unlessRefused(() =>
+        desk.telegram.sendMessage(chatId, current.text, options),
+      );
+      messages = [...messages, { chatId, messageId }];
+      await desk.shown.save({ ...current, messages });
+    });
+  });
+
+/** Rewrites the messages without buttons. Answers whether all of them say it now. */
+const rewrite = (desk: Desk, review: ShownReview, status: string): Promise<boolean> =>
+  inEachChat(desk, review.messages, async ({ chatId, messageId }) => {
+    if (messageId === null) return;
+    const said = decidedText(status, review);
+    await unlessRefused(() => desk.telegram.editMessage(chatId, messageId, said, PLAIN));
+  });
+
+/**
+ * Makes the messages say what is next. A decision is stored before they say it and
+ * marked as said after, so the next round makes up for a failure in between. An end is
+ * not stored: until all messages say it, the next round finds it again.
+ */
 const advance = (
   desk: Desk,
   token: ReviewToken,
@@ -164,37 +215,53 @@ const advance = (
   desk.changing(token, async (current) => {
     const progress = next(current);
     if (progress === undefined) return;
-    const { phase, status, ended } = progress;
-    const changed = { ...current, phase };
-    if (phase !== current.phase) await desk.shown.save(changed);
-    if (status !== current.status) await rewrite(desk, changed, status);
-    if (ended) await desk.shown.remove(token);
-    else if (status !== current.status) await desk.shown.save({ ...changed, status });
+    if (progress.kind === 'ended') {
+      if (await rewrite(desk, current, progress.status)) await desk.close(token);
+      return;
+    }
+    const { phase, status } = progress;
+    const { state } = current;
+    if (state.phase !== phase) {
+      await desk.shown.save({ ...current, state: { phase, said: null } });
+    } else if (state.said === status) return;
+    if (await rewrite(desk, current, status)) {
+      await desk.shown.save({ ...current, state: { phase, said: status } });
+    }
   });
 
-/** Says once that a run failed, however many reviews it had and however often a round is repeated. */
-async function raise(desk: Desk, alarm: string, reviews: readonly ShownReview[]): Promise<void> {
-  if (reviews.some(({ alarmed }) => alarmed)) return;
-  for (const chatId of desk.chatIds) {
+/**
+ * Tells each chat that a run failed, however many reviews it had. Answers whether all
+ * were told. Only a stop between a send and its save tells a chat twice.
+ */
+const raise = (desk: Desk, alarm: string, reviews: readonly ShownReview[]): Promise<boolean> => {
+  const missing = chatsBut(
+    desk,
+    reviews.flatMap(({ alarmed }) => alarmed),
+  );
+  return inEachChat(desk, missing, async ({ chatId }) => {
     await unlessRefused(() => desk.telegram.sendMessage(chatId, alarm, PLAIN));
-  }
-  for (const { token } of reviews) {
-    await desk.changing(token, (current) => desk.shown.save({ ...current, alarmed: true }));
-  }
-}
+    for (const { token } of reviews) {
+      await desk.changing(token, (current) =>
+        desk.shown.save({ ...current, alarmed: [...current.alarmed, chatId] }),
+      );
+    }
+  });
+};
 
 // ─── A round ──────────────────────────────────────────────────────────────────
 
-/** Stored before it is sent: a stop in between sends it twice, never not at all, and both have working buttons. */
+/** Stores a review that is to be shown. It is stored before it is sent, so a stop in between loses none. */
 async function claim(
   { fugue, shown, problems, newToken, timeZone }: Desk,
   listed: OpenReview,
-  known: readonly ShownReview[],
 ): Promise<void> {
+  const subject = `the review of run ${listed.runId}`;
   const read = await fugue.review(listed.runId);
-  if (!read.ok) return problems.report(subjectOf(listed), describeFugueFailure(read.error));
+  if (!read.ok) return problems.report(subject, describeFugueFailure(read.error));
+  problems.clear(subject);
   const review = read.value;
-  if (review === null || known.some(({ opening }) => opening === review.opening)) return;
+  // Another opening is newer than the list. The next round gets it, with its own deadline.
+  if (review?.opening !== listed.opening) return;
   await shown.save({
     token: newToken(),
     runId: review.runId,
@@ -202,43 +269,43 @@ async function claim(
     nodeId: review.nodeId,
     opening: review.opening,
     ...reviewText(review, listed.openUntil, timeZone),
-    phase: 'waiting',
-    status: null,
-    alarmed: false,
+    state: { phase: 'waiting' },
     messages: [],
+    alarmed: [],
   });
-  problems.clear(subjectOf(listed));
 }
 
-type FollowedRun = {
-  readonly runId: string;
-  readonly reviews: readonly ShownReview[];
-  readonly hasNewReview: boolean;
-};
-
-/** Asks once for a run how it went, and says it on every message about it. */
-async function follow(desk: Desk, followed: FollowedRun): Promise<void> {
-  const { runId, reviews, hasNewReview } = followed;
+/** Asks once for a run how it is, and says it on every message about it. */
+async function follow(desk: Desk, { runId, reviews, hasNewReview }: FollowedRun): Promise<void> {
+  const subject = `run ${runId}`;
   const run = await desk.fugue.run(runId);
-  if (!run.ok) return desk.problems.report(subjectOf(followed), describeFugueFailure(run.error));
+  if (!run.ok) return desk.problems.report(subject, describeFugueFailure(run.error));
+  desk.problems.clear(subject);
   const next = (review: ShownReview) => progressOf(review, run.value, hasNewReview);
-  const alarm = reviews.map((review) => next(review)?.alarm).find((said) => said !== undefined);
-  if (alarm !== undefined) await raise(desk, alarm, reviews);
+  const alarms = reviews.flatMap((review) => {
+    const progress = next(review);
+    return progress?.kind === 'ended' && progress.alarm !== undefined ? [progress.alarm] : [];
+  });
+  const [alarm] = alarms;
+  // The review is closed below, so whoever was not told yet has to be told first.
+  if (alarm !== undefined && !(await raise(desk, alarm, reviews))) return;
   for (const { token } of reviews) await advance(desk, token, next);
-  desk.problems.clear(subjectOf(followed));
 }
 
 /** One review or run that fails must not hold up the others. */
 async function each<T extends { readonly runId: string }>(
   { problems }: Desk,
+  what: string,
   items: readonly T[],
   act: (item: T) => Promise<void>,
 ): Promise<void> {
   for (const item of items) {
+    const subject = `${what} run ${item.runId}`;
     try {
       await act(item);
+      problems.clear(subject);
     } catch (err) {
-      problems.report(subjectOf(item), errorMessage(err));
+      problems.report(subject, errorMessage(err));
     }
   }
 }
@@ -248,55 +315,56 @@ async function round(desk: Desk): Promise<void> {
   const listed = await fugue.openReviews();
   if (!listed.ok) return problems.report('the list', describeFugueFailure(listed.error));
   problems.clear('the list');
-  const open = listed.value;
 
-  const before = await shown.all();
-  const fresh = open.filter(({ opening }) => !before.some((known) => known.opening === opening));
-  await each(desk, fresh, (review) => claim(desk, review, before));
-
-  const now = await shown.all();
-  await each(desk, now, ({ token }) => deliver(desk, token));
-
-  const left = now.filter(
-    ({ phase, opening }) =>
-      phase !== 'waiting' || !open.some((review) => review.opening === opening),
-  );
-  const followed = [...Map.groupBy(left, ({ runId }) => runId)].map(([runId, reviews]) => ({
-    runId,
-    reviews,
-    hasNewReview: open.some((review) => review.runId === runId),
-  }));
-  await each(desk, followed, (run) => follow(desk, run));
+  const { fresh, followed } = planRound(listed.value, await shown.all());
+  await each(desk, 'following', followed, (run) => follow(desk, run));
+  await each(desk, 'storing a review of', fresh, (review) => claim(desk, review));
+  await each(desk, 'showing a review of', await shown.all(), ({ token }) => deliver(desk, token));
 }
 
 // ─── A press ──────────────────────────────────────────────────────────────────
 
+/** Logged each time, unlike a problem of a round: somebody was told to look. */
+const logPress = (what: string, problem: string): void =>
+  console.warn(`[fugue-reviews] ${what} did not work: ${problem}`);
+
+/** A refusal is final. After a 429 or a failure of Fugue itself, another press can work. */
+const failedToast = (failure: FugueFailure): string =>
+  failure.kind === 'refused' &&
+  failure.status >= 300 &&
+  failure.status < 500 &&
+  failure.status !== 429
+    ? refusedToast(failure.status)
+    : NO_ANSWER;
+
 async function decide(desk: Desk, token: ReviewToken, decision: Decision): Promise<string> {
   const review = await desk.shown.find(token);
-  if (review === null || review.phase !== 'waiting') return REVIEW_OVER;
+  if (review === null || review.state.phase !== 'waiting') return REVIEW_OVER;
   const answer = await desk.fugue.decide(review, decision);
   if (!answer.ok) {
-    desk.problems.report(subjectOf(review), describeFugueFailure(answer.error));
-    return NO_ANSWER;
+    logPress(`“${decision}” for run ${review.runId}`, describeFugueFailure(answer.error));
+    return failedToast(answer.error);
   }
   if (answer.value === 'over') return REVIEW_OVER;
   const { phase, toast } = DECIDED[decision];
   try {
-    await advance(desk, token, (now) => progressOf({ ...now, phase }, { kind: 'going' }, false));
+    await advance(desk, token, (now) =>
+      progressOf({ ...now, state: { phase, said: null } }, { kind: 'going' }, false),
+    );
   } catch (err) {
-    // Fugue has the decision, so that is what the press is answered; the next round mends the message.
-    desk.problems.report(subjectOf(review), errorMessage(err));
+    // Fugue has the decision, so that is what the press is answered.
+    logPress(`The message about run ${review.runId}`, errorMessage(err));
   }
   return toast;
 }
 
 async function showAll(desk: Desk, chatId: number, token: ReviewToken): Promise<string> {
-  const { fugue, shown, telegram, problems } = desk;
+  const { fugue, shown, telegram } = desk;
   const review = await shown.find(token);
   if (review === null) return REVIEW_OVER;
   const read = await fugue.review(review.runId);
   if (!read.ok) {
-    problems.report(subjectOf(review), describeFugueFailure(read.error));
+    logPress(`“show” for run ${review.runId}`, describeFugueFailure(read.error));
     return NOT_SHOWN;
   }
   if (read.value?.opening !== review.opening) return REVIEW_OVER;
@@ -318,8 +386,8 @@ async function press(desk: Desk, chatId: number, data: string): Promise<string |
       .with('approve', 'reject', (decision) => decide(desk, token, decision))
       .exhaustive();
   } catch (err) {
-    desk.problems.report(`the button “${action}”`, errorMessage(err));
-    return NO_ANSWER;
+    logPress(`“${action}”`, errorMessage(err));
+    return action === 'show' ? NOT_SHOWN : NOT_WORKED;
   }
 }
 

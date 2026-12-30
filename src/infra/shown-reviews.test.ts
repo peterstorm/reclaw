@@ -24,20 +24,20 @@ const review: ShownReview = {
   opening: 'opening-1',
   text: 'the text',
   whole: true,
-  phase: 'waiting',
-  status: null,
-  alarmed: false,
+  state: { phase: 'waiting' },
+  alarmed: [],
   messages: [{ chatId: 7, messageId: 8 }],
 };
+const APPROVED: ShownReview = { ...review, state: { phase: 'approved', said: null } };
 
 describe('createShownReviews', () => {
   it('keeps a review until it is removed', async () => {
     const shown = createShownReviews(hashes().redis);
     expect(await shown.find(review.token)).toBeNull();
     await shown.save(review);
-    await shown.save({ ...review, phase: 'approved' });
-    expect(await shown.all()).toEqual([{ ...review, phase: 'approved' }]);
-    expect(await shown.find(review.token)).toEqual({ ...review, phase: 'approved' });
+    await shown.save(APPROVED);
+    expect(await shown.all()).toEqual([APPROVED]);
+    expect(await shown.find(review.token)).toEqual(APPROVED);
     await shown.remove(review.token);
     expect(await shown.all()).toEqual([]);
   });

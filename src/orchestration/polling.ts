@@ -10,15 +10,17 @@ export function startPolling(
   round: () => Promise<void>,
   intervalMs: number,
 ): Polling {
-  const { promise: stopRequested, resolve: requestStop } = Promise.withResolvers<'stop'>();
   let stopping = false;
+  let wake = (): void => {};
 
-  const pause = async (): Promise<void> => {
-    const { promise: over, resolve } = Promise.withResolvers<void>();
-    const timer = setTimeout(resolve, intervalMs);
-    await Promise.race([over, stopRequested]);
-    clearTimeout(timer);
-  };
+  const pause = (): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, intervalMs);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
   const run = async (): Promise<void> => {
     while (!stopping) {
       try {
@@ -26,7 +28,7 @@ export function startPolling(
       } catch (err) {
         console.error(`[${name}] A round failed:`, err instanceof Error ? err.message : err);
       }
-      await pause();
+      if (!stopping) await pause();
     }
   };
 
@@ -34,7 +36,7 @@ export function startPolling(
   return {
     stop: () => {
       stopping = true;
-      requestStop('stop');
+      wake();
       return running;
     },
   };

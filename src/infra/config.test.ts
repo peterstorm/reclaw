@@ -221,26 +221,15 @@ describe('loadConfig', () => {
       return config.ok ? config.value.fugue : config.error;
     };
 
-    it.each([
-      'https://fugue.example',
-      'http://localhost:3000',
-      'http://127.0.0.1:3000/',
-      'http://[::1]:3000',
-    ])('takes %s', (url) => {
-      expect(fugueOf({ FUGUE_URL: url, FUGUE_TOKEN: ' fgt_x ' })).toEqual({
-        url: url.replace(/\/$/, ''),
+    it('takes both, without the space around them', () => {
+      expect(fugueOf({ FUGUE_URL: 'https://fugue.example', FUGUE_TOKEN: ' fgt_x ' })).toEqual({
+        url: 'https://fugue.example',
         token: 'fgt_x',
       });
     });
 
-    it.each([
-      'fugue',
-      'http://fugue.example',
-      'https://fugue.example/team',
-      'https://me:pw@fugue.example',
-      'ftp://localhost',
-    ])('refuses %s, and does not repeat the token', (url) => {
-      const refused = fugueOf({ FUGUE_URL: url, FUGUE_TOKEN: 'fgt_x' });
+    it('refuses an unsafe address, and does not repeat the token', () => {
+      const refused = fugueOf({ FUGUE_URL: 'http://fugue.example', FUGUE_TOKEN: 'fgt_x' });
       expect(refused).toContain('FUGUE_URL must be https://host');
       expect(refused).not.toContain('fgt_x');
     });

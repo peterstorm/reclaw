@@ -507,8 +507,9 @@ export async function receiveButtonPress(
   deps: Pick<IngressDeps, 'authorizedUserIds' | 'stopTurn' | 'pressButton'>,
   press: ButtonPress,
 ): Promise<string | undefined> {
+  if (!deps.authorizedUserIds.has(press.from.id)) return undefined;
   const stopped = receiveStopPress(deps, press);
-  if (stopped !== undefined || !deps.authorizedUserIds.has(press.from.id)) return stopped;
+  if (stopped !== undefined) return stopped;
   try {
     return await deps.pressButton(press.message?.chat.id ?? press.from.id, press.data);
   } catch (err) {

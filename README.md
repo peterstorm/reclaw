@@ -423,7 +423,7 @@ redis-cli -p 6381 get "reclaw:nblm-quota:$(date -u +%Y-%m-%d)"
 
 ### Shown Fugue reviews — `reclaw:fugue-reviews`
 
-A hash with one entry for each Fugue review in the chat, by the token its buttons carry: which run and gate, the text, the messages, and what was decided. An entry is written before the first message is sent and removed when the run has ended, so a restart neither forgets nor repeats a review (ADR 0027).
+A hash with one entry for each Fugue review in the chat, by the token its buttons carry: which run and gate, the text, the messages, and what was decided. An entry is written before the first message is sent and removed when the run has ended, so a restart does not forget a review (ADR 0027).
 
 ### Key reference (everything reclaw writes to Redis)
 

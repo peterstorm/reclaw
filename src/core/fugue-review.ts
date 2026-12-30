@@ -8,6 +8,32 @@ import { match } from 'ts-pattern';
 import { z } from 'zod';
 import type { Result } from './types.js';
 
+// ─── The host ─────────────────────────────────────────────────────────────────
+
+const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
+
+/** The origin of a Fugue host. The token goes with every request, so only loopback may be http. */
+const fugueOriginSchema = z
+  .string()
+  .transform((raw, ctx) => {
+    const url = URL.canParse(raw) ? new URL(raw) : undefined;
+    const isSafe =
+      url?.protocol === 'https:' ||
+      (url?.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname));
+    if (url !== undefined && isSafe && url.href === `${url.origin}/`) return url.origin;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        'FUGUE_URL must be https://host or, on this machine, http://localhost:port, without a path',
+    });
+    return z.NEVER;
+  })
+  .brand<'FugueOrigin'>();
+
+/** Where the Fugue host is, and the token of the team whose reviews are shown. */
+export const fugueAccessSchema = z.object({ url: fugueOriginSchema, token: z.string().min(1) });
+export type FugueAccess = Readonly<z.infer<typeof fugueAccessSchema>>;
+
 // ─── What Fugue answers ───────────────────────────────────────────────────────
 
 const text = z.string().min(1);
@@ -112,28 +138,38 @@ export function reviewTokenFrom(random: string): ReviewToken {
 export type ReviewAction = Decision | 'show';
 export type ReviewPress = { readonly action: ReviewAction; readonly token: ReviewToken };
 
-const PRESS = /^fugue:(approve|reject|show):([A-Za-z0-9_-]{16})$/;
-const pressSchema = z.tuple([z.string(), z.enum(['approve', 'reject', 'show']), reviewTokenSchema]);
+const pressSchema = z.tuple([
+  z.literal('fugue'),
+  z.enum(['approve', 'reject', 'show']),
+  reviewTokenSchema,
+]);
 
 export const reviewCallbackData = (action: ReviewAction, token: ReviewToken): string =>
   `fugue:${action}:${token}`;
 
 /** The press a review button sends; null for any other button. */
 export function parseReviewPress(data: string): ReviewPress | null {
-  const parsed = pressSchema.safeParse(PRESS.exec(data)?.slice());
+  const parsed = pressSchema.safeParse(data.split(':'));
   // unread-failure: other features have buttons too
   return parsed.success ? { action: parsed.data[1], token: parsed.data[2] } : null;
 }
 
 // ─── The shown review ─────────────────────────────────────────────────────────
 
-/**
- * - `waiting`: nobody has decided, as far as reclaw knows. Its message has buttons.
- * - `approved`, `rejected`: decided with a button here.
- * - `decided`: somebody decided it, but not here.
- */
-const phaseSchema = z.enum(['waiting', 'approved', 'rejected', 'decided']);
-export type Phase = z.infer<typeof phaseSchema>;
+const decidedPhaseSchema = z.enum(['approved', 'rejected', 'decided']);
+/** `approved` and `rejected`: with a button here. `decided`: somehow else, and reclaw does not know which way. */
+type DecidedPhase = z.infer<typeof decidedPhaseSchema>;
+
+const stateSchema = z.union([
+  /** Nobody has decided, as far as reclaw knows. The messages have buttons. */
+  z
+    .object({ phase: z.literal('waiting') })
+    .readonly(),
+  /** `said`: what the messages say about it; null until they do. */
+  z
+    .object({ phase: decidedPhaseSchema, said: z.string().nullable() })
+    .readonly(),
+]);
 
 const shownReviewSchema = z
   .object({
@@ -145,12 +181,15 @@ const shownReviewSchema = z
     text,
     /** Whether the text has the whole output, so there is no more to show. */
     whole: z.boolean(),
-    phase: phaseSchema,
-    /** What the messages say about the decision; null while they show the buttons. */
-    status: z.string().nullable(),
-    /** The user was already told that the run failed. */
-    alarmed: z.boolean(),
-    messages: z.array(z.object({ chatId: z.number().int(), messageId: z.number().int() })),
+    state: stateSchema,
+    /** `messageId` is null for a chat that refused the message, such as one that blocked the bot. */
+    messages: z
+      .array(
+        z.object({ chatId: z.number().int(), messageId: z.number().int().nullable() }).readonly(),
+      )
+      .readonly(),
+    /** The chats that were already told that the run failed. */
+    alarmed: z.array(z.number().int()).readonly(),
   })
   .readonly();
 
@@ -162,11 +201,11 @@ export const serializeShownReview = (review: ShownReview): string => JSON.string
 /** A stored review; null when it is not one this version wrote. */
 export function parseShownReview(raw: unknown): ShownReview | null {
   const parsed = shownReviewSchema.safeParse(raw);
-  // unread-failure: the store reports and drops what it cannot read
+  // unread-failure: `all` of the store reports and drops it, and to `find` it is not there
   return parsed.success ? parsed.data : null;
 }
 
-/** Where the shown reviews are kept, so a restart neither forgets nor repeats one. */
+/** Where the shown reviews are kept, so a restart does not forget one. */
 export type ShownReviews = {
   readonly all: () => Promise<readonly ShownReview[]>;
   readonly find: (token: ReviewToken) => Promise<ShownReview | null>;
@@ -234,82 +273,110 @@ export const decidedText = (status: string, shown: Pick<ShownReview, 'text'>): s
 
 // ─── What comes next ──────────────────────────────────────────────────────────
 
-export type Progress = {
-  readonly phase: Phase;
-  readonly status: string;
-  /** The run has ended, so there is nothing left to follow. */
-  readonly ended: boolean;
-  /** Worth a message of its own: an edited one notifies nobody. */
-  readonly alarm?: string;
+export type FollowedRun = {
+  readonly runId: string;
+  readonly reviews: readonly ShownReview[];
+  /** The run waits at another review, so those that waited before were decided. */
+  readonly hasNewReview: boolean;
 };
 
-const SAID: Readonly<Record<Phase, string>> = {
-  waiting: 'Decided.',
+/**
+ * What a round does about the list it got: `fresh` reviews are to be shown, and
+ * `followed` runs asked how they are. A list says nothing about a review that was
+ * stored after it, so `shown` is what was stored before this round stored any.
+ */
+export function planRound(
+  listed: readonly OpenReview[],
+  shown: readonly ShownReview[],
+): { readonly fresh: readonly OpenReview[]; readonly followed: readonly FollowedRun[] } {
+  const isListed = (review: ShownReview): boolean =>
+    listed.some(({ opening }) => opening === review.opening);
+  const left = shown.filter((review) => review.state.phase !== 'waiting' || !isListed(review));
+  return {
+    fresh: listed.filter(({ opening }) => !shown.some((known) => known.opening === opening)),
+    followed: [...Map.groupBy(left, ({ runId }) => runId)].map(([runId, reviews]) => ({
+      runId,
+      reviews,
+      hasNewReview: listed.some((review) => review.runId === runId),
+    })),
+  };
+}
+
+export type Progress =
+  | { readonly kind: 'goes-on'; readonly phase: DecidedPhase; readonly status: string }
+  /** There is nothing left to follow. */
+  | {
+      readonly kind: 'ended';
+      readonly status: string;
+      /** Worth a message of its own: an edited one notifies nobody. */
+      readonly alarm?: string;
+    };
+
+const SAID: Readonly<Record<DecidedPhase, string>> = {
   approved: '✅ Approved.',
   rejected: '❌ Rejected.',
   decided: 'Decided.',
 };
 
-const GONE_ON: Readonly<Record<Phase, Phase>> = {
-  waiting: 'decided',
-  approved: 'approved',
-  rejected: 'rejected',
-  decided: 'decided',
-};
-
 /**
- * What a review's messages say now that Fugue no longer lists it as open.
- * `undefined`: not known yet, ask again. That is a run which still waits at a
- * review while nobody decided this one: its time is up, and Fugue is about to end it.
+ * What the messages of a followed review say now. `undefined`: not known yet, ask
+ * again. That is a run which still waits at a review while nobody decided this one:
+ * its time is up, and Fugue is about to end it.
  *
- * `hasNewReview`: the run waits at another review, so this one was decided.
+ * Only a button pressed here says which way this review went. How the run ended does
+ * not: it can have been sent back and decided again.
  */
 export function progressOf(
-  { phase, dagId, runId }: Pick<ShownReview, 'phase' | 'dagId' | 'runId'>,
+  { state, dagId, runId }: Pick<ShownReview, 'state' | 'dagId' | 'runId'>,
   run: RunState,
   hasNewReview: boolean,
 ): Progress | undefined {
+  const waits = state.phase === 'waiting';
+  const phase = waits ? 'decided' : state.phase;
   const said = SAID[phase];
-  const goingOn = (more: string): Progress => ({
-    phase: GONE_ON[phase],
+  const goesOn = (more: string): Progress => ({
+    kind: 'goes-on',
+    phase,
     status: `${said} ${more}`,
-    ended: false,
   });
-  const ended = (status: string): Progress => ({ phase: GONE_ON[phase], status, ended: true });
+  const ended = (status: string): Progress => ({ kind: 'ended', status });
 
   return match(run)
     .returnType<Progress | undefined>()
-    .with({ kind: 'going' }, () => goingOn('The run goes on.'))
+    .with({ kind: 'going' }, () => goesOn('The run goes on.'))
     .with({ kind: 'at-a-review' }, () =>
-      phase === 'waiting' && !hasNewReview ? undefined : goingOn('The run goes on.'),
+      waits && !hasNewReview ? undefined : goesOn('The run goes on.'),
     )
     .with({ kind: 'needs-its-initiator' }, () =>
-      goingOn('The run waits for whoever started it to sign in again.'),
+      goesOn('The run waits for whoever started it to sign in again.'),
     )
-    .with({ kind: 'completed' }, () =>
-      ended(`${phase === 'rejected' ? said : SAID.approved} The run has finished.`),
-    )
+    .with({ kind: 'completed' }, () => ended(`${said} The run has finished.`))
     .with({ kind: 'rejected' }, () =>
       ended(
-        phase === 'approved'
-          ? `${said} The run was rejected at a later review.`
-          : `${SAID.rejected} The run has ended.`,
+        match(phase)
+          .with('rejected', () => `${said} The run has ended.`)
+          .with('approved', () => `${said} The run was rejected at a later review.`)
+          .with('decided', () => '❌ The run was rejected.')
+          .exhaustive(),
       ),
     )
     .with({ kind: 'expired' }, () =>
       ended(
-        phase === 'waiting'
-          ? '⌛ Nobody decided in time. The run has ended.'
+        waits
+          ? '⌛ The run has ended: nobody decided in time.'
           : `${said} Nobody decided a later review in time.`,
       ),
     )
     .with({ kind: 'failed' }, ({ message }) => {
       const why = cut(message, MAX_FAILURE_LENGTH);
       return {
-        ...ended(`⚠️ ${phase === 'waiting' ? '' : `${said} `}The run failed: ${why}`),
+        kind: 'ended',
+        status: `⚠️ ${waits ? '' : `${said} `}The run failed: ${why}`,
         alarm: `⚠️ ${cut(dagId, MAX_NAME_LENGTH)} failed after its review: ${why}\nRun: ${cut(runId, MAX_NAME_LENGTH)}`,
       };
     })
-    .with({ kind: 'unknown' }, () => ended('Fugue no longer knows this run.'))
+    .with({ kind: 'unknown' }, () =>
+      ended(`${waits ? '' : `${said} `}Fugue no longer knows this run.`),
+    )
     .exhaustive();
 }

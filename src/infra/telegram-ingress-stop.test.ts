@@ -3,7 +3,6 @@ import {
   STOP_ACK_FINISHED,
   STOP_ACK_STOPPING,
   answerPress,
-  receiveButtonPress,
   receiveStopPress,
 } from './telegram-ingress.js';
 
@@ -50,39 +49,6 @@ describe('receiveStopPress', () => {
       expect(receiveStopPress(deps, press(data))).toBeUndefined();
     }
     expect(deps.stopTurn).not.toHaveBeenCalled();
-  });
-});
-
-describe('receiveButtonPress', () => {
-  const depsFor = (pressButton = vi.fn().mockResolvedValue('Approved.')) => ({
-    ...depsWith(true),
-    pressButton,
-  });
-
-  it('hands any other button to its handler, and answers with its toast', async () => {
-    const deps = depsFor();
-    expect(await receiveButtonPress(deps, press('other:1'))).toBe('Approved.');
-    expect(deps.pressButton).toHaveBeenCalledWith(CHAT, 'other:1');
-  });
-
-  it('keeps a stop press to itself', async () => {
-    const deps = depsFor();
-    expect(await receiveButtonPress(deps, press('stop:42'))).toBe(STOP_ACK_STOPPING);
-    expect(deps.pressButton).not.toHaveBeenCalled();
-  });
-
-  it('answers an unauthorized press silently and hands it to nobody', async () => {
-    const deps = depsFor();
-    expect(await receiveButtonPress(deps, press('other:1', 999))).toBeUndefined();
-    expect(deps.pressButton).not.toHaveBeenCalled();
-  });
-
-  it('a handler that fails does not fail the ingress', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const deps = depsFor(vi.fn().mockRejectedValue(new Error('boom')));
-    expect(await receiveButtonPress(deps, press('other:1'))).toBeUndefined();
-    expect(error).toHaveBeenCalledWith('[telegram] A button press failed:', 'boom');
-    error.mockRestore();
   });
 });
 

@@ -1,14 +1,16 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
-  type Phase,
+  type OpenReview,
   type Review,
   type RunState,
   type ShownReview,
   decidedText,
+  fugueAccessSchema,
   outputText,
   parseReviewPress,
   parseShownReview,
+  planRound,
   progressOf,
   reviewCallbackData,
   reviewText,
@@ -28,6 +30,15 @@ const review = (over: Partial<Review> = {}): Review => ({
   output: 'Dear reader',
   ...over,
 });
+type State = ShownReview['state'];
+const WAITING: State = { phase: 'waiting' };
+const decided = (
+  phase: 'approved' | 'rejected' | 'decided',
+  said: string | null = null,
+): State => ({
+  phase,
+  said,
+});
 const shownReview = (over: Partial<ShownReview> = {}): ShownReview => ({
   token: TOKEN,
   runId: 'run-1',
@@ -36,15 +47,18 @@ const shownReview = (over: Partial<ShownReview> = {}): ShownReview => ({
   opening: 'opening-1',
   text: 'the text',
   whole: true,
-  phase: 'waiting',
-  status: null,
-  alarmed: false,
+  state: WAITING,
   messages: [],
+  alarmed: [],
   ...over,
 });
 
-const phases: readonly Phase[] = ['waiting', 'approved', 'rejected', 'decided'];
-const phase = fc.constantFrom(...phases);
+const state = fc.oneof(
+  fc.constant(WAITING),
+  fc
+    .tuple(fc.constantFrom('approved', 'rejected', 'decided'), fc.option(fc.string()))
+    .map(([phase, said]) => decided(phase, said)),
+);
 const runState = fc.oneof(
   fc.constantFrom<RunState>(
     ...(
@@ -63,6 +77,34 @@ const runState = fc.oneof(
     .string({ unit: 'binary', maxLength: 3_000 })
     .map((message): RunState => ({ kind: 'failed', message })),
 );
+
+describe('the address of a Fugue host', () => {
+  const originOf = (url: string) => fugueAccessSchema.safeParse({ url, token: 't' }).data?.url;
+
+  it.each([
+    'https://fugue.example',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000/',
+    'http://[::1]:3000',
+  ])('can be %s', (url) => {
+    expect(originOf(url)).toBe(url.replace(/\/$/, ''));
+  });
+
+  it.each([
+    'fugue',
+    'http://fugue.example',
+    'https://fugue.example/team',
+    'https://me:pw@fugue.example',
+    'ftp://localhost',
+  ])('cannot be %s', (url) => {
+    expect(originOf(url)).toBeUndefined();
+  });
+
+  it('comes with a token', () => {
+    const access = { url: 'https://fugue.example', token: '' };
+    expect(fugueAccessSchema.safeParse(access).success).toBe(false);
+  });
+});
 
 describe('the message of a review', () => {
   it('has what is asked, who acts, until when, and the output last', () => {
@@ -88,13 +130,13 @@ describe('the message of a review', () => {
     fc.assert(
       fc.property(
         fc.record({ prompt: long, dagId: long, actsAs: long, output: long }),
-        phase,
+        state,
         runState,
         (over, before, run) => {
           const { text } = reviewText(review(over), 0, 'UTC');
-          const said = progressOf({ phase: before, dagId: over.dagId, runId: 'r' }, run, true);
+          const said = progressOf({ state: before, dagId: over.dagId, runId: 'r' }, run, true);
           expect(decidedText(said?.status ?? '', { text }).length).toBeLessThanOrEqual(4096);
-          expect((said?.alarm ?? '').length).toBeLessThanOrEqual(4096);
+          expect(said?.kind === 'ended' ? (said.alarm ?? '').length : 0).toBeLessThanOrEqual(4096);
         },
       ),
       { numRuns: 200 },
@@ -137,14 +179,18 @@ describe('the buttons', () => {
 
 describe('a stored review', () => {
   it('comes back as it was stored', () => {
-    const messages = fc.array(fc.record({ chatId: fc.integer(), messageId: fc.nat() }));
-    const text = fc.string({ unit: 'grapheme', minLength: 1 });
+    const messageId = fc.option(fc.nat());
     fc.assert(
       fc.property(
-        fc.record({ text, phase, messages, whole: fc.boolean(), alarmed: fc.boolean() }),
-        fc.option(text),
-        (over, status) => {
-          const stored = shownReview({ ...over, status });
+        fc.record({
+          text: fc.string({ unit: 'grapheme', minLength: 1 }),
+          state,
+          whole: fc.boolean(),
+          messages: fc.array(fc.record({ chatId: fc.integer(), messageId })),
+          alarmed: fc.array(fc.integer()),
+        }),
+        (over) => {
+          const stored = shownReview(over);
           expect(parseShownReview(JSON.parse(serializeShownReview(stored)))).toEqual(stored);
         },
       ),
@@ -152,14 +198,11 @@ describe('a stored review', () => {
   });
 
   it('is nothing when it is damaged', () => {
-    for (const raw of [
-      null,
-      {},
-      { ...shownReview(), token: 'x' },
-      { ...shownReview(), phase: 'gone' },
-    ]) {
-      expect(parseShownReview(raw)).toBeNull();
-    }
+    const damaged = [null, {}, { token: 'x' }, { state: { phase: 'gone' } }].map((over) =>
+      over === null || Object.keys(over).length === 0 ? over : { ...shownReview(), ...over },
+    );
+    expect(damaged.map(parseShownReview)).toEqual([null, null, null, null]);
+    expect(parseShownReview({ ...shownReview(), state: { phase: 'approved' } })).toBeNull();
   });
 });
 
@@ -187,50 +230,92 @@ describe('the state of a run', () => {
   });
 });
 
+describe('what a round does', () => {
+  const listed = (runId: string, opening: string): OpenReview => ({ runId, opening, openUntil: 0 });
+
+  it('shows what is new, and leaves what is open alone', () => {
+    const open = [listed('run-1', 'opening-1'), listed('run-2', 'opening-2')];
+    expect(planRound(open, [shownReview()])).toEqual({ fresh: [open[1]], followed: [] });
+  });
+
+  it('asks once about a run whose review is over, and knows that it waits at another one', () => {
+    const first = shownReview({ state: decided('approved') });
+    const second = shownReview({ opening: 'opening-2' });
+    const other = shownReview({ runId: 'run-2', opening: 'opening-9' });
+    const plan = planRound([listed('run-1', 'opening-3')], [first, second, other]);
+    expect(plan.followed).toEqual([
+      { runId: 'run-1', reviews: [first, second], hasNewReview: true },
+      { runId: 'run-2', reviews: [other], hasNewReview: false },
+    ]);
+  });
+});
+
 describe('what a review says next', () => {
-  const next = (before: Phase, run: RunState, hasNewReview = false) =>
-    progressOf({ phase: before, dagId: 'newsletter', runId: 'run-1' }, run, hasNewReview);
+  const next = (before: State, run: RunState, hasNewReview = false) =>
+    progressOf({ state: before, dagId: 'newsletter', runId: 'run-1' }, run, hasNewReview);
 
   it('nothing, while the run still waits and nobody decided', () => {
-    expect(next('waiting', { kind: 'at-a-review' })).toBeUndefined();
-    expect(next('waiting', { kind: 'at-a-review' }, true)?.phase).toBe('decided');
+    expect(next(WAITING, { kind: 'at-a-review' })).toBeUndefined();
+    expect(next(WAITING, { kind: 'at-a-review' }, true)).toEqual({
+      kind: 'goes-on',
+      phase: 'decided',
+      status: 'Decided. The run goes on.',
+    });
   });
 
-  it('never opens a review again, nor changes who decided it', () => {
+  it('says “Approved” or “Rejected” only about a decision that was made here', () => {
     fc.assert(
-      fc.property(phase, runState, fc.boolean(), (before, run, hasNewReview) => {
-        const after = next(before, run, hasNewReview)?.phase;
-        if (after !== undefined) expect(after).toBe(before === 'waiting' ? 'decided' : before);
+      fc.property(state, runState, fc.boolean(), (before, run, hasNewReview) => {
+        const after = next(
+          before,
+          run.kind === 'failed' ? { ...run, message: '' } : run,
+          hasNewReview,
+        );
+        if (after === undefined) return;
+        expect(after.status.includes('Approved.')).toBe(before.phase === 'approved');
+        expect(after.status.includes('Rejected.')).toBe(before.phase === 'rejected');
+        if (after.kind === 'goes-on') {
+          expect(after.phase).toBe(before.phase === 'waiting' ? 'decided' : before.phase);
+        }
       }),
     );
   });
 
-  it('says the same when it is asked again, so nothing is edited twice', () => {
+  it('says the same when it is asked again after it was stored', () => {
     fc.assert(
-      fc.property(phase, runState, fc.boolean(), (before, run, hasNewReview) => {
+      fc.property(state, runState, fc.boolean(), (before, run, hasNewReview) => {
         const once = next(before, run, hasNewReview);
-        if (once === undefined || once.ended) return;
-        expect(next(once.phase, run, hasNewReview)).toEqual(once);
+        if (once?.kind !== 'goes-on') return;
+        expect(next(decided(once.phase), run, hasNewReview)).toEqual(once);
       }),
     );
   });
 
-  it.each<[Phase, RunState['kind'], string]>([
+  it.each<[State['phase'], RunState['kind'], string]>([
     ['waiting', 'going', 'Decided. The run goes on.'],
     ['approved', 'going', '✅ Approved. The run goes on.'],
-    ['waiting', 'completed', '✅ Approved. The run has finished.'],
+    [
+      'approved',
+      'needs-its-initiator',
+      '✅ Approved. The run waits for whoever started it to sign in again.',
+    ],
+    ['waiting', 'completed', 'Decided. The run has finished.'],
+    ['decided', 'completed', 'Decided. The run has finished.'],
     ['approved', 'completed', '✅ Approved. The run has finished.'],
-    ['waiting', 'rejected', '❌ Rejected. The run has ended.'],
+    ['waiting', 'rejected', '❌ The run was rejected.'],
+    ['decided', 'rejected', '❌ The run was rejected.'],
     ['rejected', 'rejected', '❌ Rejected. The run has ended.'],
     ['approved', 'rejected', '✅ Approved. The run was rejected at a later review.'],
-    ['waiting', 'expired', '⌛ Nobody decided in time. The run has ended.'],
+    ['waiting', 'expired', '⌛ The run has ended: nobody decided in time.'],
     ['approved', 'expired', '✅ Approved. Nobody decided a later review in time.'],
     ['approved', 'failed', '⚠️ ✅ Approved. The run failed: why'],
     ['waiting', 'failed', '⚠️ The run failed: why'],
-    ['approved', 'unknown', 'Fugue no longer knows this run.'],
-  ])('%s and %s: %s', (before, kind, status) => {
+    ['waiting', 'unknown', 'Fugue no longer knows this run.'],
+    ['approved', 'unknown', '✅ Approved. Fugue no longer knows this run.'],
+  ])('%s and %s: %s', (phase, kind, status) => {
     const run: RunState = kind === 'failed' ? { kind, message: 'why' } : { kind };
-    expect(next(before, run)?.status).toBe(status);
-    expect(next(before, run)?.alarm !== undefined).toBe(kind === 'failed');
+    const progress = next(phase === 'waiting' ? WAITING : decided(phase), run);
+    expect(progress?.status).toBe(status);
+    expect(progress?.kind === 'ended' && progress.alarm !== undefined).toBe(kind === 'failed');
   });
 });
