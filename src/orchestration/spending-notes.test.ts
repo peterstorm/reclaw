@@ -8,13 +8,15 @@ import type { VaultNote } from '../core/vault-content.js';
 import { type SpendingNotesPorts, runSpendingNotes, writeSpendingNotes } from './spending-notes.js';
 
 const NOW = new Date('2027-02-10T06:05:00Z');
+/** The evening before, so that its last balance is of yesterday. */
+const LOST = new Date('2027-02-09T06:05:00Z');
 const account = (id: string, uid: string | null): LedgerAccount => ({
   id,
   uid,
   bankName: 'Bank',
   label: id,
   number: null,
-  history: { kind: 'read', syncedAt: NOW },
+  history: { kind: 'read', syncedAt: uid === null ? LOST : NOW },
 });
 const purchase: StoredTransaction = {
   key: 'row',
@@ -28,9 +30,9 @@ const purchase: StoredTransaction = {
   mcc: null,
   firstSeenAt: NOW,
 };
-const held = (accountId: string, hundredths: number) => ({
+const held = (accountId: string, hundredths: number, date = '2027-02-10') => ({
   accountId,
-  date: '2027-02-10',
+  date,
   balances: ['ITAV', 'FWAV'].map((type) => ({ type, hundredths, currency: 'DKK' })),
 });
 
@@ -49,7 +51,11 @@ const ports = (fields: Partial<SpendingNotesPorts> = {}): SpendingNotesPorts => 
   ledger: {
     accounts: () => [account('a', 'uid'), account('lost', null)],
     transactions: () => [purchase],
-    balances: () => [held('a', 700_00), held('lost', 900_00)],
+    balances: () => [
+      held('a', 600_00, '2027-02-09'),
+      held('lost', 900_00, '2027-02-09'),
+      held('a', 700_00),
+    ],
   },
   receipts: { receipts: () => [] },
   readRules: async () => parseCategoryNote('## Groceries in shops\n- Corner Shop'),
@@ -68,9 +74,26 @@ describe('the spending notes', () => {
       value: ['personal/spending/overview.md', 'personal/spending/2027-02.md'],
     });
     expect(await writeSpendingNotes(run)).toEqual({ ok: true, value: [] });
-    // The account that the bank access no longer covers stands still, so it is not in the sum.
+    // The account that the bank access no longer covers counts up to its last read, and not after it.
     expect(notes.get('personal/spending/overview.md')).toContain('cards: **700 kr**');
+    expect(notes.get('personal/spending/overview.md')).toContain('Not counted after 9 February');
+    expect(notes.get('personal/spending/2027-02.md')).toMatch(/^\| 9 February .*\| 1,500 kr \|/m);
     expect(notes.get('personal/spending/overview.md')).toContain('budget of 1,000 kr a week');
+  });
+
+  it('have no sum of what is left while a covered account was never read', async () => {
+    const { notes, save } = vault();
+    const never: LedgerAccount = {
+      ...account('new', 'uid'),
+      history: { kind: 'due', syncedAt: null },
+    };
+    const { ledger } = ports();
+    await writeSpendingNotes(
+      ports({ save, ledger: { ...ledger, accounts: () => [account('a', 'uid'), never] } }),
+    );
+    expect(notes.get('personal/spending/overview.md')).toContain(
+      'has not given the balances of all accounts yet',
+    );
   });
 
   it('are silent when they are written', async () => {

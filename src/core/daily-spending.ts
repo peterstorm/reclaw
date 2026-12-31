@@ -16,6 +16,7 @@ import {
   type CategorySpending,
   type LedgerView,
   type Month,
+  behindLines,
   covers,
   firstDayOf,
   firstLost,
@@ -167,13 +168,6 @@ const monthLines = (
       : [`🍽️ Food: ${kroner(total(food))}${foodChange(day, view, booked, rules)}`]),
     ...(trips === 0 ? [] : [`🛒 ${plural(trips, 'grocery purchase', 'grocery purchases')}`]),
   ];
-};
-
-const behindLines = (day: IsoDate, readThrough: DailyView['readThrough']): readonly string[] => {
-  if (readThrough === null) return ['Not up to date: an account was never read.'];
-  return readThrough < day
-    ? [`Not up to date: an account was last read on ${shortDay(readThrough)}.`]
-    : [];
 };
 
 /** Why the month may hold more than the message says. */

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -30,6 +30,14 @@ describe('saving generated notes', () => {
     ]);
     expect(await readFile(join(vault, 'personal/spending/2027-02.md'), 'utf8')).toBe('two');
     expect((await stat(join(vault, 'personal/spending/overview.md'))).ino).toBe(before.ino);
+  });
+
+  it('leaves no half note behind when it cannot be put in place', async () => {
+    const folder = join(vault, 'personal/spending');
+    // A folder of that name: the temporary file can be written, and cannot replace it.
+    await mkdir(join(folder, '2027-02.md', 'inside'), { recursive: true });
+    await expect(saveNotesIn(vault)([note('one')])).rejects.toThrow();
+    expect(await readdir(folder)).toEqual(['2027-02.md']);
   });
 
   it('refuses a path out of the vault', async () => {

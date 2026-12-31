@@ -2,14 +2,20 @@
 //
 // The history the user follows in the vault: an overview with the trends, and a note per month with
 // its days, payees and products. All of it is made anew from the ledgers at every run, so a purchase
-// that is booked late, a refund or a corrected category ends up in the month it belongs to.
+// that is booked late or a corrected category ends up in the month it belongs to. Money that a shop
+// pays back to the bank account came in on the day it was booked: it is not taken off the purchase.
 
 import type { AccountBalances } from './bank-ports.js';
-import { type LedgerTransaction, ownTransfers, payeeName, transactionLabel } from './bank.js';
+import {
+  type LedgerTransaction,
+  type SpendingLine,
+  ownTransfers,
+  payeeName,
+  transactionLabel,
+} from './bank.js';
 import { type Receipt, STORES, productsBought } from './groceries.js';
-import { addDays } from './household-supply.js';
-import { type IsoDate, isoDateSchema } from './iso-date.js';
-import { type MonthFigures, monthFigures } from './month-figures.js';
+import type { IsoDate } from './iso-date.js';
+import { type MonthFigures, gapSentences, monthFigures } from './month-figures.js';
 import {
   BILLS,
   CATEGORY_TITLES,
@@ -17,18 +23,20 @@ import {
   type CategoryRules,
   FOOD,
 } from './spending-categories.js';
-import { monthName } from './spending-summary.js';
 import {
   CURRENCY,
   type CategorySpending,
   type LedgerView,
   type Month,
+  behindLines,
+  coverageMarks,
+  coverageOf,
   firstDayOf,
-  foreignLine,
   inCategories,
   kroner,
   lostLine,
   monthBefore,
+  monthName,
   monthOf,
   plural,
   shortDay,
@@ -38,6 +46,7 @@ import {
   within,
 } from './spending.js';
 import type { VaultNote } from './vault-content.js';
+import { weekFigures, weeksSince } from './week-figures.js';
 
 const FOLDER = 'personal/spending';
 const WEEKS_SHOWN = 26;
@@ -47,10 +56,16 @@ const PRODUCTS_SHOWN = 25;
 const PAYEES_PER_DAY = 3;
 const NONE = '–';
 
+export type KnownAccount = {
+  readonly id: string;
+  /** The last read of an account the bank access no longer covers. Null: it is covered. */
+  readonly lostOn: IsoDate | null;
+};
+
 export type SpendingHistory = {
   readonly today: IsoDate;
   readonly bank: LedgerView;
-  /** Of the accounts the bank access covers: one it lost would stand still for ever. */
+  readonly accounts: readonly KnownAccount[];
   readonly balances: readonly AccountBalances[];
   readonly rules: CategoryRules;
   readonly receipts: readonly Receipt[];
@@ -60,11 +75,15 @@ export type SpendingHistory = {
 
 // ─── Markdown ─────────────────────────────────────────────────────────────────
 
-/** A payee or a product, as text and nothing else: a shop chose it, and `|` or `[[` would be markup. */
+/**
+ * A payee or a product, as text and nothing else: a shop chose it, and `|`, `[[` or a web address
+ * would be markup. A viewer makes a link of `https:`, `www.` and `@`, unless they are escaped too.
+ */
 export const plainText = (text: string): string =>
   text
     .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
-    .replace(/[\\`*_[\]<>|~=$#%^]/g, '\\$&')
+    .replace(/[\\`*_[\]<>|~=$#%^:@]/g, '\\$&')
+    .replace(/www\./gi, (www) => `${www.slice(0, -1)}\\.`)
     .trim();
 
 type Column = { readonly title: string; readonly money?: true };
@@ -114,16 +133,6 @@ const monthsSince = (firstDay: string, today: IsoDate): readonly Month[] => {
   return months;
 };
 
-const mondayOf = (day: IsoDate): IsoDate =>
-  addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
-
-const mondaysSince = (firstDay: IsoDate, today: IsoDate): readonly IsoDate[] => {
-  const mondays: IsoDate[] = [];
-  for (let monday = mondayOf(today); addDays(monday, 6) >= firstDay; monday = addDays(monday, -7))
-    mondays.push(monday);
-  return mondays;
-};
-
 const fileOf = (month: Month): string => month.from.slice(0, 7);
 
 // ─── Sums ─────────────────────────────────────────────────────────────────────
@@ -145,26 +154,40 @@ const spentIn = (spent: readonly CategorySpending[], category: Category | null):
 
 /**
  * What was left on the accounts together, per day. A day on which one of them was not read, or
- * without one of its balances, has no sum: it would look like money that is gone.
+ * without one of its balances, has no sum: it would look like money that is gone. An account belongs
+ * to the days from its first stored balance to its last read, and one that the bank never gave a
+ * balance of to all days. Before that first balance the sum is of the other accounts.
  */
-export const moneyLeft = (balances: readonly AccountBalances[]): ReadonlyMap<string, number> => {
-  const started = new Map<string, string>();
-  for (const { accountId, date } of balances) {
-    const first = started.get(accountId);
-    if (first === undefined || date < first) started.set(accountId, date);
-  }
+export const moneyLeft = (
+  accounts: readonly KnownAccount[],
+  balances: readonly AccountBalances[],
+): ReadonlyMap<string, number> => {
+  const spans = accounts.map(({ id, lostOn }) => ({
+    id,
+    from: firstDayIn(balances.filter(({ accountId }) => accountId === id)),
+    to: lostOn,
+  }));
   const days = [...Map.groupBy(balances, ({ date }) => date)].flatMap(([day, read]) => {
-    const expected = [...started.values()].filter((first) => first <= day).length;
-    const left = read.flatMap((account) => standingOf(account.balances)?.left ?? []);
-    return left.length === expected
+    const expected = new Set(
+      spans
+        .filter(({ from, to }) => (from ?? day) <= day && (to === null || day <= to))
+        .map(({ id }) => id),
+    );
+    const left = read
+      .filter(({ accountId }) => expected.has(accountId))
+      .flatMap(({ balances: sent }) => standingOf(sent)?.left ?? []);
+    return left.length > 0 && left.length === expected.size
       ? [[day, left.reduce((sum, amount) => sum + amount, 0)] as const]
       : [];
   });
   return new Map(days);
 };
 
-const orNone = (amount: number | undefined): string =>
-  amount === undefined ? NONE : kroner(amount);
+const firstDayIn = (balances: readonly AccountBalances[]): string | undefined =>
+  balances.map(({ date }) => date).sort()[0];
+
+const orNone = (amount: number | null | undefined): string =>
+  amount === null || amount === undefined ? NONE : kroner(amount);
 
 /** The newest sum up to this day, and its day. */
 const leftBy = (left: ReadonlyMap<string, number>, day: string) =>
@@ -172,12 +195,12 @@ const leftBy = (left: ReadonlyMap<string, number>, day: string) =>
 
 // ─── The overview ─────────────────────────────────────────────────────────────
 
-/** Bills the bank already knows of. They are not booked, so no other sum has them. */
-const billsToCome = ({ bank, today }: SpendingHistory): readonly LedgerTransaction[] => {
-  const pending = bank.transactions.filter((t) => t.state === 'pending' && isInKroner(t));
+/** Bills the bank already knows of, due from this day on. They are not booked, so no other sum has them. */
+const billsFrom = (day: string, { bank }: SpendingHistory): readonly LedgerTransaction[] => {
+  const pending = bank.transactions.filter((t) => t.state === 'pending');
   const own = ownTransfers(pending);
   return pending
-    .filter((t) => t.hundredths < 0 && !own.has(t) && t.date >= today)
+    .filter((t) => t.hundredths < 0 && !own.has(t) && t.date >= day)
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 };
 
@@ -185,9 +208,12 @@ const nowLines = (
   history: SpendingHistory,
   left: ReadonlyMap<string, number>,
 ): readonly string[] => {
-  const bills = billsToCome(history);
-  const due = -total(bills);
   const newest = leftBy(left, history.today);
+  // Counted from the day of the balance: a bill that was due since is not taken off it yet.
+  const all = billsFrom(newest?.[0] ?? history.today, history);
+  const bills = all.filter(isInKroner);
+  const foreign = all.length - bills.length;
+  const due = -total(bills);
   const last = bills.at(-1);
   return [
     '## What is left',
@@ -197,12 +223,19 @@ const nowLines = (
           `- On the accounts on ${shortDay(newest[0])}, less what is reserved on the cards: **${kroner(newest[1])}**`,
         ]),
     ...(last === undefined
-      ? ['- The bank knows of no bills to come.']
+      ? [`- The bank knows of no bills to come${foreign > 0 ? ' in kroner' : ''}.`]
       : [
           `- ${plural(bills.length, 'bill', 'bills')} to come until ${shortDay(last.date)}: ${kroner(due)}`,
           ...(newest === undefined
             ? []
             : [`- After them, before anything comes in: **${kroner(newest[1] - due)}**`]),
+        ]),
+    ...(foreign === 0
+      ? []
+      : [`- Not counted: ${plural(foreign, 'bill', 'bills')} to come in another currency.`]),
+    ...(last === undefined
+      ? []
+      : [
           '',
           ...table(
             [{ title: 'Due' }, { title: 'Bill' }, money('Amount')],
@@ -216,17 +249,18 @@ const nowLines = (
   ];
 };
 
-const monthLabel = (figures: MonthFigures, today: IsoDate): string => {
-  return [
-    `[[${FOLDER}/${fileOf(figures.month)}\\|${monthName(figures.month)}]]`,
-    ...(figures.month.to >= today ? ['so far'] : []),
-    ...(figures.startsOn === null ? [] : [`from ${shortDay(figures.startsOn)}`]),
-  ].join(', ');
+/** A month in a table of months: its figures, and what its title has to say about them. */
+type ShownMonth = MonthFigures & { readonly marks: readonly string[] };
+
+/** What was left when the month ended. An older sum gets its day, so that it is not taken for that. */
+const leftAtEnd = (left: ReadonlyMap<string, number>, { from, to }: Month): string => {
+  const last = leftBy(left, to);
+  if (last === undefined || last[0] < from) return NONE;
+  return `${kroner(last[1])}${last[0] === to ? '' : ` (${shortDay(last[0])})`}`;
 };
 
 const trendLines = (
-  months: readonly MonthFigures[],
-  today: IsoDate,
+  months: readonly ShownMonth[],
   left: ReadonlyMap<string, number>,
 ): readonly string[] => [
   '## Month by month',
@@ -243,11 +277,11 @@ const trendLines = (
     ],
     months.map((figures) => {
       const { spent, bills, food, rest } = parts(figures.spent);
-      const last = leftBy(left, figures.month.to);
+      const link = `[[${FOLDER}/${fileOf(figures.month)}\\|${monthName(figures.month)}]]`;
       return [
-        monthLabel(figures, today),
+        [link, ...figures.marks].join(', '),
         ...[spent, bills, food, rest, figures.income, figures.saved].map(kroner),
-        orNone(last !== undefined && last[0] >= figures.month.from ? last[1] : undefined),
+        leftAtEnd(left, figures.month),
       ];
     }),
   ),
@@ -256,7 +290,7 @@ const trendLines = (
 const titleOf = (category: Category | null): string =>
   category === null ? 'Not in a category yet' : CATEGORY_TITLES[category];
 
-const categoryTrend = (months: readonly MonthFigures[]): readonly string[] => {
+const categoryTrend = (months: readonly ShownMonth[]): readonly string[] => {
   const shown = months.slice(0, MONTHS_COMPARED);
   const categories = [
     ...new Set(shown.flatMap(({ spent }) => spent.map(({ category }) => category))),
@@ -264,7 +298,10 @@ const categoryTrend = (months: readonly MonthFigures[]): readonly string[] => {
   return [
     '## By category',
     ...table(
-      [{ title: 'Category' }, ...shown.map(({ month }) => money(monthName(month)))],
+      [
+        { title: 'Category' },
+        ...shown.map(({ month, marks }) => money([monthName(month), ...marks].join(', '))),
+      ],
       categories.map((category) => [
         titleOf(category),
         ...shown.map(({ spent }) => kroner(spentIn(spent, category))),
@@ -273,12 +310,9 @@ const categoryTrend = (months: readonly MonthFigures[]): readonly string[] => {
   ];
 };
 
-const weekLines = (
-  { bank, rules, today, weeklyBudget }: SpendingHistory,
-  firstDay: IsoDate,
-): readonly string[] => {
-  const booked = bookedInKroner(bank);
-  const weeks = mondaysSince(firstDay, today).slice(0, WEEKS_SHOWN);
+const weekLines = (history: SpendingHistory, firstDay: IsoDate): readonly string[] => {
+  const { today, weeklyBudget } = history;
+  const weeks = weeksSince(firstDay, today).slice(0, WEEKS_SHOWN);
   return [
     '## Food week by week',
     weeklyBudget === null
@@ -295,57 +329,39 @@ const weekLines = (
         money('Purchases in shops'),
         money('Left of the budget'),
       ],
-      weeks.map((monday) => {
-        const sunday = addDays(monday, 6);
-        const spent = spentOn(
-          booked.filter(({ date }) => date >= monday && date <= sunday),
-          rules,
-        );
-        const { food } = parts(spent);
-        const inPart = monday < firstDay;
-        const partly = `${sunday >= today ? ', so far' : ''}${inPart ? ', in part' : ''}`;
-        const trips = spent.find(({ category }) => category === 'groceries')?.count ?? 0;
+      weeks.map((week) => {
+        const figures = weekFigures(week, { ...history, firstDay });
         return [
-          `${shortDay(monday)} to ${shortDay(sunday)}${partly}`,
-          kroner(food),
-          kroner(spentIn(spent, 'groceries')),
-          kroner(spentIn(spent, 'delivered')),
-          kroner(spentIn(spent, 'eating-out')),
-          String(trips),
-          // Days that are missing would look like money that was not spent.
-          weeklyBudget === null || inPart ? NONE : kroner(weeklyBudget - food),
+          [
+            `${shortDay(week.from)} to ${shortDay(week.to)}`,
+            ...coverageMarks(figures.coverage),
+          ].join(', '),
+          kroner(figures.food),
+          kroner(figures.inShops),
+          kroner(figures.delivered),
+          kroner(figures.takeaway),
+          String(figures.trips),
+          orNone(figures.leftOfBudget),
         ];
       }),
     ),
   ];
 };
 
-const readLines = (bank: LedgerView, today: IsoDate): readonly string[] => {
-  if (bank.readThrough === null) return ['> Not up to date: an account was never read.', ''];
-  return bank.readThrough < today
-    ? [`> Not up to date: an account was last read on ${shortDay(bank.readThrough)}.`, '']
-    : [];
-};
+const quoted = (sentences: readonly string[]): readonly string[] =>
+  sentences.length === 0 ? [] : [`> ${sentences.join(' ')}`, ''];
 
 // ─── A month ──────────────────────────────────────────────────────────────────
 
 const gapLines = (figures: MonthFigures, { bank, today }: SpendingHistory): readonly string[] => {
   const running = figures.month.to >= today;
-  const gaps = [
-    ...(running ? ['The month is not over.'] : []),
+  return quoted([
+    ...(running ? [...behindLines(today, bank.readThrough), 'The month is not over.'] : []),
     ...(figures.startsOn === null
       ? []
       : [`Not a full month: the ledger starts on ${shortDay(figures.startsOn)}.`]),
-    ...(running || figures.finished
-      ? []
-      : ['Not complete: an account has not been read since the month ended.']),
-    ...(figures.lostOn === null ? [] : [lostLine(figures.lostOn)]),
-    ...foreignLine(figures.foreign),
-  ];
-  return [
-    ...(running ? readLines(bank, today) : []),
-    ...(gaps.length === 0 ? [] : [`> ${gaps.join(' ')}`, '']),
-  ];
+    ...gapSentences({ ...figures, finished: running || figures.finished }),
+  ]);
 };
 
 const totalLines = ({ spent, spentBefore, income, saved }: MonthFigures): readonly string[] => {
@@ -377,6 +393,9 @@ const totalLines = ({ spent, spentBefore, income, saved }: MonthFigures): readon
   ];
 };
 
+const payeeAmount = ({ payee, hundredths }: SpendingLine): string =>
+  `${plainText(payee)} ${kroner(hundredths)}`;
+
 const categoryLines = ({ spent, spentBefore }: MonthFigures): readonly string[] => [
   '## By category',
   ...table(
@@ -393,10 +412,7 @@ const categoryLines = ({ spent, spentBefore }: MonthFigures): readonly string[] 
       String(count),
       ...(spentBefore === null ? [] : [kroner(spentIn(spentBefore, category))]),
       payees
-        .map(
-          (l) =>
-            `${plainText(l.payee)} ${kroner(l.hundredths)}${l.count > 1 ? ` (${l.count}×)` : ''}`,
-        )
+        .map((line) => `${payeeAmount(line)}${line.count > 1 ? ` (${line.count}×)` : ''}`)
         .join(', '),
     ]),
   ),
@@ -437,7 +453,7 @@ const dayLines = (
       orNone(left.get(day)),
       `${payees
         .slice(0, PAYEES_PER_DAY)
-        .map((l) => `${plainText(l.payee)} ${kroner(l.hundredths)}`)
+        .map(payeeAmount)
         .join(', ')}${more > 0 ? ` and ${more} more` : ''}`,
     ];
   });
@@ -460,7 +476,7 @@ const dayLines = (
 };
 
 const productLines = (month: Month, receipts: readonly Receipt[]): readonly string[] => {
-  const inMonth = receipts.filter(({ date }) => date >= month.from && date <= month.to);
+  const inMonth = within(receipts, month);
   if (inMonth.length === 0) return [];
   const products = productsBought(inMonth)
     .flatMap((shelf) => shelf.products)
@@ -510,18 +526,20 @@ const monthNote = (
 
 /** The overview and a note per month. Empty before the bank was first read. */
 export const spendingNotes = (history: SpendingHistory): readonly VaultNote[] => {
-  const { bank, rules, today, balances } = history;
-  const booked = bank.transactions.filter((t) => t.state === 'booked');
-  const start = firstDayOf(booked);
-  if (start === undefined) return [];
-  const firstDay = isoDateSchema.parse(start);
-  const left = moneyLeft(balances);
-  const months = monthsSince(firstDay, today).map((month) => monthFigures(month, bank, rules));
+  const { bank, rules, today, accounts, balances } = history;
+  const firstDay = firstDayOf(bank.transactions.filter((t) => t.state === 'booked'));
+  if (firstDay === undefined) return [];
+  const left = moneyLeft(accounts, balances);
+  const months = monthsSince(firstDay, today).map((month) => ({
+    ...monthFigures(month, bank, rules),
+    marks: coverageMarks(coverageOf(month, today, bank, firstDay)),
+  }));
   const overview = note('overview', { title: 'Spending overview', date: firstDay }, [
-    ...readLines(bank, today),
+    // For ever: every sum after that day is without the account, and only the period it was lost in says so.
+    ...quoted([...behindLines(today, bank.readThrough), ...bank.lost.map(lostLine)]),
     ...nowLines(history, left),
     '',
-    ...trendLines(months, today, left),
+    ...trendLines(months, left),
     '',
     ...categoryTrend(months),
     '',

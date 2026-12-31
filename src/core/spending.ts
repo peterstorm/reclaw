@@ -1,7 +1,7 @@
 // ─── Spending (functional core) ───────────────────────────────────────────────
 //
-// What the monthly summary and the daily message share: months, money out per category, how far the
-// ledger can be trusted, and the words for all of it.
+// What the messages and the spending notes share: months, money out per category, what is left on the
+// accounts, how far the ledger can be trusted, and the words for all of it.
 
 import {
   type Balance,
@@ -15,10 +15,11 @@ import { type Category, type CategoryRules, categorise } from './spending-catego
 
 // ─── Months ───────────────────────────────────────────────────────────────────
 
+/** Both days included. */
+export type Period = { readonly from: IsoDate; readonly to: IsoDate };
+
 /** The first and the last day of one calendar month, and no other period. */
-export type Month = { readonly from: IsoDate; readonly to: IsoDate } & {
-  readonly __brand: 'Month';
-};
+export type Month = Period & { readonly __brand: 'Month' };
 
 const isoDay = (time: number): IsoDate =>
   isoDateSchema.parse(new Date(time).toISOString().slice(0, 10));
@@ -138,8 +139,10 @@ export type LedgerView = {
   readonly lost: readonly IsoDate[];
 };
 
-export const within = (transactions: readonly LedgerTransaction[], month: Month) =>
-  transactions.filter((t) => t.date >= month.from && t.date <= month.to);
+export const within = <T extends { readonly date: string }>(
+  dated: readonly T[],
+  { from, to }: Period,
+): readonly T[] => dated.filter(({ date }) => date >= from && date <= to);
 
 /** The first day in the period on which an account was read for the last time. */
 export const firstLost = (
@@ -149,8 +152,10 @@ export const firstLost = (
 ): IsoDate | undefined => lost.filter((day) => day >= from && day <= to).sort()[0];
 
 /** The day the ledger starts on. */
-export const firstDayOf = (transactions: readonly LedgerTransaction[]): string | undefined =>
-  transactions.map((t) => t.date).sort()[0];
+export const firstDayOf = (transactions: readonly LedgerTransaction[]): IsoDate | undefined => {
+  const first = transactions.map((t) => t.date).sort()[0];
+  return first === undefined ? undefined : isoDateSchema.parse(first);
+};
 
 /**
  * Whether the ledger has every payment of these days, in every account. Only then can they be
@@ -158,7 +163,7 @@ export const firstDayOf = (transactions: readonly LedgerTransaction[]): string |
  * was read on `readBy`.
  */
 export const covers = (
-  { from, to, readBy }: { readonly from: IsoDate; readonly to: IsoDate; readonly readBy: IsoDate },
+  { from, to, readBy }: Period & { readonly readBy: IsoDate },
   { readThrough, lost }: Omit<LedgerView, 'transactions'>,
   firstDay: string | undefined,
 ): boolean =>
@@ -167,6 +172,53 @@ export const covers = (
   readThrough !== null &&
   readThrough >= readBy &&
   firstLost(lost, from, to) === undefined;
+
+/** How much of a period the ledger holds. */
+export type Coverage = {
+  /** The period is not over. */
+  readonly running: boolean;
+  /** Null: the ledger has it from its first day. */
+  readonly startsOn: IsoDate | null;
+  /** From there on it has every payment up to today, in every account. */
+  readonly complete: boolean;
+};
+
+/** The one answer to "can the sums of this week or month be believed", for every table that shows one. */
+export const coverageOf = (
+  period: Period,
+  today: IsoDate,
+  ledger: Omit<LedgerView, 'transactions'>,
+  firstDay: IsoDate,
+): Coverage => {
+  const running = period.to >= today;
+  const startsLate = firstDay > period.from;
+  const from = startsLate ? firstDay : period.from;
+  // More can be booked on the day of a read, so days that are over need a read on a later one.
+  const readBy = running ? today : dayAfter(period.to);
+  return {
+    running,
+    startsOn: startsLate ? firstDay : null,
+    complete: covers({ from, to: period.to, readBy }, ledger, firstDay),
+  };
+};
+
+/** What the ledger lacks of the period, in the words of a table: empty when it is over and whole. */
+export const coverageMarks = ({ running, startsOn, complete }: Coverage): readonly string[] => [
+  ...(running ? ['so far'] : []),
+  ...(startsOn === null ? [] : [`from ${shortDay(startsOn)}`]),
+  ...(complete ? [] : ['not complete']),
+];
+
+/** Why today's sums may lack a payment: an account that was not read today. */
+export const behindLines = (
+  today: IsoDate,
+  readThrough: LedgerView['readThrough'],
+): readonly string[] => {
+  if (readThrough === null) return ['Not up to date: an account was never read.'];
+  return readThrough < today
+    ? [`Not up to date: an account was last read on ${shortDay(readThrough)}.`]
+    : [];
+};
 
 export const lostLine = (day: IsoDate): string =>
   `Not counted after ${shortDay(day)}: an account the bank access no longer covers.`;
@@ -194,6 +246,13 @@ export const shortDay = (day: string): string =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'long',
+    timeZone: 'UTC',
+  });
+
+export const monthName = (month: Month): string =>
+  new Date(`${month.from}T00:00:00Z`).toLocaleDateString('en-GB', {
+    month: 'long',
+    year: 'numeric',
     timeZone: 'UTC',
   });
 

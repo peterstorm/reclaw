@@ -16,8 +16,11 @@ import {
   daysIn,
   firstDayOf,
   firstLost,
+  foreignLine,
+  lostLine,
   monthBefore,
   spendingByCategory,
+  spentOn,
   total,
   within,
   withoutSavings,
@@ -39,7 +42,7 @@ export type MonthFigures = {
   readonly spentBefore: readonly CategorySpending[] | null;
   readonly smallGroceryPurchases: number;
   /** Null: the ledger has the month from its first day. */
-  readonly startsOn: string | null;
+  readonly startsOn: IsoDate | null;
   /** Every account was read after the month ended. */
   readonly finished: boolean;
   /** The days the ledger holds. Null: no day was read in every account, so there is no rate. */
@@ -49,7 +52,7 @@ export type MonthFigures = {
 };
 
 /** How much of the month, and of the one before it, the ledger holds. */
-const coverageOf = (month: Month, last: Month, ledger: LedgerView, firstDay: string) => {
+const monthCoverage = (month: Month, last: Month, ledger: LedgerView, firstDay: IsoDate) => {
   const { readThrough } = ledger;
   const from = firstDay > month.from ? firstDay : month.from;
   // More can be booked on the day of a read, so a month is finished once a later day was read.
@@ -66,6 +69,17 @@ const coverageOf = (month: Month, last: Month, ledger: LedgerView, firstDay: str
   };
 };
 
+/** What the sums of the month lack, in the words the message and the note share. */
+export const gapSentences = ({
+  finished,
+  lostOn,
+  foreign,
+}: Pick<MonthFigures, 'finished' | 'lostOn' | 'foreign'>): readonly string[] => [
+  ...(finished ? [] : ['Not complete: an account has not been read since the month ended.']),
+  ...(lostOn === null ? [] : [lostLine(lostOn)]),
+  ...foreignLine(foreign),
+];
+
 /** The figures of a month: the one a payment was booked in, up to four days after a card purchase. */
 export const monthFigures = (
   month: Month,
@@ -77,7 +91,7 @@ export const monthFigures = (
   const inKroner = booked.filter((t) => t.currency === CURRENCY);
   const inMonth = within(inKroner, month);
   const last = monthBefore(month.from);
-  const { comparable, ...coverage } = coverageOf(
+  const { comparable, ...coverage } = monthCoverage(
     month,
     last,
     ledger,
@@ -98,9 +112,7 @@ export const monthFigures = (
     income: total(inMonth.filter((t) => t.hundredths > 0 && !own.has(t))),
     saved: total(all) - total(spent),
     spent,
-    spentBefore: comparable
-      ? withoutSavings(spendingByCategory(spendingByPayee(within(inKroner, last)), rules))
-      : null,
+    spentBefore: comparable ? spentOn(within(inKroner, last), rules) : null,
     smallGroceryPurchases: small?.count ?? 0,
     ...coverage,
   };

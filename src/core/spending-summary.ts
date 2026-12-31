@@ -3,7 +3,7 @@
 // What came in, what was spent on what, and how the food was bought, as one message. The month is
 // the one a payment was booked in: a card purchase is booked up to four days after it was made.
 
-import { SMALL_PURCHASE, monthFigures } from './month-figures.js';
+import { SMALL_PURCHASE, gapSentences, monthFigures } from './month-figures.js';
 import {
   BILLS,
   CATEGORY_TITLES,
@@ -16,9 +16,8 @@ import {
   type LedgerView,
   type Month,
   categorised,
-  foreignLine,
   kroner,
-  lostLine,
+  monthName,
   plural,
   shortDay,
   total,
@@ -84,13 +83,6 @@ const billLines = (
   return changed.length === 0 ? [] : ['', 'Bills that changed', ...changed];
 };
 
-export const monthName = (month: Month): string =>
-  new Date(`${month.from}T00:00:00Z`).toLocaleDateString('en-GB', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-
 /**
  * The message about one month. It compares with the month before only when the ledger has both from
  * their first day to their last: half a month always looks cheaper.
@@ -102,13 +94,7 @@ export const monthlySummary = (month: Month, ledger: LedgerView, rules: Category
     rules,
   );
   const title = `📊 ${monthName(month)}`;
-  const gaps = [
-    ...(figures.finished
-      ? []
-      : ['Not complete: an account has not been read since the month ended.']),
-    ...(figures.lostOn === null ? [] : [lostLine(figures.lostOn)]),
-    ...foreignLine(figures.foreign),
-  ];
+  const gaps = gapSentences(figures);
   if (figures.payments === 0)
     return [title, 'The ledger has no payments in kroner in this month.', ...gaps].join('\n');
 

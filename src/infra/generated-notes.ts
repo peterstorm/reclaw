@@ -1,7 +1,7 @@
 // Notes that code writes whole, into the vault. A note that already says the same is left alone: the
 // vault is synced and committed every few minutes, and an empty change would be a change every day.
 
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { SaveNotes } from '../core/generated-notes-port.js';
 import { parseVaultRelativePath } from '../core/vault-path.js';
@@ -23,8 +23,14 @@ export const saveNotesIn =
       if ((await readIfExists(path.value)) === content) continue;
       await mkdir(dirname(path.value), { recursive: true });
       const temp = `${path.value}.tmp-${process.pid}`;
-      await writeFile(temp, content, 'utf8');
-      await rename(temp, path.value);
+      try {
+        await writeFile(temp, content, 'utf8');
+        await rename(temp, path.value);
+      } catch (error) {
+        // The vault is synced and committed: half a note must not go along.
+        await rm(temp, { force: true });
+        throw error;
+      }
       written.push(relativePath);
     }
     return written;
