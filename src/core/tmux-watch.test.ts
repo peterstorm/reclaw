@@ -1,0 +1,240 @@
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { claudeMenu, claudePermission, claudeQuestion } from './__fixtures__/tmux-screens.js';
+import { type Pane, type SeenPane, parsePanes, seePane } from './tmux-pane.js';
+import {
+  ASKS_FOR_MS,
+  LONG_WORK_MS,
+  NOTHING_WATCHED,
+  type Notice,
+  RESTS_FOR_MS,
+  type Watch,
+  lengthOf,
+  noticeNote,
+  told,
+  watch,
+} from './tmux-watch.js';
+
+const paneOf = (id: number, command = 'claude'): Pane => {
+  const panes = parsePanes(`%${id}\t${id}1\t0\t0\t0\t${command}\t/dev/loom\tRoadmap\n`);
+  const [pane] = panes.ok ? panes.value : [];
+  if (pane === undefined) throw new Error('no pane');
+  return pane;
+};
+const EDGE = '─'.repeat(30);
+const box = (text: string): string => `${EDGE}\n❯ ${text}\n${EDGE}\n`;
+const RESTS = `● Done.\n${box('')}`;
+const WRITES = `● Done.\n${box('half a thought')}`;
+const works = (time: string): string =>
+  `● Going on.\n\n✻ Baking… (${time} · ↓ 1k tokens)\n\n${box('')}`;
+const pane = paneOf(1);
+const S = 1_000;
+const M = 60 * S;
+
+/** Looks at one pane at each time, and tells what comes of it. */
+function run(looks: readonly (readonly [at: number, screen: string | null])[], one = pane) {
+  let known: Watch = NOTHING_WATCHED;
+  const notices: { at: number; notice: Notice }[] = [];
+  for (const [at, screen] of looks) {
+    const looked = watch(known, [seePane(one, screen)], at);
+    known = looked.watched;
+    for (const notice of looked.notices) {
+      notices.push({ at, notice });
+      known = told(known, notice);
+    }
+  }
+  return notices.map(({ at, notice }) => [at, notice.about] as const);
+}
+
+describe('an agent that asks', () => {
+  it.each([
+    ['a permission', claudePermission],
+    ['a question', claudeQuestion],
+  ])('is told of once when %s stands for a while', (_, screen) => {
+    const looks = [0, ASKS_FOR_MS - 1, ASKS_FOR_MS, ASKS_FOR_MS + 10 * S, 60 * M];
+    expect(run(looks.map((at) => [at, screen]))).toEqual([[ASKS_FOR_MS, { kind: 'asks' }]]);
+  });
+
+  it('is told of again for the next question', () => {
+    const next = claudePermission.replace('touch', 'remove');
+    expect(
+      run([
+        [0, claudePermission],
+        [M, claudePermission],
+        [2 * M, next],
+        [3 * M, next],
+      ]),
+    ).toHaveLength(2);
+  });
+
+  it('is not told of when it was answered in time', () => {
+    expect(
+      run([
+        [0, claudePermission],
+        [30 * S, works('5s')],
+        [2 * M, works('1m 35s')],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('is not told of under a menu that the user opened, but is when it was at work', () => {
+    expect(
+      run([
+        [0, RESTS],
+        [M, claudeMenu],
+        [9 * M, claudeMenu],
+      ]),
+    ).toEqual([]);
+    expect(
+      run([
+        [0, works('5s')],
+        [M, claudeMenu],
+        [2 * M, claudeMenu],
+      ]),
+    ).toEqual([[2 * M, { kind: 'asks' }]]);
+  });
+});
+
+describe('an agent that is done', () => {
+  it('is told of after long work, once it rested for a while', () => {
+    const looks = [
+      [0, works('5s')],
+      [12 * M, RESTS],
+      [12 * M + RESTS_FOR_MS, RESTS],
+      [30 * M, RESTS],
+    ] as const;
+    expect(run(looks)).toEqual([[13 * M, { kind: 'done', workedMs: 12 * M + 5 * S }]]);
+  });
+
+  it('counts the time that the agent says, which reclaw may not have seen', () => {
+    expect(
+      run([
+        [0, works('2h 24m 3s')],
+        [10 * S, RESTS],
+        [2 * M, RESTS],
+      ]),
+    ).toEqual([[2 * M, { kind: 'done', workedMs: 144 * M + 10 * S }]]);
+  });
+
+  it('is not told of after short work, at the first look, or when somebody writes there', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [LONG_WORK_MS - 6 * S, RESTS],
+        [30 * M, RESTS],
+      ]),
+    ).toEqual([]);
+    expect(
+      run([
+        [0, RESTS],
+        [30 * M, RESTS],
+      ]),
+    ).toEqual([]);
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, RESTS],
+        [12 * M + S, WRITES],
+        [30 * M, RESTS],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('is not told of when it goes on by itself', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, RESTS],
+        [12 * M + 30 * S, works('1s')],
+        [14 * M, works('2m')],
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('watch', () => {
+  it('keeps what it knows when a screen cannot be read', () => {
+    expect(
+      run([
+        [0, claudePermission],
+        [30 * S, null],
+        [M, claudePermission],
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it('knows nothing of other programs, and forgets a pane that is gone', () => {
+    const seen: readonly SeenPane[] = [
+      seePane(paneOf(2, 'zsh'), claudePermission),
+      seePane(pane, RESTS),
+    ];
+    const { watched } = watch(NOTHING_WATCHED, seen, 0);
+    expect([...watched.keys()]).toEqual(['%1:11']);
+    expect(watch(watched, [], 1).watched.size).toBe(0);
+  });
+
+  it('comes again with a notice that was not told', () => {
+    const seen = [seePane(pane, claudePermission)];
+    const first = watch(NOTHING_WATCHED, seen, 0).watched;
+    const second = watch(first, seen, M);
+    expect(second.notices).toHaveLength(1);
+    expect(watch(second.watched, seen, M + S).notices).toHaveLength(1);
+  });
+
+  it('tells of nothing twice in a row without work or another question between', () => {
+    const screen = fc.constantFrom(
+      RESTS,
+      WRITES,
+      works('5s'),
+      works('20m'),
+      claudePermission,
+      null,
+    );
+    const looks = fc.array(fc.tuple(fc.integer({ min: 0, max: 20 * M }), screen), {
+      maxLength: 40,
+    });
+    fc.assert(
+      fc.property(looks, (steps) => {
+        let at = 0;
+        const timed = steps.map(([after, shown]) => {
+          at += after;
+          return [at, shown] as const;
+        });
+        const notices = run(timed);
+        for (const [i, [when, about]] of notices.entries()) {
+          const before = notices[i - 1];
+          if (before?.[1].kind !== about.kind) continue;
+          const between = timed
+            .filter(([t]) => t >= before[0] && t <= when)
+            .map(([, shown]) => shown);
+          const isOther = (shown: string | null) =>
+            shown !== null && shown !== (about.kind === 'asks' ? claudePermission : RESTS);
+          expect(between.some(isOther)).toBe(true);
+        }
+      }),
+    );
+  });
+});
+
+describe('the words', () => {
+  it('reads how long an agent works', () => {
+    expect([null, '', '45s', '3m 1s', '2h 24m'].map(lengthOf)).toEqual([
+      0,
+      0,
+      45 * S,
+      181 * S,
+      144 * M,
+    ]);
+  });
+
+  it('says what a notice is about', () => {
+    const seen = seePane(pane, RESTS);
+    expect(noticeNote({ seen, about: { kind: 'asks' } })).toBe('🔔 It waits for your answer.');
+    expect(noticeNote({ seen, about: { kind: 'done', workedMs: 12 * M } })).toBe(
+      '🏁 Done after 12m.',
+    );
+    expect(noticeNote({ seen, about: { kind: 'done', workedMs: 144 * M } })).toBe(
+      '🏁 Done after 2h 24m.',
+    );
+  });
+});

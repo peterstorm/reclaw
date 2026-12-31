@@ -4,21 +4,28 @@ import {
   agyFresh,
   agyQuestion,
   agyWorks,
+  claudeCutPermission,
   claudeDraft,
+  claudeMenu,
+  claudePermission,
   claudeQuestion,
   claudeQueued,
+  claudeSeveral,
   claudeShell,
   piDraft,
   piFresh,
   piSettings,
 } from './__fixtures__/tmux-screens.js';
 import {
+  type Answered,
   PANE_FORMAT,
   type Pane,
   type PaneRef,
   type SeenPane,
   type TmuxPress,
   type TypedText,
+  answeredNote,
+  answersIn,
   askWhatToSay,
   describeTmuxFailure,
   findPane,
@@ -290,9 +297,13 @@ describe('holds', () => {
   });
 
   it('is only true for a box with something in it', () => {
-    for (const kind of ['empty', 'closed', 'shell'] as const) {
-      expect(holds({ kind }, text('go on'))).toBe(false);
-    }
+    const others = [
+      { kind: 'empty' },
+      { kind: 'shell' },
+      { kind: 'closed', menu: null },
+      null,
+    ] as const;
+    for (const input of others) expect(holds(input, text('go on'))).toBe(false);
   });
 });
 
@@ -303,11 +314,64 @@ describe('isTmuxCommand', () => {
   });
 });
 
+describe('what a pane asks', () => {
+  const answers = (screen: string) => answersIn(seePane(loom, screen)).map(({ label }) => label);
+
+  it.each([
+    ['a permission', claudePermission, '🔐 asks for your permission', 'allow more than this once'],
+    ['one that does not fit', claudeCutPermission, '🔐 asks', 'You may not see all of it here'],
+    [
+      'a question',
+      claudeQuestion,
+      '❓ asks you something',
+      'reply to this message in your own words',
+    ],
+    [
+      'one with several answers',
+      claudeSeveral,
+      '❓ asks you something',
+      'It takes several answers',
+    ],
+    ['another menu', claudeMenu, '📋 has a menu open', 'answered at the computer'],
+  ])('is said of %s, with how to answer', (_, screen, state, how) => {
+    const said = paneText(seePane(loom, screen), '🔔 A note.');
+    expect(said).toContain(`\n🔔 A note.\n\n${state}`);
+    expect(said.split('\n').at(-1)).toMatch(/^☝️/);
+    expect(said.split('\n').at(-1)).toContain(how);
+  });
+
+  it('has no yes under a message that shows only the end of it', () => {
+    const long = claudePermission.replace(' && echo done', ` && echo ${'x'.repeat(3_000)}`);
+    expect(answers(claudePermission)).toEqual(['Yes', 'No']);
+    expect(answers(long)).toEqual(['No']);
+    expect(paneText(seePane(loom, long))).toContain('You may not see all of it here');
+  });
+
+  it('is nothing in an input box, a shell or a pane that was not seen', () => {
+    expect(answers(RESTING)).toEqual([]);
+    expect(answersIn(seePane(shell, claudePermission))).toEqual([]);
+    expect(answersIn(seePane(loom, null))).toEqual([]);
+    expect(paneText(seePane(loom, RESTING))).not.toContain('☝️');
+  });
+});
+
+describe('answeredNote', () => {
+  it('says what became of the answer', () => {
+    const said = (answered: Answered) => answeredNote(answered, 'Yes');
+    expect(said({ kind: 'answered' })).toBe('✅ Answered: Yes');
+    expect(said({ kind: 'other-question' })).toContain('Not answered. That question is not there');
+    expect(said({ kind: 'not-marked' })).toContain('Enter was not pressed');
+    expect(said({ kind: 'not-known' })).toContain('Enter was pressed, but');
+    expect(said({ kind: 'still-asks' })).toContain('the question is still there');
+    expect(said({ kind: 'failed', failure: { kind: 'not-running' } })).toContain('No tmux');
+  });
+});
+
 describe('refusalOf', () => {
   it('lets only an empty input box be typed into', () => {
     expect(refusalOf(seePane(loom, RESTING))).toBeNull();
     expect(refusalOf(seePane(loom, claudeQueued))).toBeNull();
-    expect(refusalOf(seePane(loom, claudeQuestion))).toEqual({ kind: 'closed' });
+    expect(refusalOf(seePane(loom, claudeQuestion))).toMatchObject({ kind: 'closed' });
     expect(refusalOf(seePane(loom, claudeDraft))).toMatchObject({ kind: 'draft' });
     expect(refusalOf(seePane(loom, null))).toEqual({ kind: 'unseen' });
     expect(refusalOf(seePane(loom, claudeShell))).toEqual({ kind: 'shell' });
@@ -322,7 +386,7 @@ describe('refusalOf', () => {
     const agy = { ...loom, command: 'agy' };
     expect(refusalOf(seePane(agy, agyFresh))).toBeNull();
     expect(refusalOf(seePane(agy, agyWorks))).toBeNull();
-    expect(refusalOf(seePane(agy, agyQuestion))).toEqual({ kind: 'closed' });
+    expect(refusalOf(seePane(agy, agyQuestion))).toMatchObject({ kind: 'closed' });
   });
 });
 
@@ -336,7 +400,9 @@ describe('toldText', () => {
     expect(said({ kind: 'refused', why: { kind: 'shell' } })).toContain('shell mode');
     expect(said({ kind: 'not-sent' })).toContain('Enter did not send it');
     expect(said({ kind: 'failed', failure: { kind: 'not-running' } })).toContain('No tmux');
-    expect(said({ kind: 'refused', why: { kind: 'closed' } })).toMatch(/^⚠️ Nothing was typed\./);
+    expect(said({ kind: 'refused', why: { kind: 'closed', menu: null } })).toMatch(
+      /^⚠️ Nothing was typed\./,
+    );
     expect(said({ kind: 'refused', why: { kind: 'no-agent' } })).toContain('No agent');
     expect(said({ kind: 'refused', why: { kind: 'unseen' } })).toContain('could not be read');
     const draft = said({ kind: 'refused', why: { kind: 'draft', text: `a\nb${'c'.repeat(900)}` } });

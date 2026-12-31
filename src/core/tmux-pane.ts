@@ -8,6 +8,15 @@ import { match } from 'ts-pattern';
 import { z } from 'zod';
 import { cut, visibleLine } from './mail-text.js';
 import {
+  type Menu,
+  type MenuId,
+  type Option,
+  answersTo,
+  isSeenWhole,
+  lettersOf,
+  menuIdSchema,
+} from './tmux-menu.js';
+import {
   type AgentScreen,
   type Input,
   agentNamed,
@@ -107,6 +116,8 @@ export type Tmux = {
    */
   readonly paste: (id: PaneId, text: TypedText) => Promise<Result<void, TmuxFailure>>;
   readonly pressEnter: (id: PaneId) => Promise<Result<void, TmuxFailure>>;
+  /** Presses the arrow down that many times, or up when it is less than 0. */
+  readonly pressArrows: (id: PaneId, down: number) => Promise<Result<void, TmuxFailure>>;
 };
 
 export const describeTmuxFailure = (failure: TmuxFailure): string =>
@@ -143,22 +154,59 @@ export function seePane(pane: Pane, captured: string | null): SeenPane {
   };
 }
 
+/** What stands in the agent's input; null when it is no agent, or was not seen. */
+export const inputOf = ({ shows }: SeenPane): Input | null =>
+  shows.kind === 'agent' ? shows.input : null;
+
+/** The menu that the agent has open; null without one. */
+export function menuOf(seen: SeenPane): Menu | null {
+  const input = inputOf(seen);
+  return input?.kind === 'closed' ? input.menu : null;
+}
+
 // ─── Buttons ──────────────────────────────────────────────────────────────────
 
 export type TmuxPress =
   | { readonly kind: 'all' }
   | { readonly kind: 'look'; readonly ref: PaneRef }
-  | { readonly kind: 'write'; readonly ref: PaneRef };
+  | { readonly kind: 'write'; readonly ref: PaneRef }
+  /** An answer to the question that `menu` names, and to no other that comes after it. */
+  | {
+      readonly kind: 'answer';
+      readonly ref: PaneRef;
+      readonly number: number;
+      readonly menu: MenuId;
+    };
 
 const pressSchema = z.union([
   z.tuple([z.literal('tmux'), z.literal('all')]).transform((): TmuxPress => ({ kind: 'all' })),
   z
     .tuple([z.literal('tmux'), z.enum(['look', 'write']), paneIdSchema, countSchema])
     .transform(([, kind, id, pid]): TmuxPress => ({ kind, ref: { id, pid } })),
+  z
+    .tuple([
+      z.literal('tmux'),
+      z.literal('answer'),
+      paneIdSchema,
+      countSchema,
+      countSchema,
+      menuIdSchema,
+    ])
+    .transform(
+      ([, kind, id, pid, number, menu]): TmuxPress => ({
+        kind,
+        ref: { id, pid },
+        number,
+        menu,
+      }),
+    ),
 ]);
 
-export const tmuxCallbackData = (press: TmuxPress): string =>
-  press.kind === 'all' ? 'tmux:all' : `tmux:${press.kind}:${press.ref.id}:${press.ref.pid}`;
+export function tmuxCallbackData(press: TmuxPress): string {
+  if (press.kind === 'all') return 'tmux:all';
+  const about = `tmux:${press.kind}:${press.ref.id}:${press.ref.pid}`;
+  return press.kind === 'answer' ? `${about}:${press.number}:${press.menu}` : about;
+}
 
 /** The press of one of these buttons; null for any other button. */
 export function parseTmuxPress(data: string): TmuxPress | null {
@@ -213,9 +261,17 @@ export function tmuxMessage(
   return text.startsWith(OVERVIEW_TITLE) ? { kind: 'overview' } : null;
 }
 
+const asksOf = (menu: Menu | null): string =>
+  match(menu?.kind)
+    .with('question', 'several', () => '❓ asks you something')
+    .with('permission', () => '🔐 asks for your permission')
+    .with('choice', () => '📋 has a menu open')
+    .with(undefined, () => '❓ asks you something, or has a menu open')
+    .exhaustive();
+
 /** What an agent is at. */
 const stateOf = ({ input, activity }: AgentScreen): string => {
-  if (input.kind === 'closed') return '❓ asks you something, or has a menu open';
+  if (input.kind === 'closed') return asksOf(input.menu);
   const state = match(activity)
     .with({ kind: 'working' }, ({ time }) => `⏳ works${time === null ? '' : ` for ${time} now`}`)
     .with({ kind: 'resting' }, ({ at }) => `💤 waits for you${at === null ? '' : `, done ${at}`}`)
@@ -287,18 +343,51 @@ function endOf(text: string, max: number): string {
   return `…\n${start === 0 ? end.replace(/^[\uDC00-\uDFFF]/, '') : end.slice(start)}`;
 }
 
-/** One pane, with the end of what it shows. */
-export function paneText({ pane, shows }: SeenPane): string {
-  const body = match(shows)
-    .with({ kind: 'agent' }, (screen) => [
-      stateOf(screen),
-      '',
-      endOf(screen.text, MAX_SCREEN_LENGTH),
-    ])
-    .with({ kind: 'program' }, ({ text }) => ['', endOf(text, MAX_SCREEN_LENGTH)])
-    .with({ kind: 'unseen' }, () => [NOT_SEEN])
+/** The end of what the pane shows, as much as fits in a message. */
+const shownOf = ({ shows }: SeenPane): string =>
+  shows.kind === 'unseen' ? NOT_SEEN : endOf(shows.text, MAX_SCREEN_LENGTH);
+
+/** The answers that the chat may give to what the pane asks. */
+export function answersIn(seen: SeenPane): readonly Option[] {
+  const menu = menuOf(seen);
+  return menu === null ? [] : answersTo(menu, shownOf(seen));
+}
+
+/** How to answer what the pane asks; null when the buttons say it all, or it asks nothing. */
+function howToAnswer(seen: SeenPane): string | null {
+  const menu = menuOf(seen);
+  if (menu === null) return null;
+  return match(menu.kind)
+    .with('question', () =>
+      menu.ownWords === null
+        ? null
+        : 'Press an answer, or reply to this message in your own words.',
+    )
+    .with('several', () => 'It takes several answers. Those are given at the computer.')
+    .with('choice', () => 'This menu is answered at the computer.')
+    .with('permission', () => {
+      if (!isSeenWhole(shownOf(seen), menu)) {
+        return 'You may not see all of it here, so a yes is given at the computer.';
+      }
+      return answersIn(seen).length === menu.options.length
+        ? null
+        : 'An answer without a button can allow more than this once. It is given at the computer.';
+    })
     .exhaustive();
-  return [headOf(pane), ...body].join('\n').trimEnd();
+}
+
+/** One pane, with the end of what it shows. `note`: what is said above it. */
+export function paneText(seen: SeenPane, note?: string): string {
+  const { pane, shows } = seen;
+  const body = match(shows)
+    .with({ kind: 'agent' }, (screen) => [stateOf(screen), '', shownOf(seen)])
+    .with({ kind: 'program' }, () => ['', shownOf(seen)])
+    .with({ kind: 'unseen' }, () => [shownOf(seen)])
+    .exhaustive();
+  const above = note === undefined ? [] : [note, ''];
+  const how = howToAnswer(seen);
+  const below = how === null ? [] : ['', `☝️ ${how}`];
+  return [headOf(pane), ...above, ...body, ...below].join('\n').trimEnd();
 }
 
 export const askWhatToSay = (pane: Pane): string =>
@@ -323,12 +412,10 @@ export function parseTypedText(said: string): Result<TypedText, NotTyped> {
 
 /** What an agent shows in place of a long paste. */
 const PASTED = /^\[(?:pasted text|paste) #\d+\b[^\]]*\]$/i;
-/** A box breaks lines, and a terminal can draw a sign differently. Letters and digits stay what they are. */
-const lettersOf = (text: string): string => text.replace(/[^\p{L}\p{N}]/gu, '');
 
 /** Whether what stands in the input box is this text, or the part of it that fits. Only then may Enter be pressed. */
-export function holds(input: Input, text: TypedText): boolean {
-  if (input.kind !== 'draft') return false;
+export function holds(input: Input | null, text: TypedText): boolean {
+  if (input?.kind !== 'draft') return false;
   if (PASTED.test(input.text)) return true;
   const [seen, typed] = [lettersOf(input.text), lettersOf(text)];
   return seen === '' ? typed === '' : typed.includes(seen);
@@ -336,7 +423,7 @@ export function holds(input: Input, text: TypedText): boolean {
 
 export type Refusal =
   | { readonly kind: 'no-agent' }
-  | { readonly kind: 'closed' }
+  | { readonly kind: 'closed'; readonly menu: Menu | null }
   | { readonly kind: 'shell' }
   | { readonly kind: 'draft'; readonly text: string }
   | { readonly kind: 'unseen' };
@@ -371,7 +458,7 @@ const describeRefusal = (why: Refusal): string =>
     .with(
       { kind: 'closed' },
       () =>
-        'It asks something or has a menu open, where Enter would choose. Answer that at the computer first.',
+        'It asks something or has a menu open, where Enter would choose. Here is what it shows now.',
     )
     .with(
       { kind: 'draft' },
@@ -385,14 +472,42 @@ const describeRefusal = (why: Refusal): string =>
     .with({ kind: 'unseen' }, () => NOT_SEEN)
     .exhaustive();
 
+export type Answered =
+  | { readonly kind: 'answered' }
+  /** The pane asks something else by now, or nothing. */
+  | { readonly kind: 'other-question' }
+  /** The answer was not seen to be marked, or the words not to stand there. Enter was not pressed. */
+  | { readonly kind: 'not-marked' }
+  | { readonly kind: 'not-known' }
+  /** Enter was pressed, and the question is still there. */
+  | { readonly kind: 'still-asks' }
+  | { readonly kind: 'failed'; readonly failure: TmuxFailure };
+
+/** What the user is told about an answer, above what the pane shows after it. */
+export const answeredNote = (answered: Answered, answer: string): string =>
+  match(answered)
+    .with({ kind: 'answered' }, () => `✅ Answered: ${cut(visibleLine(answer), MAX_LAST_LENGTH)}`)
+    .with({ kind: 'other-question' }, () => '⚠️ Not answered. That question is not there any more.')
+    .with(
+      { kind: 'not-marked' },
+      () => '⚠️ Not answered. The answer was not seen in its place, so Enter was not pressed.',
+    )
+    .with(
+      { kind: 'not-known' },
+      () => '⚠️ Enter was pressed, but then the screen could not be read.',
+    )
+    .with({ kind: 'still-asks' }, () => '⚠️ Enter was pressed, and the question is still there.')
+    .with({ kind: 'failed' }, ({ failure }) => `⚠️ ${describeTmuxFailure(failure)}`)
+    .exhaustive();
+
 const COMMAND = /^\/tmux(?:\s|$)/i;
 
 /** Whether a message is reclaw's own command, `/tmux`. */
 export const isTmuxCommand = (said: string): boolean => COMMAND.test(said.trim());
 
-/** What the user is told about a text for the pane. */
-export function toldText(pane: Pane, told: Told): string {
-  const said = match(told)
+/** What became of a text for the pane. */
+export const toldNote = (told: Told): string =>
+  match(told)
     .with({ kind: 'sent' }, () => '✉️ Sent.')
     .with({ kind: 'refused' }, ({ why }) => `⚠️ ${NOTHING_TYPED} ${describeRefusal(why)}`)
     .with(
@@ -416,5 +531,6 @@ export function toldText(pane: Pane, told: Told): string {
       ({ failure }) => `⚠️ ${describeTmuxFailure(failure)} Look before you send it again.`,
     )
     .exhaustive();
-  return `${headOf(pane)}\n\n${said}`;
-}
+
+/** What the user is told about it. */
+export const toldText = (pane: Pane, told: Told): string => `${headOf(pane)}\n\n${toldNote(told)}`;

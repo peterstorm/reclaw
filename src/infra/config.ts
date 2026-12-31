@@ -86,6 +86,8 @@ export const AppConfigSchema = z.object({
   gmailClient: z.object({ clientId: z.string(), clientSecret: z.string() }).optional(),
   // The Fugue host whose reviews are shown in the chat (ADR 0027); none are without it.
   fugue: fugueAccessSchema.optional(),
+  // Whether the chat hears of an agent in tmux that asks something or is done (ADR 0036).
+  tmuxNotices: z.enum(['on', 'off']).default('on'),
   obsidianVaultPath: z.string().optional(),
   // Location for skills that fetch weather, sun times, etc. Defaults to
   // Copenhagen so existing behavior is preserved when env vars are unset.
@@ -269,6 +271,7 @@ export function parseEnvToRaw(env: Record<string, string | undefined>): {
     googlePassword: env.GOOGLE_PASSWORD,
     gmailClient: rawGmailClient(env, errors),
     fugue: rawFugue(env, errors),
+    tmuxNotices: parseOptionalString(env.RECLAW_TMUX_NOTICES),
     obsidianVaultPath: env.OBSIDIAN_VAULT_PATH,
     latitude: parseFloatEnv('LATITUDE', env.LATITUDE, errors),
     longitude: parseFloatEnv('LONGITUDE', env.LONGITUDE, errors),

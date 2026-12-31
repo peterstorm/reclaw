@@ -56,13 +56,26 @@ type SendApi = Pick<Api, 'sendMessage' | 'editMessageText'>;
 
 /** The most buttons Telegram takes in one row. */
 const ROW_LENGTH = 8;
+/** The most text that the buttons of one row show on a phone, roughly. A longer button has its own row. */
+const ROW_TEXT_LENGTH = 40;
+
+function rowsOf(buttons: readonly InlineButton[]): readonly (readonly InlineButton[])[] {
+  const rows: InlineButton[][] = [];
+  for (const button of buttons) {
+    const row = rows.at(-1);
+    const length = [...(row ?? []), button].reduce((sum, { text }) => sum + text.length, 0);
+    if (row === undefined || row.length === ROW_LENGTH || length > ROW_TEXT_LENGTH) {
+      rows.push([button]);
+    } else row.push(button);
+  }
+  return rows;
+}
 
 /** Telegram's reply_markup for `buttons`, or nothing when there are none. */
 function keyboardOf(buttons: readonly InlineButton[] | undefined) {
   if (buttons === undefined || buttons.length === 0) return {};
-  const keys = buttons.map((b) => ({ text: b.text, callback_data: b.callbackData }));
-  const rows = Array.from({ length: Math.ceil(keys.length / ROW_LENGTH) }, (_, row) =>
-    keys.slice(row * ROW_LENGTH, (row + 1) * ROW_LENGTH),
+  const rows = rowsOf(buttons).map((row) =>
+    row.map(({ text, callbackData }) => ({ text, callback_data: callbackData })),
   );
   return { reply_markup: { inline_keyboard: rows } };
 }

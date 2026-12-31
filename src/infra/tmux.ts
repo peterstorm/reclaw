@@ -89,5 +89,12 @@ export function createTmux(socket: () => string): Tmux {
         ),
       ),
     pressEnter: async (id) => done(await run(socket(), ['send-keys', '-t', id, 'Enter'])),
+    pressArrows: async (id, down) => {
+      if (down === 0) return ok(undefined);
+      const times = String(Math.abs(down));
+      return done(
+        await run(socket(), ['send-keys', '-t', id, '-N', times, down > 0 ? 'Down' : 'Up']),
+      );
+    },
   };
 }

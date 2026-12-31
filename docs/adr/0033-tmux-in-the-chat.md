@@ -43,7 +43,7 @@ exists for Claude alone. What is typed into the terminal is the user's word, for
   `src/core/tmux-screen.ts` is brought up to date. The tests read screens that real agents drew.
 - Each agent has a profile in that file with everything that is its own: the style of its hints, the keys under its menus, how it says that it
   works. agy's hints are grey by colour, which its theme decides: with another theme, an agy that shows a hint is refused as if it had a draft.
-- A question or a permission that an agent asks for can be read in the chat and is answered at the computer.
+- A question or a permission that an agent asks for can be read in the chat. Since ADR 0036, most can be answered there too.
 - Between the last look and the key, somebody at the computer can open a menu. That is a moment of milliseconds.
 - When reclaw is killed between Enter and its answer, Telegram delivers the reply again, and it is typed twice. Every other failure is answered, so
   the reply counts as dealt with.

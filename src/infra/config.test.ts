@@ -241,6 +241,16 @@ describe('loadConfig', () => {
     });
   });
 
+  it('tells of the agents in tmux unless RECLAW_TMUX_NOTICES is off', () => {
+    const noticesOf = (env: Record<string, string>) => {
+      const config = loadConfig({ ...VALID_ENV, ...env });
+      return config.ok ? config.value.tmuxNotices : config.error;
+    };
+    expect(noticesOf({})).toBe('on');
+    expect(noticesOf({ RECLAW_TMUX_NOTICES: ' off ' })).toBe('off');
+    expect(noticesOf({ RECLAW_TMUX_NOTICES: 'no' })).toContain('tmuxNotices');
+  });
+
   it('parses NOTEBOOKLM_AUTH_TOKEN', () => {
     const result = loadConfig({ ...VALID_ENV, NOTEBOOKLM_AUTH_TOKEN: 'my-auth-token' });
     expect(result.ok).toBe(true);

@@ -17,6 +17,7 @@ export const makeAppConfig = (overrides: Partial<AppConfig> = {}): AppConfig => 
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude',
+  tmuxNotices: 'off',
   agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' },

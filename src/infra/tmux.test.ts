@@ -104,6 +104,20 @@ describe.skipIf(spawnSync('tmux', ['-V']).error !== undefined)('a real tmux', ()
     });
   });
 
+  it('presses the arrows, as often and where it is told', async () => {
+    const id = own('new-window', '-d', '-P', '-F', '#{pane_id}', 'stty -echo; exec cat -v').trim();
+    const pane = id as PaneId;
+    await vi.waitFor(() =>
+      expect(own('display-message', '-p', '-t', id, '#{pane_current_command}').trim()).toBe('cat'),
+    );
+    expect(await tmux.pressArrows(pane, 0)).toEqual({ ok: true, value: undefined });
+    await tmux.pressArrows(pane, 3);
+    await tmux.pressArrows(pane, -2);
+    await tmux.pressEnter(pane);
+    await shows('^[[B^[[B^[[B^[[A^[[A\n', pane);
+    own('kill-window', '-t', id);
+  });
+
   it('lists a pane whose directory has a tab and a line break in its name', async () => {
     const odd = join(dir, 'a\tb\nc');
     mkdirSync(odd);

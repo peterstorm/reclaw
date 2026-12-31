@@ -54,6 +54,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  tmuxNotices: 'off',
   agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
