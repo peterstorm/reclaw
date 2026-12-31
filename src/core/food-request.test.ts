@@ -162,6 +162,8 @@ describe('a choice', () => {
     expect(foodChoice('1', reply)).toEqual(fill({ dishes: [STEW] }));
     expect(foodChoice('1', { ...reply, author: 'user' })).toBeNull();
     expect(foodChoice('1', undefined)).toBeNull();
+    // It offers nothing, so a number is about something else.
+    expect(foodChoice('1', { ...reply, text: 'Which of the two?' })).toBeNull();
   });
 });
 

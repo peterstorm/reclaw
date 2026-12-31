@@ -32,6 +32,7 @@ import {
   type WatchlistError,
   describeWatchlistError,
 } from '../core/grocery-watchlist.js';
+import type { IsoDate } from '../core/iso-date.js';
 import {
   type Basket,
   type Dish,
@@ -228,12 +229,20 @@ const priceLow = async (
   return ok(lowAtStore(needs.value, products, basket));
 };
 
+const readNeeds = async (
+  { readWatchlist, ledger }: Pick<FoodPlanPorts, 'readWatchlist' | 'ledger'>,
+  day: IsoDate,
+): Promise<Result<LowNeeds, WatchlistError>> => {
+  const watchlist = await readWatchlist();
+  return watchlist.ok ? ok(lowNeeds(watchlist.value, ledger.receipts(), day)) : watchlist;
+};
+
 /** What to tell the user, and which dishes that names. */
 export type WeekPlan = { readonly text: string; readonly dishes: readonly string[] };
 
 /** This week's suggestion, or why there is none. It only reads. */
 const planWeek = async (
-  { history, now, readBookmarks, readWatchlist, ...ports }: Omit<FoodPlanPorts, 'readSettings'>,
+  { history, now, readBookmarks, ...ports }: Omit<FoodPlanPorts, 'readSettings'>,
   settings: FoodPlanSettings,
 ): Promise<Result<WeekPlan, MealError>> => {
   const today = localDate(now(), BANK_TIME_ZONE);
@@ -241,10 +250,7 @@ const planWeek = async (
   const past = history.before(today);
   const bookmarks = bookmarkedDishes((await readBookmarks()) ?? '');
   const sites = await readSiteDishes(ports.readPage);
-  const watchlist = await readWatchlist();
-  const needs = watchlist.ok
-    ? ok(lowNeeds(watchlist.value, ports.ledger.receipts(), today))
-    : watchlist;
+  const needs = await readNeeds(ports, today);
   const isBookmark = ({ id }: Dish): boolean => bookmarks.some((dish) => dish.id === id);
   const isForUs = (recipe: Recipe): boolean => notForUsIn(recipe, settings).length === 0;
   return atStore({ ...ports, now }, async (store): Promise<Result<WeekPlan, MealError>> => {
