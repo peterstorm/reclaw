@@ -15,6 +15,7 @@ import {
 import { addDays } from './household-supply.js';
 import { isoDateSchema } from './iso-date.js';
 import type { DeliverySlot, Dish, Recipe } from './meals.js';
+import { MAX_REPLY_CONTEXT_CHARS } from './types.js';
 
 const day = (text: string) => isoDateSchema.parse(text);
 const FRIDAY = day('2027-01-01');
@@ -174,7 +175,15 @@ describe('the message', () => {
     burgers: recipe({ title: 'Smashburger ', portions: 4, minutes: null }),
     dishes: [{ recipe: recipe(), bookmarked: false }],
     unread: [],
-    low: { kind: 'read', items: [], unavailable: [], inBasket: [], unnumbered: [], later: [] },
+    low: {
+      kind: 'read',
+      items: [],
+      unavailable: [],
+      unknown: [],
+      inBasket: [],
+      unnumbered: [],
+      later: [],
+    },
     slots: [
       slot(),
       slot({ day: day('2027-01-02'), to: 16, hundredths: 0, orderBefore: '2027-01-01T16:00' }),
@@ -243,6 +252,49 @@ Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" o
     expect(without).toContain('• With low: 1 comes to 200 kr.');
     expect(foodPlanMessage({ ...plan, burgers: null })).not.toContain('comes to');
     expect(foodPlanMessage(plan)).not.toContain('low"');
+    expect(foodPlanMessage({ ...plan, low, dishes: [] })).not.toContain('• With B and');
+  });
+
+  it('is one message, which a reply can be read against, however much runs low', () => {
+    const long = (at: number) => `A followed product with a long name, no. ${at}`;
+    const need = (at: number) => ({
+      pieces: 12,
+      supply: {
+        product: { name: long(at), priceIds: [], boughtAs: [] },
+        times: 3,
+        lastBought: FRIDAY,
+        usuallyPaid: 9900,
+        habit: null,
+      },
+    });
+    const names = Array.from({ length: 30 }, (_, at) => long(at));
+    const items = names.slice(0, 10).map((name, at) => ({
+      need: need(at),
+      product: {
+        id: '5000000',
+        name,
+        size: '1,50 l',
+        hundredths: 9000,
+        available: true,
+        organic: false,
+        spice: false,
+      },
+    }));
+    const text = foodPlanMessage({
+      ...plan,
+      dishes: Array.from({ length: 3 }, () => ({ recipe: recipe(), bookmarked: true })),
+      low: {
+        kind: 'read',
+        items,
+        unavailable: names,
+        unknown: [],
+        inBasket: [],
+        later: names,
+        unnumbered: names,
+      },
+    });
+    expect(text.length).toBeLessThan(MAX_REPLY_CONTEXT_CHARS);
+    expect(text).toContain('no. 5 and 24 more');
   });
 
   it('says so when no dish fits and no time is left', () => {

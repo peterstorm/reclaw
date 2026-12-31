@@ -23,8 +23,10 @@ low is known from the receipts (ADR 0026), but only for the shops of the Sunday 
   by its name on the receipt gives it. A product with neither is named and not guessed at: the user confirms it once.
 - **An order counts as a purchase by the same number,** so what came with it does not run low the next week.
 - **The price is looked up by searching for the number,** which gives that product. No other address of the store is used.
-- **It never stops the plan.** When the note or the store cannot be read, the message says that, and why. It does not say that
-  nothing runs low.
+- **It does not stop the plan.** When the note has a mistake or is missing, or the store cannot be asked, the message says that,
+  and why. It does not say that nothing runs low. Two failures are about more than this part and are told as for the
+  rest of the plan: a login that ended, and a vault that cannot be read, which is tried again.
+- **A number that nemlig.com does not know is told as that,** with the number, and not as sold out.
 - **The message says what each dish comes to with the burgers and what runs low,** next to the minimum order.
 
 ## Consequences
@@ -35,7 +37,7 @@ low is known from the receipts (ADR 0026), but only for the shops of the Sunday 
 - One pack at nemlig.com is taken to be one piece on the receipts, so a number has to be of the same size.
 - An order that is not delivered yet is no receipt. Asked in between, its products are still offered.
 - At most ten products are priced, those that run out first. The others are named. More would take longer, a second each, and
-  could split the message, which a reply can then no longer be read against.
+  could split the message, which a reply can then no longer be read against. For that reason a list of names has six at most.
 - A word in a wish that names both an ingredient and such a product is about both.
 
 ## Rejected alternatives

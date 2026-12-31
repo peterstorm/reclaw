@@ -247,14 +247,15 @@ export const listCost = ({ buy }: ShoppingList): number =>
 const packsIn = ({ lines }: Pick<Basket, 'lines'>, productId: string): number =>
   lines.filter((line) => line.productId === productId).reduce((sum, { packs }) => sum + packs, 0);
 
-/** The products of a list and those beside it, one line per product. */
+/** All of a list and the products asked for by number, one line per product. */
 export const wantedPacks = (
-  { buy }: Pick<ShoppingList, 'buy'>,
+  { buy, beside }: Pick<ShoppingList, 'buy' | 'beside'>,
   products: readonly Want[],
 ): readonly Want[] => {
   const packs = new Map<string, number>();
   for (const want of [
     ...buy.map((b) => ({ productId: b.product.id, packs: b.packs })),
+    ...beside,
     ...products,
   ])
     packs.set(want.productId, (packs.get(want.productId) ?? 0) + want.packs);

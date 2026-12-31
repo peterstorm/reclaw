@@ -133,11 +133,17 @@ describe('a choice', () => {
     expect(parseChoice(text, offersIn(withLow))).toEqual(fill(fields));
   });
 
+  it('can be of what runs low in a message without dishes', () => {
+    const onlyLow = `🍲 x\n${withLow.slice(withLow.indexOf('🧺'))}`;
+    expect(parseChoice('low', offersIn(onlyLow))).toEqual(fill({ beside: [COLA, BREAD] }));
+  });
+
   it('of what runs low is told when nothing does', () => {
     expect(choose(`1 and ${LOW}`)).toEqual({
       ok: false,
       error: 'That message offers 1, 2, B, and no low.',
     });
+    expect(choose('1 with low')).toEqual(choose('1 and low'));
     expect(parseChoice('2', offersIn(withLow.replace(/^2\..*$/m, '')))).toEqual({
       ok: false,
       error: 'That message offers 1, B, low, and no 2.',

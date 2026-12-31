@@ -230,8 +230,8 @@ describe('filling a basket', () => {
   it('gives at least what is wanted, takes nothing away, and has nothing to do the second time', () => {
     fc.assert(
       fc.property(wants, wants, (own, asked) => {
-        const start = wantedPacks({ buy: [] }, own);
-        const wanted = wantedPacks({ buy: [] }, asked);
+        const start = wantedPacks({ buy: [], beside: [] }, own);
+        const wanted = wantedPacks({ buy: [], beside: [] }, asked);
         const filled = fill(start, wanted);
         for (const id of ['a', 'b', 'c', 'd']) {
           expect(packsOf(filled, id)).toBeGreaterThanOrEqual(packsOf(wanted, id));
@@ -243,8 +243,10 @@ describe('filling a basket', () => {
   });
 
   it('counts a product of a dish that is also asked for by itself', () => {
-    expect(wantedPacks({ buy: [packs(onions, 2)] }, [{ productId: '1', packs: 1 }])).toEqual([
-      { productId: '1', packs: 3 },
+    const more = { productId: '1', packs: 1, name: 'Onions', atStore: 'Løg' };
+    const list = { buy: [packs(onions, 2)], beside: [more] };
+    expect(wantedPacks(list, [{ productId: '1', packs: 1 }])).toEqual([
+      { productId: '1', packs: 4 },
     ]);
   });
 });

@@ -51,6 +51,7 @@ const fill = async (
   const filled = await fillBasket(ports, {
     recipes: dishes,
     beside,
+    products: [],
     wishes: {
       organicFirst: settings.organicFirst && !notOrganic,
       atHome: settings.atHome,

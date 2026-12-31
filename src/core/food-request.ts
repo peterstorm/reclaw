@@ -91,22 +91,23 @@ export const parseChoice = (
     .replace(/[.!\s]+$/, '')
     .trim()
     .split(WISH);
-  const signs = signsOf(chosen);
-  if (signs === null) return null;
-  const unknown = signs.filter((sign) => !offered.includes(sign));
-  if (unknown.length > 0)
-    return err(`That message offers ${offered.join(', ')}, and no ${unknown.join(', ')}.`);
+  const named = signsOf(chosen);
+  if (named === null) return null;
   const buyAlso: string[] = [];
   const leaveOut: string[] = [];
   for (const [at, word] of wishes.entries())
     if (at % 2 === 0)
       (LEAVE_OUT.test(word) ? leaveOut : buyAlso).push(...listed(wishes[at + 1] ?? ''));
-  const allLow = signs.includes(LOW) || buyAlso.includes(LOW);
+  // `1 with low` is `1 and low`.
+  const signs = buyAlso.includes(LOW) ? [...named, LOW] : named;
+  const unknown = signs.filter((sign) => !offered.includes(sign));
+  if (unknown.length > 0)
+    return err(`That message offers ${offered.join(', ')}, and no ${unknown.join(', ')}.`);
   return ok({
     kind: 'fill',
     dishes: [...new Set(signs)].flatMap((sign) => dishes.get(sign) ?? []),
     // One thing can be asked for by its name: `1 with cola`.
-    beside: allLow ? low : low.filter((extra) => isCalled(buyAlso, extra)),
+    beside: signs.includes(LOW) ? low : low.filter((extra) => isCalled(buyAlso, extra)),
     withBurgers: signs.includes(BURGERS),
     buyAlso: buyAlso.filter((name) => name !== LOW),
     leaveOut,

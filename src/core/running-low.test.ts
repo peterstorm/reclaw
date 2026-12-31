@@ -58,6 +58,7 @@ describe('the number of what runs low', () => {
       receipt(300, 'nemlig', '901', 'TEST OATS'),
       receipt(290, 'nemlig', '902', 'Other oats'),
       receipt(280, 'netto', '903', 'Test Oats'),
+      receipt(270, 'nemlig', 'gift-1', 'Test Oats'),
       ...habit('oats'),
     ];
     const needs = lowNeeds(watchlist(follow('oats', at('test oats'))), receipts, TODAY);
@@ -109,6 +110,7 @@ const read = (fields: Partial<Extract<RunningLow, { kind: 'read' }>> = {}): Runn
   kind: 'read',
   items: [],
   unavailable: [],
+  unknown: [],
   inBasket: [],
   unnumbered: [],
   later: [],
@@ -134,7 +136,8 @@ it('is offered unless the store has none or the basket has enough', () => {
   const low = lowAtStore(needs, products, basket);
   expect(low).toMatchObject({
     items: [{ product: { id: '1' } }, { product: { id: '5' } }],
-    unavailable: ['product 2', 'product 3'],
+    unavailable: ['product 2'],
+    unknown: [{ productId: '3', need: { supply: { product: { name: 'product 3' } } } }],
     inBasket: ['product 4'],
     unnumbered: ['oats'],
     later: ['rice'],
@@ -150,6 +153,7 @@ describe('the part of the message', () => {
         { need: need('Bread, sliced', 1, 1800), product: product('2', { size: '' }) },
       ],
       unavailable: ['Milk'],
+      unknown: [{ need: need('Tea', 1), productId: '77' }],
       inBasket: ['Bananas, a bag', 'Oats'],
       later: ['Rice'],
       unnumbered: ['Salt'],
@@ -161,6 +165,7 @@ describe('the part of the message', () => {
       '• 1 × Bread, sliced: 18 kr (Test 2, no. 2)',
       'About 54 kr together.',
       'Not at nemlig.com today: Milk',
+      'nemlig.com has no product with this number, ask me to find it: Tea (77)',
       'In the basket already: Bananas, a bag; Oats',
       'Also low, for another time: Rice',
       'No nemlig.com number in your note yet, ask me to find it: Salt',

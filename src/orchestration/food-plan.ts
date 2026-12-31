@@ -337,8 +337,10 @@ export const runFoodPlan = async (ports: FoodPlanPorts): Promise<ScriptOutcome> 
 
 export type Order = {
   readonly recipes: readonly { readonly id: string; readonly portions: number }[];
-  /** Products that belong to no recipe. */
+  /** What comes along, by a name that a wish can leave out. */
   readonly beside: readonly Extra[];
+  /** By number alone. */
+  readonly products: readonly Want[];
   readonly wishes: Wishes;
 };
 
@@ -395,12 +397,12 @@ const putIn = async (
 };
 
 /**
- * Fill the basket so that it has at least what these dishes need. What the user put there stays. Nothing is
+ * Fill the basket so that it has at least what these dishes need and what comes along. What the user put there stays. Nothing is
  * written before every recipe is read, and a repeat adds nothing.
  */
 export const fillBasket = async (
   { history, ...ports }: MealPorts & { readonly history: Pick<DishHistory, 'remember'> },
-  { recipes, beside, wishes }: Order,
+  { recipes, beside, products, wishes }: Order,
 ): Promise<Result<Filled, FillError>> => {
   const today = localDate(ports.now(), BANK_TIME_ZONE);
   return atStore(ports, async (store): Promise<Result<Filled, FillError>> => {
@@ -414,7 +416,7 @@ export const fillBasket = async (
     if (!list.ok) return err({ kind: 'unknown-wish', names: list.error.unknown });
     const before = await store.basket();
     if (!before.ok) return before;
-    const wanted = wantedPacks(list.value, list.value.beside);
+    const wanted = wantedPacks(list.value, products);
     const after = await putIn(store, before.value, wanted);
     if (!after.ok) return after;
     const basket = after.value;
