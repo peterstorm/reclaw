@@ -16,10 +16,10 @@ import {
   makeTelegramUpdateId,
   makeTelegramUserId,
 } from '../core/types.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { AppConfig } from '../infra/config.js';
 import { type Queues, createQueues } from '../infra/queue.js';
 import { createSessionStore } from '../infra/session-store.js';
-import type { TelegramAdapter } from '../infra/telegram.js';
 import { type Workers, createWorkers } from './worker.js';
 
 const makeChatJob = (params: Omit<Parameters<typeof makeChatJobCore>[0], 'conversation'>) =>
@@ -101,17 +101,6 @@ const workerConfig = (redisPort: number): AppConfig => ({
   agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' },
-});
-
-const makeTelegram = (): TelegramAdapter => ({
-  start: vi.fn().mockResolvedValue(undefined),
-  stop: vi.fn().mockResolvedValue(undefined),
-  sendMessage: vi.fn().mockResolvedValue(1),
-  editMessage: vi.fn().mockResolvedValue(undefined),
-  sendChunkedMessage: vi.fn().mockResolvedValue([1]),
-  onMessage: vi.fn(),
-  onStopPressed: vi.fn(),
-  onButtonPressed: vi.fn(),
 });
 
 const closeQueues = async (queues: Queues): Promise<void> => {
@@ -411,7 +400,7 @@ describe('BullMQ runtime with isolated Redis', () => {
     if (!job.ok) throw new Error(job.error);
 
     const config = workerConfig(port);
-    const telegram = makeTelegram();
+    const telegram = fakeTelegram();
     const chatHandler = vi.fn().mockResolvedValue({
       kind: 'failed',
       failure: {
@@ -540,7 +529,7 @@ describe('BullMQ runtime with isolated Redis', () => {
     if (!job.ok) throw new Error(job.error);
 
     const config = workerConfig(port);
-    const telegram = makeTelegram();
+    const telegram = fakeTelegram();
     const chatHandler = vi.fn().mockResolvedValue({
       kind: 'completed',
       response: 'done',

@@ -6,17 +6,34 @@ import { markdownToTelegramHtml } from '../core/markdown-to-telegram.js';
 /** One inline-keyboard button: its label and the callback data a press sends back. */
 export type InlineButton = { readonly text: string; readonly callbackData: string };
 
-export type SendOptions = {
+type TextOptions = {
   readonly html?: boolean;
   readonly plain?: boolean;
   /** No preview card. Telegram fetches a previewed link, which tells its owner it was sent. */
   readonly noPreview?: boolean;
+};
+
+export type MessageOptions = TextOptions & {
   /**
    * One row of inline buttons. On an edit, omitting it removes the keyboard the
    * message had, so a status edit must repeat it and the final edit drops it.
    */
   readonly buttons?: readonly InlineButton[];
 };
+
+/** A message is sent with buttons or as a question: Telegram has none that is both. */
+export type SendOptions =
+  | (MessageOptions & { readonly asks?: never })
+  | (TextOptions & {
+      readonly buttons?: never;
+      /** Opens the user's keyboard for a reply to this message. */
+      readonly asks: {
+        /** The message in the same chat that is asked about; null shows none. */
+        readonly about: number | null;
+        /** Shown where the reply is written. At most 64 characters. */
+        readonly placeholder: string;
+      };
+    });
 
 /** Outbound half of the Telegram adapter: send, edit and chunked send. */
 export type TelegramSender = {
@@ -25,12 +42,12 @@ export type TelegramSender = {
     chatId: number,
     messageId: number,
     text: string,
-    options?: SendOptions,
+    options?: MessageOptions,
   ) => Promise<void>;
   readonly sendChunkedMessage: (
     chatId: number,
     chunks: readonly string[],
-    options?: SendOptions,
+    options?: MessageOptions,
   ) => Promise<readonly number[]>;
 };
 
@@ -47,8 +64,21 @@ function keyboardOf(buttons: readonly InlineButton[] | undefined) {
       };
 }
 
-/** What `options` add to a send or an edit besides the text itself. */
-function extrasOf(options: SendOptions | undefined) {
+/** What makes a message a question; nothing when it is none. */
+function questionOf(asks: SendOptions['asks']) {
+  if (asks === undefined) return {};
+  const { about, placeholder } = asks;
+  return {
+    reply_markup: { force_reply: true as const, input_field_placeholder: placeholder },
+    // The user can have deleted the message that is asked about.
+    ...(about === null
+      ? {}
+      : { reply_parameters: { message_id: about, allow_sending_without_reply: true } }),
+  };
+}
+
+/** What `options` add to a send or an edit besides the text itself, and besides a question. */
+function extrasOf(options: MessageOptions | undefined) {
   return {
     ...keyboardOf(options?.buttons),
     ...(options?.noPreview ? { link_preview_options: { is_disabled: true } } : {}),
@@ -135,7 +165,7 @@ async function sendMessage(
   text: string,
   options?: SendOptions,
 ): Promise<number> {
-  const extras = extrasOf(options);
+  const extras = { ...extrasOf(options), ...questionOf(options?.asks) };
   const sendPlain = async (): Promise<number> => {
     const sent = await withRateLimitRetry('sendMessage', () =>
       api.sendMessage(chatId, text, extras),
@@ -168,7 +198,7 @@ async function editMessage(
   chatId: number,
   messageId: number,
   text: string,
-  options?: SendOptions,
+  options?: MessageOptions,
 ): Promise<void> {
   const extras = extrasOf(options);
   const editPlain = () =>
@@ -206,7 +236,7 @@ async function sendChunkedMessage(
   api: SendApi,
   chatId: number,
   chunks: readonly string[],
-  options?: SendOptions,
+  options?: MessageOptions,
 ): Promise<readonly number[]> {
   const messageIds: number[] = [];
   for (let i = 0; i < chunks.length; i++) {

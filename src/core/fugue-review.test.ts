@@ -7,11 +7,13 @@ import {
   type ShownReview,
   decidedText,
   fugueAccessSchema,
+  isAbout,
   outputText,
   parseReviewPress,
   parseShownReview,
   planRound,
   progressOf,
+  replyMeaning,
   reviewCallbackData,
   reviewText,
   reviewTokenFrom,
@@ -49,6 +51,7 @@ const shownReview = (over: Partial<ShownReview> = {}): ShownReview => ({
   whole: true,
   state: WAITING,
   messages: [],
+  questions: [],
   alarmed: [],
   ...over,
 });
@@ -177,6 +180,35 @@ describe('the buttons', () => {
   });
 });
 
+describe('what a reply means', () => {
+  it.each(['yes', 'Yes!', ' OK. ', 'go  ahead', 'LGTM', '👍', '👍🏽', 'Ja'])(
+    '%j is no reason to reject',
+    (said) => {
+      expect(replyMeaning(said)).toEqual({ kind: 'yes' });
+    },
+  );
+
+  it.each(['/stop', ' /new'])('%j is a command', (said) => {
+    expect(replyMeaning(said)).toEqual({ kind: 'command' });
+  });
+
+  it.each(['no', 'drop it', 'ok, but the title is wrong', 'yes and no', '.'])(
+    '%j rejects, in those words',
+    (said) => {
+      expect(replyMeaning(said)).toEqual({ kind: 'reject', reason: said });
+    },
+  );
+
+  it('loses nothing of a reason but the space around it', () => {
+    fc.assert(
+      fc.property(fc.string({ unit: 'grapheme', minLength: 1 }), (said) => {
+        const meaning = replyMeaning(said);
+        if (meaning.kind === 'reject') expect(meaning.reason).toBe(said.trim());
+      }),
+    );
+  });
+});
+
 describe('a stored review', () => {
   it('comes back as it was stored', () => {
     const messageId = fc.option(fc.nat());
@@ -187,6 +219,7 @@ describe('a stored review', () => {
           state,
           whole: fc.boolean(),
           messages: fc.array(fc.record({ chatId: fc.integer(), messageId })),
+          questions: fc.array(fc.record({ chatId: fc.integer(), messageId: fc.nat() })),
           alarmed: fc.array(fc.integer()),
         }),
         (over) => {
@@ -195,6 +228,26 @@ describe('a stored review', () => {
         },
       ),
     );
+  });
+
+  it('is read when it was stored before a question was asked about one', () => {
+    const { questions, ...before } = shownReview();
+    expect(parseShownReview(before)).toEqual({ ...before, questions: [] });
+  });
+
+  it('is what a message is about that shows it or asks about it, in that chat alone', () => {
+    const shown = shownReview({
+      messages: [
+        { chatId: 1, messageId: 10 },
+        { chatId: 2, messageId: null },
+      ],
+      questions: [{ chatId: 1, messageId: 12 }],
+    });
+    const all = [1, 2].flatMap((chatId) => [10, 11, 12].map((id) => [chatId, id] as const));
+    expect(all.filter(([chatId, id]) => isAbout(shown, chatId, id))).toEqual([
+      [1, 10],
+      [1, 12],
+    ]);
   });
 
   it('is nothing when it is damaged', () => {

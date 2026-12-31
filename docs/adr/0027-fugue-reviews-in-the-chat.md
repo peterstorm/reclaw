@@ -1,6 +1,6 @@
 # ADR 0027: Fugue Reviews Are Shown in the Chat
 
-- Status: Accepted
+- Status: Accepted. ADR 0031 adds the reason of a rejection
 - Date: 2026-12-30
 - Deciders: Reclaw maintainers
 

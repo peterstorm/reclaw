@@ -499,6 +499,7 @@ async function fugueReviewsIn(
     timeZone: config.timezone,
   });
   telegram.onButtonPressed(reviews.press);
+  telegram.onReply(reviews.reply);
   console.info(`[main] Fugue reviews: on (${fugue.access.url})`);
   return reviews;
 }

@@ -13,6 +13,7 @@ import {
   skillRegistryFromList,
 } from '../core/types.js';
 import { fakeQueueOperations } from '../infra/__fixtures__/queue-operations.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { NotebookLMAdapter } from '../infra/notebooklm-client.js';
 import type { Queues } from '../infra/queue.js';
 import type { QuotaTracker } from '../infra/quota-tracker.js';
@@ -33,16 +34,8 @@ const makeMsg = (overrides: Partial<IncomingMessage> = {}): IncomingMessage => (
   ...overrides,
 });
 
-const makeTelegram = (): TelegramAdapter => ({
-  start: vi.fn().mockResolvedValue(undefined),
-  stop: vi.fn().mockResolvedValue(undefined),
-  sendMessage: vi.fn().mockResolvedValue(1),
-  editMessage: vi.fn().mockResolvedValue(undefined),
-  sendChunkedMessage: vi.fn().mockResolvedValue([]),
-  onMessage: vi.fn(),
-  onStopPressed: vi.fn(),
-  onButtonPressed: vi.fn(),
-});
+const makeTelegram = (): TelegramAdapter =>
+  fakeTelegram({ sendChunkedMessage: vi.fn().mockResolvedValue([]) });
 
 const makeSessionStore = (): SessionStore & {
   getCurrent: ReturnType<typeof vi.fn>;

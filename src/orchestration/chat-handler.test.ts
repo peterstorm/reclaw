@@ -22,6 +22,7 @@ import {
   makeAgentSessionId,
 } from '../core/types.js';
 import { makeAppConfig as makeConfig } from '../infra/__fixtures__/app-config.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type {
   AgentOptions,
   AgentResult,
@@ -53,16 +54,11 @@ const makeChatJob = (overrides: Partial<ChatJob> = {}): ChatJob => ({
   ...overrides,
 });
 
-const makeTelegram = (): TelegramAdapter => ({
-  start: vi.fn().mockResolvedValue(undefined),
-  stop: vi.fn().mockResolvedValue(undefined),
-  sendMessage: vi.fn().mockResolvedValue(42),
-  editMessage: vi.fn().mockResolvedValue(undefined),
-  sendChunkedMessage: vi.fn().mockResolvedValue([42]),
-  onMessage: vi.fn(),
-  onStopPressed: vi.fn(),
-  onButtonPressed: vi.fn(),
-});
+const makeTelegram = (): TelegramAdapter =>
+  fakeTelegram({
+    sendMessage: vi.fn().mockResolvedValue(42),
+    sendChunkedMessage: vi.fn().mockResolvedValue([42]),
+  });
 
 const makeSessionStore = (): SessionStore & {
   getCurrent: ReturnType<typeof vi.fn>;

@@ -19,6 +19,7 @@ import type {
   ConversationRevision,
 } from '../core/types.js';
 import { makeAppConfig as makeConfig } from '../infra/__fixtures__/app-config.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { AgentResult } from '../infra/agent-backends/index.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
@@ -71,19 +72,13 @@ const makeRegistry = (skills: SkillConfig[] = [makeSkillConfig()]): SkillRegistr
 let nextMsgId = 500;
 const makeTelegram = (): TelegramAdapter => {
   nextMsgId = 500;
-  return {
-    start: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn().mockResolvedValue(undefined),
+  return fakeTelegram({
     sendMessage: vi.fn().mockImplementation(() => Promise.resolve(nextMsgId++)),
-    editMessage: vi.fn().mockResolvedValue(undefined),
     sendChunkedMessage: vi.fn().mockImplementation((_chatId: number, chunks: readonly string[]) => {
       const ids = chunks.map(() => nextMsgId++);
       return Promise.resolve(ids);
     }),
-    onMessage: vi.fn(),
-    onStopPressed: vi.fn(),
-    onButtonPressed: vi.fn(),
-  };
+  });
 };
 
 const makeSessionStore = (): SessionStore & {

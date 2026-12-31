@@ -3,6 +3,7 @@
 // The only code that talks to Fugue. It reads reviews and the state of a run, and
 // sends decisions; no other call exists. A failure never carries the token or an output.
 
+import { match } from 'ts-pattern';
 import { z } from 'zod';
 import {
   type Decision,
@@ -67,9 +68,16 @@ const reviewsSchema = z.object({ reviews: z.array(openReviewSchema) });
 /** `duplicate`: Fugue already had this decision from this token. */
 const takenSchema = z.object({ outcome: z.enum(['accepted', 'duplicate']) });
 
-const REJECT_REASON = 'Rejected in Telegram';
+/** Fugue wants a reason. Whoever started the run reads this one. */
+const NO_REASON = 'no reason given';
 const bodyOf = (decision: Decision) =>
-  decision === 'reject' ? { decision, reason: REJECT_REASON } : { decision };
+  match(decision)
+    .with({ kind: 'approve' }, ({ kind }) => ({ decision: kind }))
+    .with({ kind: 'reject' }, ({ kind, reason }) => ({
+      decision: kind,
+      reason: reason ?? NO_REASON,
+    }))
+    .exhaustive();
 
 const pathOf = (runId: string): string => `/runs/${encodeURIComponent(runId)}`;
 

@@ -27,6 +27,7 @@ const review: ShownReview = {
   state: { phase: 'waiting' },
   alarmed: [],
   messages: [{ chatId: 7, messageId: 8 }],
+  questions: [],
 };
 const APPROVED: ShownReview = { ...review, state: { phase: 'approved', said: null } };
 

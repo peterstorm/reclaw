@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Fugue, fugueAccessSchema } from '../core/fugue-review.js';
+import { type Decision, type Fugue, fugueAccessSchema } from '../core/fugue-review.js';
 import { createFugueClient } from './fugue-client.js';
 
 const TOKEN = 'fgt_invented-token';
@@ -15,13 +15,14 @@ const clientAnswered = (status: number, body: unknown) => {
   });
   return { fugue, requests };
 };
+const APPROVE: Decision = { kind: 'approve' };
 const data = (value: unknown) => ({ ok: true, data: value });
 
 const calls: readonly [string, (fugue: Fugue) => Promise<unknown>][] = [
   ['openReviews', (fugue) => fugue.openReviews()],
   ['review', (fugue) => fugue.review('run-1')],
   ['run', (fugue) => fugue.run('run-1')],
-  ['decide', (fugue) => fugue.decide(GATE, 'approve')],
+  ['decide', (fugue) => fugue.decide(GATE, APPROVE)],
 ];
 
 describe('createFugueClient', () => {
@@ -47,15 +48,21 @@ describe('createFugueClient', () => {
       200,
       data({ status: 'resuming', outcome: 'accepted' }),
     );
-    expect(await fugue.decide(GATE, 'approve')).toEqual({ ok: true, value: 'taken' });
-    expect(await fugue.decide(GATE, 'reject')).toEqual({ ok: true, value: 'taken' });
+    expect(await fugue.decide(GATE, APPROVE)).toEqual({ ok: true, value: 'taken' });
+    for (const reason of ['The title is wrong', null]) {
+      expect(await fugue.decide(GATE, { kind: 'reject', reason })).toEqual({
+        ok: true,
+        value: 'taken',
+      });
+    }
     expect(requests.map(({ url }) => url)).toEqual(
-      Array(2).fill('https://fugue.example/runs/run%2F1/approve'),
+      Array(3).fill('https://fugue.example/runs/run%2F1/approve'),
     );
     const gate = { nodeId: 'review', opening: 'opening-1' };
     expect(requests.map(({ init }) => JSON.parse(String(init?.body)))).toEqual([
       { decision: 'approve', ...gate },
-      { decision: 'reject', reason: 'Rejected in Telegram', ...gate },
+      { decision: 'reject', reason: 'The title is wrong', ...gate },
+      { decision: 'reject', reason: 'no reason given', ...gate },
     ]);
   });
 
@@ -73,7 +80,7 @@ describe('createFugueClient', () => {
     const over = [answered(409, 'run-not-suspended'), answered(404, 'run-not-found')];
     for (const fugue of over) {
       expect(await fugue.review('r')).toEqual({ ok: true, value: null });
-      expect(await fugue.decide(GATE, 'approve')).toEqual({ ok: true, value: 'over' });
+      expect(await fugue.decide(GATE, APPROVE)).toEqual({ ok: true, value: 'over' });
     }
     expect(await answered(404, 'run-not-found').run('r')).toEqual({
       ok: true,
@@ -83,7 +90,7 @@ describe('createFugueClient', () => {
 
   it('a decision that Fugue already had from us is taken', async () => {
     const { fugue } = clientAnswered(200, data({ outcome: 'duplicate' }));
-    expect(await fugue.decide(GATE, 'approve')).toEqual({ ok: true, value: 'taken' });
+    expect(await fugue.decide(GATE, APPROVE)).toEqual({ ok: true, value: 'taken' });
   });
 
   it.each(calls)(

@@ -6,6 +6,7 @@ import type { PdfTextExtractor } from './pdf-text.js';
 import {
   type IncomingHandler,
   type IngressLifecycle,
+  type ReplyHandler,
   type TelegramIncomingDisposition,
   type TelegramIncomingMessage,
   createIngressGate,
@@ -13,6 +14,7 @@ import {
 } from './telegram-ingress.js';
 import {
   type InlineButton,
+  type MessageOptions,
   type SendOptions,
   type TelegramSender,
   createTelegramSender,
@@ -20,7 +22,13 @@ import {
 import { DEFAULT_ATTACHMENT_DIR } from './telegram-spool.js';
 
 // The adapter's public surface: callers import every Telegram type and helper from here.
-export type { InlineButton, SendOptions, TelegramIncomingDisposition, TelegramIncomingMessage };
+export type {
+  InlineButton,
+  MessageOptions,
+  SendOptions,
+  TelegramIncomingDisposition,
+  TelegramIncomingMessage,
+};
 export { DEFAULT_ATTACHMENT_DIR, splitMessage };
 export { removeSpooledFile } from './telegram-spool.js';
 
@@ -34,6 +42,8 @@ export type TelegramAdapter = TelegramSender & {
   readonly onStopPressed: (handler: StopPressHandler) => void;
   /** Receive the user's presses of every other button (one handler; a later call replaces it). */
   readonly onButtonPressed: (handler: ButtonPressHandler) => void;
+  /** Receive the user's replies in text before the message handler does (one handler; a later call replaces it). */
+  readonly onReply: (handler: ReplyHandler) => void;
 };
 
 /** End turn `turnId` in `chatId`; false when no such turn is running (it already finished). */
@@ -114,6 +124,7 @@ export function createTelegramAdapter(config: {
   const sender = createTelegramSender(bot.api);
   let onStopPressed: StopPressHandler = () => false;
   let onButtonPressed: ButtonPressHandler = async () => undefined;
+  let onReply: ReplyHandler = async () => undefined;
 
   // grammY otherwise considers a middleware error handled and advances its
   // getUpdates offset. Rethrowing stops polling before the failed update is
@@ -134,6 +145,7 @@ export function createTelegramAdapter(config: {
     sendMessage: sender.sendMessage,
     stopTurn: (chatId, turnId) => onStopPressed(chatId, turnId),
     pressButton: (chatId, data) => onButtonPressed(chatId, data),
+    takeReply: (chatId, to, said) => onReply(chatId, to, said),
   });
 
   return {
@@ -145,6 +157,9 @@ export function createTelegramAdapter(config: {
     },
     onButtonPressed: (handler) => {
       onButtonPressed = handler;
+    },
+    onReply: (handler) => {
+      onReply = handler;
     },
   };
 }

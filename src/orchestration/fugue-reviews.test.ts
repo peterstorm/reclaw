@@ -6,6 +6,7 @@ import {
   type FugueFailure,
   type RunState,
   type ShownReview,
+  WHY_QUESTION,
   parseShownReview,
   reviewTokenFrom,
   serializeShownReview,
@@ -16,11 +17,15 @@ import {
   ALL_SHOWN,
   NOT_ALL_SHOWN,
   NOT_SHOWN,
-  NOT_WORKED,
-  NO_ANSWER,
+  PRESS_APPROVE,
+  QUESTION_OVER,
+  REJECTED_WITH_REASON,
   REVIEW_OVER,
+  SAY_WHY,
   createFugueReviews,
-  refusedToast,
+  noAnswer,
+  notWorked,
+  refusedBy,
 } from './fugue-reviews.js';
 
 const CHAT = 700;
@@ -92,7 +97,13 @@ function fakeFugue() {
   };
 }
 
-type Message = { chatId: number; text: string; buttons: readonly string[] };
+type Message = {
+  chatId: number;
+  text: string;
+  buttons: readonly string[];
+  /** The message it asks about; undefined when it asks nothing. */
+  asksAbout: number | null | undefined;
+};
 
 /** A chat as the user sees it. `fails` is thrown by every call while it is set, or only by those to the chat `failsIn`. */
 function fakeTelegram() {
@@ -105,7 +116,8 @@ function fakeTelegram() {
     expect(options).toMatchObject({ plain: true, noPreview: true });
     const isIn = mode.failsIn === undefined || mode.failsIn === chatId;
     if (mode.fails !== undefined && isIn) throw mode.fails;
-    return { chatId, text, buttons: options?.buttons?.map((b) => b.callbackData) ?? [] };
+    const buttons = options?.buttons?.map((b) => b.callbackData) ?? [];
+    return { chatId, text, buttons, asksAbout: options?.asks?.about };
   };
   const telegram: TelegramSender = {
     sendMessage: async (chatId, text, options) => messages.push(show(chatId, text, options)),
@@ -158,8 +170,14 @@ const setup = (chatIds: readonly number[] = [CHAT]) => {
     });
   const button = (action: string, at = 0): string =>
     chat.messages[at]?.buttons.find((data) => data.startsWith(`fugue:${action}:`)) ?? 'none';
-  return { host, chat, store, start, button, ...start() };
+  /** The message as a reply to it names it; the last one without `at`. */
+  const message = (at = chat.messages.length - 1) => ({
+    messageId: at + 1,
+    text: chat.messages[at]?.text,
+  });
+  return { host, chat, store, start, button, message, ...start() };
 };
+const APPROVE: Decision = { kind: 'approve' };
 
 describe('the Fugue reviews in the chat', () => {
   beforeEach(() => {
@@ -181,25 +199,30 @@ describe('the Fugue reviews in the chat', () => {
     expect(chat.messages[0]?.buttons).toHaveLength(2);
   });
 
-  it.each<[Decision, string, RunState, string]>([
-    ['approve', 'Approved.', { kind: 'completed' }, '✅ Approved. The run has finished.'],
-    ['reject', 'Rejected.', { kind: 'rejected' }, '❌ Rejected. The run has ended.'],
+  it.each<[Decision, readonly string[], RunState, string]>([
+    [APPROVE, ['Approved.'], { kind: 'completed' }, '✅ Approved. The run has finished.'],
+    [
+      { kind: 'reject', reason: null },
+      [SAY_WHY, 'Rejected.'],
+      { kind: 'rejected' },
+      '❌ Rejected. The run has ended.',
+    ],
   ])(
-    'sends %s to Fugue, drops the buttons, and says how it ended',
-    async (decision, toast, end, said) => {
+    'sends %j to Fugue, drops the buttons, and says how it ended',
+    async (decision, toasts, end, said) => {
       const { host, chat, store, round, press, button } = setup();
       host.ask('run-1');
       await round();
-      const data = button(decision);
-      expect(await press(CHAT, data)).toBe(toast);
-      expect(host.gate('run-1')?.decisions).toMatchObject([{ decision }]);
+      const data = button(decision.kind);
+      for (const toast of toasts) expect(await press(CHAT, data)).toBe(toast);
+      expect(host.gate('run-1')?.decisions).toEqual([{ opening: 'opening-1', decision }]);
       expect(chat.messages[0]).toMatchObject({ buttons: [] });
-      expect(chat.messages[0]?.text).toContain(`${toast.slice(0, -1)}. The run goes on.`);
+      expect(chat.messages[0]?.text).toContain(`${toasts.at(-1)} The run goes on.`);
       expect(await press(CHAT, data)).toBe(REVIEW_OVER);
 
       host.becomes('run-1', end);
       await round();
-      expect(chat.messages).toHaveLength(1);
+      expect(chat.messages).toHaveLength(toasts.length);
       expect(chat.messages[0]?.text.startsWith(said)).toBe(true);
       expect(chat.messages[0]?.text).toContain('Dear reader');
       expect(store.reviews.size).toBe(0);
@@ -283,7 +306,7 @@ describe('the Fugue reviews in the chat', () => {
     host.mode.down = true;
     await round();
     await round();
-    expect(await press(CHAT, button('approve'))).toBe(NO_ANSWER);
+    expect(await press(CHAT, button('approve'))).toBe(noAnswer('press'));
     expect(chat.messages[0]?.buttons).toHaveLength(2);
     const warned = vi.mocked(console.warn).mock.calls.flat();
     expect(warned.filter((line) => String(line).includes('the list'))).toHaveLength(1);
@@ -317,11 +340,113 @@ describe('the Fugue reviews in the chat', () => {
     const { host, round, press, button } = setup();
     host.ask('run-1');
     await round();
+    await press(CHAT, button('reject'));
     const toasts = await Promise.all(
       ['approve', 'reject'].map((action) => press(CHAT, button(action))),
     );
     expect(toasts).toEqual(['Approved.', REVIEW_OVER]);
-    expect(host.gate('run-1')?.decisions).toMatchObject([{ decision: 'approve' }]);
+    expect(host.gate('run-1')?.decisions).toMatchObject([{ decision: APPROVE }]);
+  });
+
+  describe('Reject asks why', () => {
+    const REASON = 'The title is wrong.\nAnd so is the date.';
+    const rejected = { opening: 'opening-1', decision: { kind: 'reject', reason: REASON } };
+    /** A review that waits, after a press of Reject. */
+    const asked = async () => {
+      const all = setup();
+      all.host.ask('run-1');
+      await all.round();
+      expect(await all.press(CHAT, all.button('reject'))).toBe(SAY_WHY);
+      return all;
+    };
+
+    it('and decides nothing until it is told, also after a restart', async () => {
+      const { host, chat, start, message } = await asked();
+      expect(chat.messages[1]).toMatchObject({ text: WHY_QUESTION, asksAbout: 1 });
+      expect(chat.messages[0]?.buttons).toHaveLength(2);
+      expect(host.gate('run-1')?.decisions).toEqual([]);
+      const again = start();
+      await again.round();
+      expect(await again.reply(CHAT, message(), REASON)).toBe(REJECTED_WITH_REASON);
+      expect(host.gate('run-1')?.decisions).toEqual([rejected]);
+      expect(chat.messages[0]?.text).toContain('❌ Rejected. The run goes on.');
+    });
+
+    it('but takes a reply to the review itself without asking', async () => {
+      const { host, round, reply, message } = setup();
+      host.ask('run-1');
+      await round();
+      expect(await reply(CHAT, message(), REASON)).toBe(REJECTED_WITH_REASON);
+      expect(host.gate('run-1')?.decisions).toEqual([rejected]);
+      expect(await reply(CHAT, message(), REASON)).toBe(REVIEW_OVER);
+      expect(host.gate('run-1')?.decisions).toHaveLength(1);
+    });
+
+    it('once in each chat, and can still be approved', async () => {
+      const { host, chat, round, press, button } = setup([CHAT, 800]);
+      host.ask('run-1');
+      await round();
+      expect(await press(CHAT, button('reject'))).toBe(SAY_WHY);
+      expect(await press(800, button('reject'))).toBe(SAY_WHY);
+      expect(chat.messages.map(({ chatId, asksAbout }) => [chatId, asksAbout])).toEqual([
+        [CHAT, undefined],
+        [800, undefined],
+        [CHAT, 1],
+        [800, 2],
+      ]);
+      expect(await press(CHAT, button('approve'))).toBe('Approved.');
+      expect(host.gate('run-1')?.decisions).toMatchObject([{ decision: APPROVE }]);
+    });
+
+    it('and takes no yes for a reason', async () => {
+      const { host, reply, message } = await asked();
+      expect(await reply(CHAT, message(0), 'Yes!')).toBe(PRESS_APPROVE);
+      expect(await reply(CHAT, message(1), 'ok')).toBe(PRESS_APPROVE);
+      expect(host.gate('run-1')?.open).toBe(true);
+    });
+
+    it('and keeps a late reason from the agents, also when nothing is stored any more', async () => {
+      const { host, store, round, reply, message } = await asked();
+      host.becomes('run-1', { kind: 'expired' });
+      await round();
+      expect(store.reviews.size).toBe(0);
+      expect(await reply(CHAT, message(1), REASON)).toBe(QUESTION_OVER);
+    });
+
+    it('and leaves a reply to any other message, and a command, to others', async () => {
+      const { reply, message } = await asked();
+      expect(await reply(CHAT, { messageId: 99, text: 'Good morning' }, REASON)).toBeUndefined();
+      expect(await reply(CHAT, { messageId: 99, text: undefined }, REASON)).toBeUndefined();
+      expect(await reply(800, { messageId: 1, text: 'Theirs' }, REASON)).toBeUndefined();
+      expect(await reply(CHAT, message(), '/stop')).toBeUndefined();
+    });
+
+    it('and asks again when the question could not be sent', async () => {
+      const { host, chat, round, press, button } = setup();
+      host.ask('run-1');
+      await round();
+      chat.mode.fails = NETWORK;
+      expect(await press(CHAT, button('reject'))).toBe(notWorked('press'));
+      chat.mode.fails = undefined;
+      expect(await press(CHAT, button('reject'))).toBe(SAY_WHY);
+      expect(host.gate('run-1')?.decisions).toEqual([]);
+    });
+
+    it('and says when a reply did not work, in words that fit a reply', async () => {
+      const { host, store, reply, message } = await asked();
+      host.mode.down = true;
+      expect(await reply(CHAT, message(), REASON)).toBe(noAnswer('reply'));
+      host.mode.down = false;
+      vi.spyOn(host.fugue, 'decide').mockResolvedValueOnce(
+        err({ kind: 'refused', status: 401, detail: 'unauthorized' }),
+      );
+      expect(await reply(CHAT, message(), REASON)).toBe(refusedBy(401, 'reply'));
+      vi.spyOn(store.shown, 'find').mockRejectedValueOnce(new Error('no Redis'));
+      expect(await reply(CHAT, message(), REASON)).toBe(notWorked('reply'));
+      vi.spyOn(store.shown, 'all').mockRejectedValueOnce(new Error('no Redis'));
+      await expect(reply(CHAT, message(), REASON)).rejects.toThrow('no Redis');
+      expect(await reply(CHAT, message(), REASON)).toBe(REJECTED_WITH_REASON);
+    });
   });
 
   it('leaves a button that is not its own to others', async () => {
@@ -360,6 +485,9 @@ describe('the Fugue reviews in the chat', () => {
       const show = button('show');
       host.mode.down = true;
       expect(await press(CHAT, show)).toBe(NOT_SHOWN);
+      expect(console.warn).toHaveBeenCalledWith(
+        expect.stringContaining('“show” for run run-1 did not work'),
+      );
       host.mode.down = false;
       host.ask('run-1', 'another');
       expect(await press(CHAT, show)).toBe(REVIEW_OVER);
@@ -393,7 +521,7 @@ describe('the Fugue reviews in the chat', () => {
       chat.mode.fails = undefined;
       await round();
       expect(chat.messages.map(({ chatId }) => chatId)).toEqual([CHAT, 800]);
-      await press(CHAT, button('reject'));
+      await press(CHAT, button('approve'));
       expect(chat.messages.map(({ buttons }) => buttons.length)).toEqual([0, 0]);
     });
 
@@ -485,12 +613,15 @@ describe('the Fugue reviews in the chat', () => {
 
   describe('a press that does not work', () => {
     it.each<[FugueFailure, string]>([
-      [DOWN, NO_ANSWER],
-      [{ kind: 'refused', status: 401, detail: 'unauthorized' }, refusedToast(401)],
-      [{ kind: 'refused', status: 302, detail: 'not an answer of Fugue' }, refusedToast(302)],
-      [{ kind: 'refused', status: 429, detail: 'too-many-requests' }, NO_ANSWER],
-      [{ kind: 'refused', status: 500, detail: 'internal' }, NO_ANSWER],
-      [{ kind: 'refused', status: 200, detail: 'an answer that reclaw cannot read' }, NO_ANSWER],
+      [DOWN, noAnswer('press')],
+      [{ kind: 'refused', status: 401, detail: 'unauthorized' }, refusedBy(401, 'press')],
+      [{ kind: 'refused', status: 302, detail: 'not an answer of Fugue' }, refusedBy(302, 'press')],
+      [{ kind: 'refused', status: 429, detail: 'too-many-requests' }, noAnswer('press')],
+      [{ kind: 'refused', status: 500, detail: 'internal' }, noAnswer('press')],
+      [
+        { kind: 'refused', status: 200, detail: 'an answer that reclaw cannot read' },
+        noAnswer('press'),
+      ],
     ])('%j is answered “%s”, and logged each time', async (failure, toast) => {
       const { host, round, press, button } = setup();
       host.ask('run-1');
@@ -508,7 +639,7 @@ describe('the Fugue reviews in the chat', () => {
       chat.mode.fails = NETWORK;
       expect(await press(CHAT, button('show'))).toBe(NOT_SHOWN);
       vi.spyOn(store.shown, 'find').mockRejectedValue(new Error('no Redis'));
-      expect(await press(CHAT, button('approve'))).toBe(NOT_WORKED);
+      expect(await press(CHAT, button('approve'))).toBe(notWorked('press'));
       expect(vi.mocked(console.warn).mock.calls).toEqual([
         ['[fugue-reviews] “show” did not work: network'],
         ['[fugue-reviews] “approve” did not work: no Redis'],
@@ -519,7 +650,7 @@ describe('the Fugue reviews in the chat', () => {
 
   it('whatever happens, each review is decided at most once, and its messages end up true', async () => {
     const step = fc.constantFrom(
-      ...(['ask', 'ask-again', 'round', 'approve', 'reject', 'restart'] as const),
+      ...(['ask', 'ask-again', 'round', 'approve', 'reject', 'reply', 'restart'] as const),
       ...(['finish', 'expire', 'fail'] as const),
       ...(['fugue-down', 'fugue-loses', 'fugue-up'] as const),
       ...(['telegram-down', 'chat-down', 'telegram-up'] as const),
@@ -541,6 +672,11 @@ describe('the Fugue reviews in the chat', () => {
           round: () => reviews.round(),
           approve: () => reviews.press(CHAT, lastButton('approve')),
           reject: () => reviews.press(CHAT, lastButton('reject')),
+          reply: () => {
+            const last = chat.messages.findLastIndex(({ chatId }) => chatId === CHAT);
+            const to = { messageId: last + 1, text: chat.messages[last]?.text };
+            return reviews.reply(CHAT, to, 'because');
+          },
           restart: () => {
             reviews = start();
           },
@@ -571,8 +707,8 @@ describe('the Fugue reviews in the chat', () => {
           );
           for (const { text } of about) {
             const its = taken.find(({ opening }) => text.includes(`about ${opening}.`));
-            if (text.includes('Approved.')) expect(its?.decision).toBe('approve');
-            if (text.includes('Rejected.')) expect(its?.decision).toBe('reject');
+            if (text.includes('Approved.')) expect(its?.decision.kind).toBe('approve');
+            if (text.includes('Rejected.')) expect(its?.decision.kind).toBe('reject');
           }
         }
         act.finish();

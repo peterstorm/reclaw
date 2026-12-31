@@ -2,7 +2,7 @@ import { match } from 'ts-pattern';
 import { type DeliveryJob, type TelegramMessageFormat, commitParamsOf } from '../core/activity.js';
 import type { MessageConversationReference } from '../core/session.js';
 import type { SessionStore } from '../infra/session-store.js';
-import type { SendOptions, TelegramAdapter } from '../infra/telegram.js';
+import type { MessageOptions, TelegramAdapter } from '../infra/telegram.js';
 
 export type DeliveryDeps = {
   readonly telegram: TelegramAdapter;
@@ -12,7 +12,7 @@ export type DeliveryDeps = {
   readonly removeFile: (path: string) => Promise<void>;
 };
 
-function telegramOptions(format: TelegramMessageFormat): SendOptions | undefined {
+function telegramOptions(format: TelegramMessageFormat): MessageOptions | undefined {
   return format === 'html' ? { html: true } : format === 'plain' ? { plain: true } : undefined;
 }
 

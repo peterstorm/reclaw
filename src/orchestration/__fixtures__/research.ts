@@ -7,10 +7,10 @@
 
 import { vi } from 'vitest';
 import type { ChatResponse, SourceMeta, WebSource } from '../../core/research-types.js';
+import { fakeTelegram } from '../../infra/__fixtures__/telegram.js';
 import type { NotebookLMAdapter } from '../../infra/notebooklm-client.js';
 import type { QuotaTracker } from '../../infra/quota-tracker.js';
 import type { ResearchLLMAdapter } from '../../infra/research-llm-client.js';
-import type { TelegramAdapter } from '../../infra/telegram.js';
 import type { VaultWriterAdapter } from '../../infra/vault-writer.js';
 import type { ResearchDeps } from '../research-states.js';
 
@@ -82,17 +82,6 @@ const fakeVaultWriter = (): VaultWriterAdapter => ({
     .fn()
     .mockResolvedValue({ ok: true, value: '/vault/research/runs/ai-agents/_emergency.md' }),
   appendToNote: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
-});
-
-const fakeTelegram = (): TelegramAdapter => ({
-  start: vi.fn().mockResolvedValue(undefined),
-  stop: vi.fn().mockResolvedValue(undefined),
-  sendMessage: vi.fn().mockResolvedValue(1),
-  editMessage: vi.fn().mockResolvedValue(undefined),
-  sendChunkedMessage: vi.fn().mockResolvedValue([1]),
-  onMessage: vi.fn(),
-  onStopPressed: vi.fn(),
-  onButtonPressed: vi.fn(),
 });
 
 const fakeQuotaTracker = (): QuotaTracker => ({

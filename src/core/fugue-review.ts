@@ -103,7 +103,10 @@ export const describeFugueFailure = (failure: FugueFailure): string =>
     .with({ kind: 'refused' }, ({ status, detail }) => `Fugue answered ${status}: ${detail}`)
     .exhaustive();
 
-export type Decision = 'approve' | 'reject';
+export type Decision =
+  | { readonly kind: 'approve' }
+  /** `reason`: what the user wrote; null when they did not say. */
+  | { readonly kind: 'reject'; readonly reason: string | null };
 
 /** Fugue, as the holder of one team's token reaches it. */
 export type Fugue = {
@@ -135,7 +138,7 @@ export function reviewTokenFrom(random: string): ReviewToken {
   return reviewTokenSchema.parse(random);
 }
 
-export type ReviewAction = Decision | 'show';
+export type ReviewAction = Decision['kind'] | 'show';
 export type ReviewPress = { readonly action: ReviewAction; readonly token: ReviewToken };
 
 const pressSchema = z.tuple([
@@ -152,6 +155,37 @@ export function parseReviewPress(data: string): ReviewPress | null {
   const parsed = pressSchema.safeParse(data.split(':'));
   // unread-failure: other features have buttons too
   return parsed.success ? { action: parsed.data[1], token: parsed.data[2] } : null;
+}
+
+// ─── A reply ──────────────────────────────────────────────────────────────────
+
+/** What a press of Reject sends. A reply to it is known by this text when nothing is stored about it any more. */
+export const WHY_QUESTION =
+  'What has to change? Write it here: that rejects the review, and whoever started the run can read it.\n' +
+  'To reject it without a reason, press ❌ Reject again.';
+
+export type ReplyMeaning =
+  /** A command to reclaw, whatever it replies to. */
+  | { readonly kind: 'command' }
+  /** Taken for a reason it would do the opposite of what was meant, and words never approve. */
+  | { readonly kind: 'yes' }
+  | { readonly kind: 'reject'; readonly reason: string };
+
+const YES: ReadonlySet<string> = new Set([
+  ...['yes', 'y', 'yep', 'yeah', 'ja', 'ok', 'okay', 'sure', 'fine', 'go', 'go ahead', 'do it'],
+  ...['approve', 'approved', 'merge', 'merge it', 'ship it', 'lgtm', 'looks good', '👍', '✅'],
+]);
+
+/** What a text means that replies to a review, or to the question why it is rejected. */
+export function replyMeaning(said: string): ReplyMeaning {
+  const reason = said.trim();
+  if (reason.startsWith('/')) return { kind: 'command' };
+  const words = reason
+    .toLowerCase()
+    .replace(/\p{Emoji_Modifier}/gu, '')
+    .replace(/[\s.,!]+/g, ' ')
+    .trim();
+  return YES.has(words) ? { kind: 'yes' } : { kind: 'reject', reason };
 }
 
 // ─── The shown review ─────────────────────────────────────────────────────────
@@ -188,6 +222,11 @@ const shownReviewSchema = z
         z.object({ chatId: z.number().int(), messageId: z.number().int().nullable() }).readonly(),
       )
       .readonly(),
+    /** Where it was asked why the review is rejected. One stored before there were such questions has none. */
+    questions: z
+      .array(z.object({ chatId: z.number().int(), messageId: z.number().int() }).readonly())
+      .readonly()
+      .default([]),
     /** The chats that were already told that the run failed. */
     alarmed: z.array(z.number().int()).readonly(),
   })
@@ -204,6 +243,14 @@ export function parseShownReview(raw: unknown): ShownReview | null {
   // unread-failure: `all` of the store reports and drops it, and to `find` it is not there
   return parsed.success ? parsed.data : null;
 }
+
+/** Whether the message shows the review, or asks why it is rejected. */
+export const isAbout = (
+  { messages, questions }: Pick<ShownReview, 'messages' | 'questions'>,
+  chatId: number,
+  messageId: number,
+): boolean =>
+  [...messages, ...questions].some((one) => one.chatId === chatId && one.messageId === messageId);
 
 /** Where the shown reviews are kept, so a restart does not forget one. */
 export type ShownReviews = {

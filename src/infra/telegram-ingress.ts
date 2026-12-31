@@ -95,7 +95,19 @@ export type IngressDeps = {
   readonly stopTurn: (chatId: number, turnId: TurnId) => boolean;
   /** The user pressed another button: the toast that answers it, or undefined when nobody knows the button. */
   readonly pressButton: (chatId: number, data: string) => Promise<string | undefined>;
+  /** Gets every reply in text before the message handler does. */
+  readonly takeReply: ReplyHandler;
 };
+
+/** The message that a text replies to. `text` is undefined for one without, such as a photo. */
+export type RepliedTo = { readonly messageId: number; readonly text: string | undefined };
+
+/** The message that answers a reply; undefined when what was replied to is not the handler's. */
+export type ReplyHandler = (
+  chatId: number,
+  to: RepliedTo,
+  said: string,
+) => Promise<string | undefined>;
 
 type TelegramReplyMessage = {
   readonly message_id: number;
@@ -423,14 +435,32 @@ function routeDocument(deps: IngressDeps, upload: DocumentUpload): Promise<void>
 
 // ─── Per-update handlers ──────────────────────────────────────────────────────
 
-/** FR-001: hand an authorized text message to the handler. */
+/** A failed send is only logged: what it answers was done, and must not be delivered again. */
+async function sendAnswer(deps: IngressDeps, chatId: number, answer: string): Promise<void> {
+  try {
+    await deps.sendMessage(chatId, answer);
+  } catch (err) {
+    console.warn(
+      '[telegram] The answer to a reply was not sent:',
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/** FR-001: hand an authorized text message to the handler, unless it is a reply that was taken. */
 export async function receiveText(deps: IngressDeps, ctx: TextUpdate): Promise<void> {
   const accepted = acceptUpdate(deps, ctx, 'text');
   if (accepted === undefined) return;
   const handler = deps.gate.requireHandler();
-  const message = incomingMessage(accepted, ctx.message.text, ctx.message.reply_to_message, {});
-  await deps.gate.track(accepted.chatId, async () => {
-    await handler(message);
+  const { text, reply_to_message: reply } = ctx.message;
+  const { chatId } = accepted;
+  await deps.gate.track(chatId, async () => {
+    if (reply !== undefined) {
+      const to = { messageId: reply.message_id, text: reply.text };
+      const answer = await deps.takeReply(chatId, to, text);
+      if (answer !== undefined) return sendAnswer(deps, chatId, answer);
+    }
+    await handler(incomingMessage(accepted, text, reply, {}));
   });
 }
 
