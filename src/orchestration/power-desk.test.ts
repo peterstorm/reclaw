@@ -380,9 +380,7 @@ describe('/power off', () => {
 
       expect(state.sshCalls).toBe(0);
       expect(state.relayCalls).toEqual([false]);
-      expect(messages[1]?.text).toBe(
-        formatShutdownResult({ kind: 'off', reading: readingOf(false, 2.5) }),
-      );
+      expect(messages[1]?.text).toBe(formatShutdownResult({ kind: 'relay-opened' }));
       await flush();
     },
   );
@@ -571,6 +569,7 @@ describe('confirmation buttons', () => {
     expect(messages).toHaveLength(33);
 
     expect(await desk.press(CHAT, 'power:cancel:token-0000')).toBe(POWER_CONFIRM_EXPIRED);
+    expect(await desk.press(CHAT, 'power:cancel:token-0001')).toBe(POWER_CANCELLED);
     expect(await desk.press(CHAT, 'power:cancel:token-0032')).toBe(POWER_CANCELLED);
   });
 
@@ -601,7 +600,7 @@ describe('confirmation buttons', () => {
     await desk.handle(CHAT, requestOf('/power off --force'));
     const confirm = buttonWith(messages, 'power:confirm:');
 
-    // Put the machine in standby and start a boot whose second relay close is held open.
+    // Put the machine in standby and start a boot whose relay close (the second setRelay call) is held open.
     state.relayClosed = true;
     state.watts = 2.5;
     state.beforeSetRelay = async (on) => {
@@ -647,6 +646,68 @@ describe('confirmation buttons', () => {
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining('[power] power off failed:'),
     );
+  });
+
+  it('releases the lock and leaves hardware untouched when the confirmation ack fails inside press()', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    let failOn = 2;
+    const { desk, messages } = makeDesk(port, {
+      beforeSend: (call) => {
+        if (call === failOn) throw new Error('telegram ack failed');
+      },
+    });
+
+    await desk.handle(CHAT, requestOf('/power off --force'));
+    const confirm = buttonWith(messages, 'power:confirm:');
+    const toast = await desk.press(CHAT, confirm.callbackData);
+
+    expect(toast).toBe('Could not send acknowledgement; nothing was changed.');
+    expect(state.relayCalls).toEqual([]);
+    expect(state.sshCalls).toBe(0);
+
+    failOn = 0;
+    await desk.handle(CHAT, requestOf('/power status'));
+    expect(messages.at(-1)?.text).toBe(formatStatusMessage(readingOf(true, 237), false));
+  });
+
+  it('returns POWER_BUSY when another command claims the lock while press() awaits readPlug()', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    let releasePressRead: () => void = () => {};
+    const pressReadGate = new Promise<void>((resolve) => {
+      releasePressRead = resolve;
+    });
+    let releaseRelay: () => void = () => {};
+    const relayGate = new Promise<void>((resolve) => {
+      releaseRelay = resolve;
+    });
+    const { desk, messages } = makeDesk(port, {
+      timings: { pollMs: 1_000, bootWaitMs: 3_000 },
+    });
+
+    await desk.handle(CHAT, requestOf('/power off --force'));
+    const confirm = buttonWith(messages, 'power:confirm:');
+
+    // Hold press()'s readPlug (call 2), then let /power on claim inFlight (call 3).
+    state.beforeRead = async (call) => {
+      if (call === 2) await pressReadGate;
+    };
+    const pressing = desk.press(CHAT, confirm.callbackData);
+    await vi.waitFor(() => expect(state.readCalls).toBe(2));
+
+    state.relayClosed = false;
+    state.watts = 0;
+    state.beforeSetRelay = async () => {
+      await relayGate;
+    };
+    await desk.handle(CHAT, requestOf('/power on'));
+    await vi.waitFor(() => expect(state.relayCalls).toEqual([true]));
+
+    releasePressRead();
+    expect(await pressing).toBe(POWER_BUSY);
+    expect(state.relayCalls).toEqual([true]);
+
+    releaseRelay();
+    await flush();
   });
 });
 
@@ -787,7 +848,7 @@ describe('detached delivery failures', () => {
 });
 
 describe('detached off failure recovery', () => {
-  const failures: readonly (readonly [string, (state: FakePortState) => void])[] = [
+  const failures: readonly (readonly [string, (state: FakePortState) => void, string])[] = [
     [
       'relay failure',
       (state) => {
@@ -796,6 +857,7 @@ describe('detached off failure recovery', () => {
         };
         state.relayError = new Error('relay jammed');
       },
+      formatShutdownResult({ kind: 'relay-opened' }),
     ],
     [
       'poll read failure',
@@ -804,35 +866,37 @@ describe('detached off failure recovery', () => {
           state.readError = new Error('plug vanished');
         };
       },
+      formatShutdownResult({ kind: 'off', reading: readingOf(true, 2.5) }),
     ],
   ];
 
-  it.each(failures)('logs, notifies chat, releases the lock after a %s', async (_name, arrange) => {
-    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
-    arrange(state);
-    const { desk, messages } = makeDesk(port);
+  it.each(failures)(
+    'logs, notifies chat, releases the lock after a %s',
+    async (_name, arrange, expectedRecovery) => {
+      const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+      arrange(state);
+      const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, requestOf('/power off'));
-    await vi.waitFor(() => expect(messages).toHaveLength(2));
-    expect(messages[1]?.text).toMatch(
-      /^Workstation power off failed: (relay jammed|plug vanished)$/,
-    );
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('power off failed'));
-    await flush();
+      await desk.handle(CHAT, requestOf('/power off'));
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]?.text).toMatch(
+        /^Workstation power off failed: (relay jammed|plug vanished)$/,
+      );
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('power off failed'));
+      await flush();
 
-    state.relayError = undefined;
-    state.readError = undefined;
-    state.onSsh = () => {
-      state.watts = 2.5;
-    };
-    await desk.handle(CHAT, requestOf('/power off'));
-    await vi.waitFor(() => expect(messages).toHaveLength(4));
-    expect(messages[2]?.text).toBe('Shutting down workstation…');
-    expect(messages[3]?.text).toBe(
-      formatShutdownResult({ kind: 'off', reading: readingOf(true, 2.5) }),
-    );
-    await flush();
-  });
+      state.relayError = undefined;
+      state.readError = undefined;
+      state.onSsh = () => {
+        state.watts = 2.5;
+      };
+      await desk.handle(CHAT, requestOf('/power off'));
+      await vi.waitFor(() => expect(messages).toHaveLength(4));
+      expect(messages[2]?.text).toBe('Shutting down workstation…');
+      expect(messages[3]?.text).toBe(expectedRecovery);
+      await flush();
+    },
+  );
 });
 
 describe('post-readPlug inFlight race', () => {
@@ -1000,9 +1064,7 @@ describe('one power change at a time', () => {
 
     releaseRelay();
     await vi.waitFor(() => expect(messages).toHaveLength(3));
-    expect(messages[2]?.text).toBe(
-      formatShutdownResult({ kind: 'off', reading: readingOf(false, 2.5) }),
-    );
+    expect(messages[2]?.text).toBe(formatShutdownResult({ kind: 'relay-opened' }));
     await flush();
   });
 });

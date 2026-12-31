@@ -31,6 +31,32 @@ export type PowerTimings = Readonly<{
   pollMs: number;
 }>;
 
+const positiveMilliseconds = (name: string, value: number): number => {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(
+      `Power timing ${name} must be a finite number greater than 0, got ${String(value)}`,
+    );
+  }
+  return value;
+};
+
+/** Parse timing overrides, enforcing finite positive milliseconds for every duration. */
+export const powerTimings = (overrides: Partial<PowerTimings> = {}): PowerTimings => ({
+  cycleOffMs: positiveMilliseconds(
+    'cycleOffMs',
+    overrides.cycleOffMs ?? DEFAULT_POWER_TIMINGS.cycleOffMs,
+  ),
+  bootWaitMs: positiveMilliseconds(
+    'bootWaitMs',
+    overrides.bootWaitMs ?? DEFAULT_POWER_TIMINGS.bootWaitMs,
+  ),
+  poweroffWaitMs: positiveMilliseconds(
+    'poweroffWaitMs',
+    overrides.poweroffWaitMs ?? DEFAULT_POWER_TIMINGS.poweroffWaitMs,
+  ),
+  pollMs: positiveMilliseconds('pollMs', overrides.pollMs ?? DEFAULT_POWER_TIMINGS.pollMs),
+});
+
 export type PowerClock = Readonly<{
   sleep: (ms: number) => Promise<void>;
   now: () => number;
@@ -89,16 +115,16 @@ export const executeOn = async (
 const SSH_DISCONNECT_EXIT = 255;
 
 /**
- * A failure that did not come from the connection dropping: sudo's non-zero exit (1),
- * a missing ssh binary (ENOENT), a permissions failure, and so on. Those are reported at
- * once, instead of waiting out the whole poweroff window and offering a hard cut.
+ * A failure with a definite exit code or errno that did not come from the connection
+ * dropping: sudo's non-zero exit (1), a missing ssh binary (ENOENT), a permissions failure,
+ * and so on. Signal kills and timeouts (where execFile sets `code: null`) and exit 255 fall
+ * through to draw verification instead of failing fast.
  */
-const isImmediateSshFailure = (error: unknown): boolean =>
-  typeof error === 'object' &&
-  error !== null &&
-  'code' in error &&
-  error.code !== undefined &&
-  error.code !== SSH_DISCONNECT_EXIT;
+const isImmediateSshFailure = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
+  const code = error.code;
+  return (typeof code === 'number' || typeof code === 'string') && code !== SSH_DISCONNECT_EXIT;
+};
 
 /** Open the relay, or on a running machine shut it down over SSH first and wait for the draw. */
 export const executeOff = async (
@@ -109,9 +135,11 @@ export const executeOff = async (
 ): Promise<ShutdownOutcome> => {
   switch (plan.kind) {
     case 'open-relay':
+      await port.setRelay(false);
+      return { kind: 'relay-opened' };
     case 'hard-cut':
       await port.setRelay(false);
-      return { kind: 'off', reading: await port.readPlug() };
+      return { kind: 'hard-cut' };
     case 'graceful': {
       let sshError: string | undefined;
       try {
@@ -121,26 +149,30 @@ export const executeOff = async (
         sshError = errorMessage(error);
         console.warn('[power] ssh poweroff exited during shutdown (verifying via draw):', sshError);
       }
-      const { met, reading } = await waitFor(
+      const { reading } = await waitFor(
         port.readPlug,
         (one) => machineState(one) !== 'running',
         timings.poweroffWaitMs,
         timings.pollMs,
         clock,
       );
-      if (machineState(reading) === 'de-energised') {
-        return { kind: 'already-de-energised', reading };
+      const state = machineState(reading);
+      switch (state) {
+        case 'de-energised':
+          return { kind: 'already-de-energised', reading };
+        case 'standby':
+          await port.setRelay(false);
+          return { kind: 'off', reading };
+        case 'running':
+          return {
+            kind: 'timed-out',
+            reading,
+            waitSeconds: Math.round(timings.poweroffWaitMs / 1000),
+            ...(sshError !== undefined ? { sshError } : {}),
+          };
+        default:
+          return assertNever(state);
       }
-      if (met) {
-        await port.setRelay(false);
-        return { kind: 'off', reading };
-      }
-      return {
-        kind: 'timed-out',
-        reading,
-        waitSeconds: Math.round(timings.poweroffWaitMs / 1000),
-        ...(sshError !== undefined ? { sshError } : {}),
-      };
     }
     default:
       return assertNever(plan);

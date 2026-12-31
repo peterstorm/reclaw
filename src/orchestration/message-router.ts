@@ -60,6 +60,7 @@ import {
 import {
   type PowerCommand,
   type PowerCommandError,
+  isPowerCommand,
   parsePowerCommand,
 } from '../core/workstation-power.js';
 import type { NotebookLMAdapter } from '../infra/notebooklm-client.js';
@@ -141,7 +142,7 @@ function parseCommandKind(text: string): Command {
   if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food', request: parseFoodCommand(trimmed) };
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (isTmuxCommand(trimmed)) return { kind: 'tmux' };
-  if (/^\/power(?:\s|$)/i.test(trimmed)) {
+  if (isPowerCommand(trimmed)) {
     return { kind: 'power', request: parsePowerCommand(trimmed) };
   }
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };

@@ -223,6 +223,27 @@ describe('createWorkstationPowerPort', () => {
     );
   });
 
+  it('does not evict cached credentials on a non-401 authenticated HTTP error', async () => {
+    const keys: string[] = [];
+    const { fetchFn } = scriptedFetch([
+      CHALLENGED,
+      { status: 503 },
+      CHALLENGED,
+      { status: 200, body: STATUS_BODY },
+    ]);
+    const port = createWorkstationPowerPort({
+      plugHost: 'plug',
+      fetchFn,
+      readSecret: async (key) => {
+        keys.push(key);
+        return secrets(key);
+      },
+    });
+    await expect(port.readPlug()).rejects.toThrow('plug Switch.GetStatus: HTTP 503');
+    await expect(port.readPlug()).resolves.toEqual(STATUS_READING);
+    expect(keys).toEqual(['shelly_user', 'shelly_password']);
+  });
+
   it('refuses a non-challenge reply without asking for secrets', async () => {
     const keys: string[] = [];
     const { fetchFn } = scriptedFetch([{ status: 500 }]);

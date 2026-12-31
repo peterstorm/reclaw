@@ -151,66 +151,62 @@ describe('the /power command', () => {
 });
 
 describe('decideOff', () => {
-  it('leaves an already-off plug alone, whatever the flags', () => {
-    expect(decideOff(reading(false, 0), false, false)).toEqual({
+  it('leaves an already-off plug alone, whatever the force flag', () => {
+    expect(decideOff(reading(false, 0), false)).toEqual({
       kind: 'proceed',
       plan: { kind: 'already-off' },
     });
-    expect(decideOff(reading(false, 0), true, true)).toEqual({
+    expect(decideOff(reading(false, 0), true)).toEqual({
       kind: 'proceed',
       plan: { kind: 'already-off' },
     });
   });
 
   it('opens the relay on standby without confirmation, even with force', () => {
-    expect(decideOff(reading(true, 2.5), false, false)).toEqual({
+    expect(decideOff(reading(true, 2.5), false)).toEqual({
       kind: 'proceed',
       plan: { kind: 'open-relay' },
     });
-    expect(decideOff(reading(true, 2.5), true, false)).toEqual({
+    expect(decideOff(reading(true, 2.5), true)).toEqual({
       kind: 'proceed',
       plan: { kind: 'open-relay' },
     });
   });
 
   it('shuts a running machine down gracefully below the busy threshold', () => {
-    expect(decideOff(reading(true, 237), false, false)).toEqual({
+    expect(decideOff(reading(true, 237), false)).toEqual({
+      kind: 'proceed',
+      plan: { kind: 'graceful' },
+    });
+    expect(decideOff(reading(true, BUSY_WATTS - 0.1), false)).toEqual({
       kind: 'proceed',
       plan: { kind: 'graceful' },
     });
   });
 
   it('asks before shutting down a high-draw machine', () => {
-    expect(decideOff(reading(true, BUSY_WATTS), false, false)).toEqual({
+    expect(decideOff(reading(true, BUSY_WATTS), false)).toEqual({
       kind: 'confirm',
       reason: 'high-draw',
       watts: BUSY_WATTS,
     });
-    expect(decideOff(reading(true, 950), false, false)).toEqual({
+    expect(decideOff(reading(true, 950), false)).toEqual({
       kind: 'confirm',
       reason: 'high-draw',
       watts: 950,
     });
-    expect(decideOff(reading(true, 950), false, true)).toEqual({
-      kind: 'proceed',
-      plan: { kind: 'graceful' },
-    });
   });
 
-  it('asks before a hard cut unless it is confirmed', () => {
-    expect(decideOff(reading(true, 237), true, false)).toEqual({
+  it('always asks before a hard cut on a running machine', () => {
+    expect(decideOff(reading(true, 237), true)).toEqual({
       kind: 'confirm',
       reason: 'hard-cut',
       watts: 237,
     });
-    expect(decideOff(reading(true, 950), true, false)).toEqual({
+    expect(decideOff(reading(true, 950), true)).toEqual({
       kind: 'confirm',
       reason: 'hard-cut',
       watts: 950,
-    });
-    expect(decideOff(reading(true, 237), true, true)).toEqual({
-      kind: 'proceed',
-      plan: { kind: 'hard-cut' },
     });
   });
 
@@ -220,7 +216,7 @@ describe('decideOff', () => {
         fc.double({ min: BUSY_WATTS, max: 2300, noNaN: true }),
         fc.boolean(),
         (watts, force) => {
-          const decision = decideOff(reading(true, watts), force, false);
+          const decision = decideOff(reading(true, watts), force);
           expect(decision.kind).toBe('confirm');
           if (decision.kind === 'confirm') {
             expect(decision.reason).toBe(force ? 'hard-cut' : 'high-draw');
@@ -231,20 +227,14 @@ describe('decideOff', () => {
     );
   });
 
-  it('proceeds exactly with planOff once confirmed (property)', () => {
+  it('proceeds gracefully for any running draw strictly below BUSY_WATTS without force (property)', () => {
     fc.assert(
-      fc.property(
-        fc.boolean(),
-        fc.double({ min: 0, max: 2300, noNaN: true }),
-        fc.boolean(),
-        (relayClosed, watts, force) => {
-          const r = reading(relayClosed, watts);
-          expect(decideOff(r, force, true)).toEqual({
-            kind: 'proceed',
-            plan: planOff(r, force),
-          });
-        },
-      ),
+      fc.property(fc.double({ min: OFF_BELOW_WATTS, max: BUSY_WATTS - 0.01, noNaN: true }), (w) => {
+        expect(decideOff(reading(true, w), false)).toEqual({
+          kind: 'proceed',
+          plan: { kind: 'graceful' },
+        });
+      }),
     );
   });
 });
@@ -359,13 +349,17 @@ describe('messages', () => {
     );
     expect(
       formatBootResult({ kind: 'timed-out', reading: reading(true, 4), waitSeconds: 120 }),
-    ).toBe('Powered but still under 4.0 W after 120s: check the machine.');
+    ).toBe('Powered but still at 4.0 W (under 10 W) after 120s: check the machine.');
   });
 
   it('formats a shutdown result', () => {
     expect(formatShutdownResult({ kind: 'off', reading: reading(true, 2.5) })).toBe(
       'Shut down cleanly (2.5 W standby); relay opened.',
     );
+    expect(formatShutdownResult({ kind: 'relay-opened' })).toBe(
+      'Workstation was in standby; relay opened.',
+    );
+    expect(formatShutdownResult({ kind: 'hard-cut' })).toBe('Relay opened (hard power loss).');
     expect(formatShutdownResult({ kind: 'already-de-energised', reading: reading(false, 0) })).toBe(
       'Workstation relay was already opened (de-energised).',
     );

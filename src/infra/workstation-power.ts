@@ -136,8 +136,8 @@ type RpcDeps = Readonly<{
 export type DigestChallenge = Readonly<{
   realm: string;
   nonce: string;
-  qop: string;
-  algorithm: string;
+  qop: 'auth';
+  algorithm: 'SHA-256';
 }>;
 
 export const parseDigestChallenge = (
@@ -153,7 +153,7 @@ export const parseDigestChallenge = (
   const algorithm = (fields.get('algorithm') ?? 'MD5').toUpperCase();
   const qop = (fields.get('qop') ?? 'auth').split(',')[0]?.trim() ?? 'auth';
   return realm !== undefined && nonce !== undefined && algorithm === 'SHA-256' && qop === 'auth'
-    ? ok({ realm, nonce, qop, algorithm })
+    ? ok({ realm, nonce, qop: 'auth', algorithm: 'SHA-256' })
     : err({ kind: 'bad-challenge' });
 };
 

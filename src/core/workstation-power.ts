@@ -126,6 +126,14 @@ export const formatReading = (r: PlugReading): string =>
 // ─── The /power command ────────────────────────────────────────────────────────
 
 export const POWER_USAGE = 'Usage: /power [status | on | off | off --force]';
+export const ALREADY_OFF_MESSAGE = 'Already off (relay open).';
+export const formatAlreadyRunning = (watts: number): string =>
+  `Already running (${watts.toFixed(0)} W). Nothing to do.`;
+
+const POWER_COMMAND_RE = /^\/power(?:\s|$)/i;
+
+/** Whether a Telegram message addresses the `/power` command at a command boundary. */
+export const isPowerCommand = (text: string): boolean => POWER_COMMAND_RE.test(text.trim());
 
 export type PowerCommand =
   | { readonly kind: 'status' }
@@ -143,23 +151,30 @@ export type PowerCommandError = { readonly kind: 'invalid-command' };
  *   - `off`, `shutdown`, `stop` — graceful shutdown
  *   - `off --force`, `off force`, `cut` — forced hard cut
  */
+const SINGLE_ARG_COMMANDS: ReadonlyMap<string, PowerCommand> = new Map([
+  ['status', { kind: 'status' }],
+  ['draw', { kind: 'status' }],
+  ['watts', { kind: 'status' }],
+  ['power', { kind: 'status' }],
+  ['on', { kind: 'on' }],
+  ['boot', { kind: 'on' }],
+  ['start', { kind: 'on' }],
+  ['off', { kind: 'off', force: false }],
+  ['shutdown', { kind: 'off', force: false }],
+  ['stop', { kind: 'off', force: false }],
+  ['cut', { kind: 'off', force: true }],
+]);
+
 export function parsePowerCommand(text: string): Result<PowerCommand, PowerCommandError> {
   const trimmed = text.trim();
-  if (!/^\/power(?:\s|$)/i.test(trimmed)) return err({ kind: 'invalid-command' });
+  if (!isPowerCommand(trimmed)) return err({ kind: 'invalid-command' });
   const rest = trimmed.slice('/power'.length).trim().toLowerCase();
   const args = rest === '' ? [] : rest.split(/\s+/);
   const [first, second] = args;
   if (first === undefined) return ok({ kind: 'status' });
   if (args.length === 1) {
-    if (first === 'status' || first === 'draw' || first === 'watts' || first === 'power') {
-      return ok({ kind: 'status' });
-    }
-    if (first === 'on' || first === 'boot' || first === 'start') return ok({ kind: 'on' });
-    if (first === 'off' || first === 'shutdown' || first === 'stop') {
-      return ok({ kind: 'off', force: false });
-    }
-    if (first === 'cut') return ok({ kind: 'off', force: true });
-    return err({ kind: 'invalid-command' });
+    const command = SINGLE_ARG_COMMANDS.get(first);
+    return command === undefined ? err({ kind: 'invalid-command' }) : ok(command);
   }
   if (args.length === 2 && first === 'off' && (second === '--force' || second === 'force')) {
     return ok({ kind: 'off', force: true });
@@ -171,23 +186,24 @@ export function parsePowerCommand(text: string): Result<PowerCommand, PowerComma
 
 export type OffConfirmReason = 'high-draw' | 'hard-cut';
 
+/** An unconfirmed off never proceeds directly to a hard cut. */
+export type SafeOffPlan = Exclude<OffPlan, { readonly kind: 'hard-cut' }>;
+
 export type OffDecision =
-  | { readonly kind: 'proceed'; readonly plan: OffPlan }
+  | { readonly kind: 'proceed'; readonly plan: SafeOffPlan }
   | { readonly kind: 'confirm'; readonly reason: OffConfirmReason; readonly watts: number };
 
-/** Turn an off plan into proceed or ask-first, using the draw and the caller's answer. */
-export function decideOff(reading: PlugReading, force: boolean, confirmed: boolean): OffDecision {
+/** Turn an unconfirmed off request into proceed or ask-first, using the draw and force flag. */
+export function decideOff(reading: PlugReading, force: boolean): OffDecision {
   const plan = planOff(reading, force);
   switch (plan.kind) {
     case 'already-off':
     case 'open-relay':
       return { kind: 'proceed', plan };
     case 'hard-cut':
-      return confirmed
-        ? { kind: 'proceed', plan }
-        : { kind: 'confirm', reason: 'hard-cut', watts: reading.watts };
+      return { kind: 'confirm', reason: 'hard-cut', watts: reading.watts };
     case 'graceful':
-      return reading.watts >= BUSY_WATTS && !confirmed
+      return reading.watts >= BUSY_WATTS
         ? { kind: 'confirm', reason: 'high-draw', watts: reading.watts }
         : { kind: 'proceed', plan };
     default:
@@ -272,6 +288,8 @@ export type BootOutcome =
 
 export type ShutdownOutcome =
   | { readonly kind: 'off'; readonly reading: PlugReading }
+  | { readonly kind: 'relay-opened' }
+  | { readonly kind: 'hard-cut' }
   | { readonly kind: 'already-de-energised'; readonly reading: PlugReading }
   | {
       readonly kind: 'timed-out';
@@ -287,7 +305,7 @@ export function formatBootResult(outcome: BootOutcome): string {
         ? `Drawing ${outcome.reading.watts.toFixed(0)} W; answering ping.`
         : `Drawing ${outcome.reading.watts.toFixed(0)} W; not answering ping yet (still booting).`;
     case 'timed-out':
-      return `Powered but still under ${outcome.reading.watts.toFixed(1)} W after ${outcome.waitSeconds}s: check the machine.`;
+      return `Powered but still at ${outcome.reading.watts.toFixed(1)} W (under ${OFF_BELOW_WATTS} W) after ${outcome.waitSeconds}s: check the machine.`;
     default:
       return assertNever(outcome);
   }
@@ -297,6 +315,10 @@ export function formatShutdownResult(outcome: ShutdownOutcome): string {
   switch (outcome.kind) {
     case 'off':
       return `Shut down cleanly (${outcome.reading.watts.toFixed(1)} W standby); relay opened.`;
+    case 'relay-opened':
+      return 'Workstation was in standby; relay opened.';
+    case 'hard-cut':
+      return 'Relay opened (hard power loss).';
     case 'already-de-energised':
       return 'Workstation relay was already opened (de-energised).';
     case 'timed-out': {

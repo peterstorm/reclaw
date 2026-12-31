@@ -6,6 +6,7 @@ import {
   type PowerTimings,
   executeOff,
   executeOn,
+  powerTimings,
 } from './workstation-power.js';
 
 const readingOf = (relayClosed: boolean, watts: number): PlugReading => ({
@@ -96,6 +97,22 @@ describe('DEFAULT_POWER_TIMINGS', () => {
   });
 });
 
+describe('powerTimings', () => {
+  it('fills unspecified values from the defaults and accepts positive overrides', () => {
+    expect(powerTimings()).toEqual(DEFAULT_POWER_TIMINGS);
+    expect(powerTimings({ pollMs: 250 })).toEqual({ ...DEFAULT_POWER_TIMINGS, pollMs: 250 });
+  });
+
+  it.each<[string, Partial<PowerTimings>]>([
+    ['zero poll interval', { pollMs: 0 }],
+    ['negative boot wait', { bootWaitMs: -1 }],
+    ['NaN cycle off', { cycleOffMs: Number.NaN }],
+    ['infinite poweroff wait', { poweroffWaitMs: Number.POSITIVE_INFINITY }],
+  ])('rejects %s', (_name, overrides) => {
+    expect(() => powerTimings(overrides)).toThrow(RangeError);
+  });
+});
+
 describe('executeOn', () => {
   it('closes the relay and reports a booted machine with its ping result', async () => {
     const { port, state } = fakePort({ relayClosed: false, watts: 0, ping: true });
@@ -143,21 +160,37 @@ describe('executeOn', () => {
 });
 
 describe('executeOff', () => {
-  it('opens the relay on standby without calling SSH', async () => {
+  it('opens the relay on standby without calling SSH or re-reading the plug', async () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 2.5 });
     state.sshError = new Error('SSH must not be called on standby');
     const outcome = await executeOff(port, { kind: 'open-relay' }, timings, clockOf(state));
-    expect(outcome).toEqual({ kind: 'off', reading: readingOf(false, 2.5) });
+    expect(outcome).toEqual({ kind: 'relay-opened' });
     expect(state.sshCalls).toBe(0);
     expect(state.relayCalls).toEqual([false]);
     expect(state.sleeps).toEqual([]);
   });
 
-  it('opens the relay immediately on a hard cut', async () => {
+  it('opens the relay immediately on a hard cut without re-reading the plug', async () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const outcome = await executeOff(port, { kind: 'hard-cut' }, timings, clockOf(state));
-    expect(outcome).toEqual({ kind: 'off', reading: readingOf(false, 237) });
+    expect(outcome).toEqual({ kind: 'hard-cut' });
     expect(state.sshCalls).toBe(0);
+    expect(state.relayCalls).toEqual([false]);
+  });
+
+  it('polls across multiple intervals during graceful shutdown until standby is reached', async () => {
+    const readings = [readingOf(true, 220), readingOf(true, 180), readingOf(true, 2.5)];
+    let index = 0;
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    const queuedPort: WorkstationPowerPort = {
+      ...port,
+      readPlug: async () =>
+        readings[Math.min(index++, readings.length - 1)] ?? readingOf(true, 2.5),
+    };
+    const outcome = await executeOff(queuedPort, { kind: 'graceful' }, timings, clockOf(state));
+    expect(outcome).toEqual({ kind: 'off', reading: readingOf(true, 2.5) });
+    expect(state.sshCalls).toBe(1);
+    expect(state.sleeps).toEqual([1_000, 1_000]);
     expect(state.relayCalls).toEqual([false]);
   });
 
@@ -208,6 +241,15 @@ describe('executeOff', () => {
 
   const dropLike: readonly (readonly [string, Error])[] = [
     ['exit 255', Object.assign(new Error('Connection to host closed'), { code: 255 })],
+    [
+      'signal/timeout kill (code: null)',
+      Object.assign(new Error('Command timed out'), {
+        code: null,
+        killed: true,
+        signal: 'SIGTERM',
+      }),
+    ],
+    ['code: undefined', Object.assign(new Error('connection dropped'), { code: undefined })],
     ['unknown error', new Error('connection reset')],
   ];
 

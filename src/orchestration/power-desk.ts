@@ -8,6 +8,7 @@
 import { errorMessage } from '../core/error-message.js';
 import { type Result, assertNever } from '../core/types.js';
 import {
+  ALREADY_OFF_MESSAGE,
   type OffConfirmReason,
   type OffPlan,
   type OnPlan,
@@ -18,6 +19,7 @@ import {
   type PowerToken,
   type WorkstationPowerPort,
   decideOff,
+  formatAlreadyRunning,
   formatBootResult,
   formatConfirmPrompt,
   formatShutdownResult,
@@ -30,11 +32,11 @@ import {
 import type { InlineButton, TelegramSender } from '../infra/telegram-send.js';
 import type { ButtonPressHandler } from '../infra/telegram.js';
 import {
-  DEFAULT_POWER_TIMINGS,
   type PowerClock,
   type PowerTimings,
   executeOff,
   executeOn,
+  powerTimings,
 } from './workstation-power.js';
 
 export const POWER_ONLY_IN_PRIVATE =
@@ -67,13 +69,24 @@ export type PowerDesk = Readonly<{
   readonly press: ButtonPressHandler;
 }>;
 
-/** Nothing sent by the plug is markup, and no link on it is fetched for a preview. */
+/** Disable markup parsing and link previews for all replies (plug data and error text are plain text). */
 const PLAIN = { plain: true, noPreview: true } as const;
 
 const MAX_PENDING = 32;
 const CONFIRM_TTL_MS = 300_000;
 const PLUG_READ_FAILED = 'Could not read the plug. See the message.';
-const START_FAILED = 'Could not start the power change. See the message.';
+const START_FAILED = 'Could not send acknowledgement; nothing was changed.';
+
+const forceForReason = (reason: OffConfirmReason): boolean => {
+  switch (reason) {
+    case 'hard-cut':
+      return true;
+    case 'high-draw':
+      return false;
+    default:
+      return assertNever(reason);
+  }
+};
 
 type PendingConfirmation = Readonly<{
   readonly chatId: number;
@@ -112,22 +125,7 @@ const checkedTiming = (name: string, override: number | undefined, fallback: num
 export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
   const { power, telegram, chatIds } = deps;
   const timings: PowerTimings & { readonly confirmTtlMs: number } = {
-    cycleOffMs: checkedTiming(
-      'cycleOffMs',
-      deps.timings?.cycleOffMs,
-      DEFAULT_POWER_TIMINGS.cycleOffMs,
-    ),
-    bootWaitMs: checkedTiming(
-      'bootWaitMs',
-      deps.timings?.bootWaitMs,
-      DEFAULT_POWER_TIMINGS.bootWaitMs,
-    ),
-    poweroffWaitMs: checkedTiming(
-      'poweroffWaitMs',
-      deps.timings?.poweroffWaitMs,
-      DEFAULT_POWER_TIMINGS.poweroffWaitMs,
-    ),
-    pollMs: checkedTiming('pollMs', deps.timings?.pollMs, DEFAULT_POWER_TIMINGS.pollMs),
+    ...powerTimings(deps.timings),
     confirmTtlMs: checkedTiming('confirmTtlMs', deps.timings?.confirmTtlMs, CONFIRM_TTL_MS),
   };
   const clock: PowerClock = { sleep: deps.sleep, now: deps.now };
@@ -140,7 +138,7 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       ? telegram.sendMessage(chatId, text, PLAIN)
       : telegram.sendMessage(chatId, text, { ...PLAIN, buttons });
 
-  /** Sends a detached failure; a Telegram failure is logged, never left unhandled. */
+  /** Sends a failure message; a Telegram send error is logged, never left unhandled. */
   const sendFailure = async (chatId: number, text: string): Promise<void> => {
     try {
       await say(chatId, text);
@@ -258,12 +256,15 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
   // ─── Status ─────────────────────────────────────────────────────────────────
 
   const showStatus = async (chatId: number): Promise<void> => {
+    let text: string;
     try {
       const [reading, ping] = await Promise.all([power.readPlug(), power.pingable()]);
-      await say(chatId, formatStatusMessage(reading, ping));
+      text = formatStatusMessage(reading, ping);
     } catch (thrown) {
       await sendFailure(chatId, failureOf('check', thrown));
+      return;
     }
+    await sendNotice(chatId, { kind: 'notice', text });
   };
 
   // ─── On ─────────────────────────────────────────────────────────────────────
@@ -286,7 +287,7 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       }
       const plan = planOn(reading);
       if (plan.kind === 'already-running') {
-        await say(chatId, `Already running (${plan.watts.toFixed(0)} W). Nothing to do.`);
+        await say(chatId, formatAlreadyRunning(plan.watts));
         return;
       }
       const ack =
@@ -305,15 +306,10 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
     const outcome = await executeOff(power, plan, timings, clock);
     switch (outcome.kind) {
       case 'already-de-energised':
-        return { kind: 'notice', text: formatShutdownResult(outcome) };
       case 'off':
-        return {
-          kind: 'notice',
-          text:
-            plan.kind === 'hard-cut'
-              ? 'Relay opened (hard power loss).'
-              : formatShutdownResult(outcome),
-        };
+      case 'relay-opened':
+      case 'hard-cut':
+        return { kind: 'notice', text: formatShutdownResult(outcome) };
       case 'timed-out':
         return {
           kind: 'confirm',
@@ -336,7 +332,7 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
         await say(chatId, POWER_BUSY);
         return;
       }
-      const decision = decideOff(reading, force, false);
+      const decision = decideOff(reading, force);
       if (decision.kind === 'confirm') {
         await sendConfirmation(
           chatId,
@@ -348,11 +344,10 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       const plan = decision.plan;
       switch (plan.kind) {
         case 'already-off':
-          await say(chatId, 'Already off (relay open).');
+          await say(chatId, ALREADY_OFF_MESSAGE);
           return;
         case 'open-relay':
         case 'graceful':
-        case 'hard-cut':
           await startDetached(chatId, 'off', ackOf(plan), () => runOffDetached(plan));
           return;
         default:
@@ -376,6 +371,7 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       return POWER_CANCELLED;
     }
     if (inFlight) return POWER_BUSY;
+    // Consume synchronously before the await so a double-tap cannot run the confirmation twice.
     pending.delete(parsed.token);
     let reading: PlugReading;
     try {
@@ -385,12 +381,14 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       return PLUG_READ_FAILED;
     }
     if (inFlight) return POWER_BUSY;
-    const plan = planOff(reading, entry.reason === 'hard-cut');
-    if (plan.kind === 'already-off') return 'Already off (relay open).';
+    const plan = planOff(reading, forceForReason(entry.reason));
+    if (plan.kind === 'already-off') return ALREADY_OFF_MESSAGE;
     try {
       return await startDetached(chatId, 'off', ackOf(plan), () => runOffDetached(plan));
     } catch (thrown) {
-      await sendFailure(chatId, failureOf('off', thrown));
+      console.error(
+        `[power] could not send confirmation ack to chat ${chatId}: ${errorMessage(thrown)}`,
+      );
       return START_FAILED;
     }
   };

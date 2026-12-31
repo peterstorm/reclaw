@@ -25,10 +25,10 @@ sandbox: it needs LAN IPs, `sops` and SSH.
   which runs SSH poweroff, polls until the draw shows the machine is no longer running (standby or de-energised), then opens the
   relay unless it was already de-energised; and `hard-cut` on a running machine with force, which opens the relay immediately.
   De-energised `on` closes the relay; standby cycles AC first, since a live PSU does not boot from a closed relay alone.
-- **SSH failures are reported.** A failure that is not a dropped connection (an error code is present and is not 255, such as
-  sudo's exit 1, a missing ssh binary, or a permissions failure) fails fast and is reported to the chat instead of locking for the
-  whole poweroff wait and offering a hard cut. Exit 255 or an unknown failure (the connection often drops as the remote powers
-  off) is logged and the draw remains the proof; if shutdown times out, the message includes `(SSH poweroff failed: …)`.
+- **SSH failures are reported.** A failure with a definite exit code or errno other than 255 (such as sudo's exit 1, a missing
+  ssh binary, or a permissions failure) fails fast and is reported to the chat instead of locking for the whole poweroff wait and
+  offering a hard cut. Exit 255, signal kills / timeouts (`code: null`), or an unknown failure (the connection often drops as the
+  remote powers off) is logged and the draw remains the proof; if shutdown times out, the message includes `(SSH poweroff failed: …)`.
 - **A risky off asks first with buttons.** A running machine at 400 W or more, or a forced hard cut, gets a single-use confirmation
   token in the message: 5 minutes, at most 32 pending, pruned on lookup and write. A shutdown that does not reach standby leaves the
   relay closed and offers the force cut button instead.

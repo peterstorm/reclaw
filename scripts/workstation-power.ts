@@ -21,6 +21,8 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { errorMessage } from '../src/core/error-message.js';
 import { assertNever } from '../src/core/types.js';
 import {
+  ALREADY_OFF_MESSAGE,
+  formatAlreadyRunning,
   formatBootResult,
   formatReading,
   formatShutdownResult,
@@ -59,16 +61,22 @@ const on = async (): Promise<void> => {
   const plan = planOn(await port.readPlug());
   switch (plan.kind) {
     case 'already-running':
-      say(`Already running (${plan.watts.toFixed(0)} W). Nothing to do.`);
+      say(formatAlreadyRunning(plan.watts));
       return;
-    case 'close-relay':
+    case 'close-relay': {
       say('Closing relay; booting.');
-      say(formatBootResult(await executeOn(port, plan, DEFAULT_POWER_TIMINGS, clock)));
+      const outcome = await executeOn(port, plan, DEFAULT_POWER_TIMINGS, clock);
+      say(formatBootResult(outcome));
+      if (outcome.kind === 'timed-out') process.exitCode = 1;
       return;
-    case 'cycle-relay':
+    }
+    case 'cycle-relay': {
       say('Machine is off but the PSU is live: cycling AC so the BIOS boots it.');
-      say(formatBootResult(await executeOn(port, plan, DEFAULT_POWER_TIMINGS, clock)));
+      const outcome = await executeOn(port, plan, DEFAULT_POWER_TIMINGS, clock);
+      say(formatBootResult(outcome));
+      if (outcome.kind === 'timed-out') process.exitCode = 1;
       return;
+    }
     default:
       return assertNever(plan);
   }
@@ -78,12 +86,9 @@ const off = async (force: boolean): Promise<void> => {
   const plan = planOff(await port.readPlug(), force);
   switch (plan.kind) {
     case 'already-off':
-      say('Already off (relay open).');
+      say(ALREADY_OFF_MESSAGE);
       return;
     case 'hard-cut':
-      await executeOff(port, plan, DEFAULT_POWER_TIMINGS, clock);
-      say('Relay opened with the machine running: hard power loss (--force).');
-      return;
     case 'open-relay':
     case 'graceful': {
       const outcome = await executeOff(port, plan, DEFAULT_POWER_TIMINGS, clock);
