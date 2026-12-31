@@ -183,6 +183,10 @@ describe('the product for a line', () => {
         ['Basilikum', pieces(1)],
       ],
     ],
+    // A bunch is not a jar, also when nobody says fresh. Fresh is not a jar, also by weight.
+    ['1 bundt timian', null, [['Timian', g(15), { spice: true }]]],
+    ['15 g frisk timian', null, [['Timian', g(15), { spice: true }]]],
+    ['15 g timian', '1 × Timian', [['Timian', g(15), { spice: true }]]],
     [
       '1 svinemørbrad (ca. 400 g)',
       '1 × Mørbrad af gris',
