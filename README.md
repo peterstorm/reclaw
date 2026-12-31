@@ -477,7 +477,7 @@ Key facts that bite people:
   - **If every target fails,** the last failure is reported and decides whether BullMQ retries the whole chain.
   - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so when the skill loads.
 
-  The decision is pure: `src/core/backend-fallback.ts` (ADR 0016). Current wiring: skills that follow `AGENT_BACKEND` use `[{ backend: claude, model: sonnet }, pi]`, which works under either backend; skills pinned to `backend: pi` fall back to `{ backend: claude, model: sonnet }`.
+  The decision is pure: `src/core/backend-fallback.ts` (ADR 0016). Current wiring: skills that follow `AGENT_BACKEND` use `[{ backend: claude, model: sonnet }, pi]`, which works whichever of the three backends `AGENT_BACKEND` names; skills pinned to `backend: pi` fall back to `{ backend: claude, model: sonnet }`.
 - **A spent usage window is not retryable** (`agentFailurePolicy`): BullMQ's minute-scale backoff can't outlast an hours-long reset. A chat reply that hits it gets "⏳ claude is out of usage (… resets 2:50pm)" instead of "Please try again", unless the chat fallback (`RECLAW_CHAT_FALLBACK`, see [Sessions & multi-turn](#sessions--multi-turn)) answers it first.
 - **`promptTemplate` variables:** `{{date}}`, `{{dayOfWeek}}`, `{{scheduledPreamble}}` (the canonical "automated job / ALL_CLEAR" contract — prefer it over hand-writing that boilerplate), `{{latitude}}`/`{{longitude}}`/`{{timezone}}`/`{{locationName}}`, and `{{workspacePath}}` (a.k.a. `{{cwd}}`). Unknown `{{vars}}` are left verbatim.
 - **Personality is not a template variable.** Every run, chat and scheduled, gets `personality.md` as its system prompt (`--append-system-prompt`); a scheduled run's then says `Reclaw scheduled skill run: <skill-id>`, and a web-reader's describes its sandbox. A template that still names `{{personality}}` fails to load, with an error saying so. Keeping instructions out of the prompt matters because cortex's per-prompt memory recall ranks memories against the prompt text.
@@ -497,10 +497,10 @@ It differs from Claude and Pi in what a run can reach, because agy runs commands
 
 | On agy | |
 |---|---|
-| **Works** | Files (the vault, `~/.cache/reclaw`), `bun`/`git`/`jq`/`curl`/`nix`, HTTPS, web search, subagents, skills, resumed sessions, memory through the cortex CLI |
+| **Works** | Files (the vault, `~/.cache/reclaw`), `bun`/`git`/`jq`/`curl`/`nix`, HTTPS and web search (in a run with a web tool), subagents, skills, resumed sessions, memory through the cortex CLI |
 | **Out of reach for commands** | `sudo`, `systemctl`, `journalctl`, Docker, `~/.config`, and everything on localhost or addressed by IP (Redis, the Kubernetes API) |
 | **No login for** | GitHub and SSH: an agy chat edits, tests and commits in a repository, but cannot push or open a pull request |
-| **Refused** | `web-reader` skills: they run on their next fallback instead |
+| **Refused** | `web-reader` skills. One that names agy, as its backend or a fallback, does not load. With `AGENT_BACKEND=agy`, one that names no backend runs on its next fallback |
 
 A conversation keeps the tools and system prompt it started with. A reply to a scheduled skill's message therefore has that skill's smaller tool set; `/new` starts one with all of chat's.
 

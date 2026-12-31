@@ -110,6 +110,7 @@ const toStreamDelta = (event: PiStreamedEvent): StreamDelta => {
 
 export const piBackend: ArgvBackend = {
   name: 'pi',
+  startsFrom: 'argv',
 
   buildArgs(opts: BuildArgsOptions): string[] {
     const args: string[] = ['pi'];

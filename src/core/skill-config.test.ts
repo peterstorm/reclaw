@@ -492,8 +492,24 @@ describe('web-reader skills', () => {
       ['script: job.ts', 'permissionProfile: web-reader'],
       'in-process',
     ],
+    [
+      'agy, which does not run in the sandbox',
+      [PROMPT, 'permissionProfile: web-reader', 'backend: agy'],
+      'cannot run on agy',
+    ],
+    [
+      'agy as a fallback',
+      [PROMPT, 'permissionProfile: web-reader', 'fallback: [pi, agy]'],
+      'cannot run on agy',
+    ],
   ])('refuses %s', (_, lines, reason) => {
     expect(parse(...lines)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+  });
+
+  it('takes agy for a skill that is not sandboxed', () => {
+    expect(
+      parse(PROMPT, 'permissionProfile: scheduled', 'backend: agy', 'fallback: pi'),
+    ).toMatchObject({ ok: true, value: { backend: 'agy' } });
   });
 });
 

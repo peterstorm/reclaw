@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   deriveAgyTranscriptPath,
   derivePiTranscriptDirectory,
@@ -71,6 +71,23 @@ describe('deriveAgyTranscriptPath', () => {
         '.gemini/antigravity-cli/brain/c-1/.system_generated/logs/transcript_full.jsonl',
       ),
     );
+  });
+});
+
+describe('resolveTranscriptPath for an agy session', () => {
+  it("finds agy's own record of the conversation", async () => {
+    const home = await mkdtemp(join(tmpdir(), 'reclaw-agy-transcript-test-'));
+    vi.stubEnv('HOME', home);
+    try {
+      const path = deriveAgyTranscriptPath('c-1');
+      expect(path.startsWith(home)).toBe(true);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '');
+      expect(resolveTranscriptPath('c-1', '/workspace')).toBe(path);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
 

@@ -28,12 +28,17 @@ assumptions. What follows was measured on agy 1.6.1.
 - **`AgentBackend` is a union.** An `ArgvBackend` (Claude, Pi) builds argv. A `FileBackend` (agy) plans a launch: argv,
   stdin and files. Planning is pure. The runner writes the files to a private directory and removes it after the run.
   Nothing is installed in `~/.gemini`, where it would reach the user's own agy sessions.
-- **agy's sandbox stays on, and there is no setting to turn it off.** Commands reach the web and the user's files. The runner
-  resolves `PATH` into the Nix store, so the tools are found. There is no `command(…)` permission rule, because agy runs a
+- **agy's sandbox stays on, and there is no setting to turn it off.** Commands reach the user's files, and the web in
+  a run with a web tool. The runner resolves `PATH` into the Nix store, so the tools are found, and a run with commands may always read the store: the
+  sandbox mounts only what may be read, and without the loader no program starts. There is no `command(…)` permission rule, because agy runs a
   command that such a rule matches outside the sandbox.
 - **`web-reader` skills do not run on agy.** Reclaw's sandbox (ADR 0017) forbids the nested user namespace agy's needs.
-  The run fails as `configuration`, which sends it to its next fallback.
-- **The reply is the last message,** put together from the stream. A refused tool without an answer is an error.
+  A skill that names agy, as its backend or a fallback, does not load. One that follows `AGENT_BACKEND` fails there as
+  `configuration`, which sends it to its next fallback. `core/agent-sandbox.ts` says which backends can, for both.
+- **The reply is the last message,** put together from the stream. A run without one has failed, whatever agy calls it, and
+  the backend names the kind. A refused tool is `configuration`: the same run is refused again here, and another backend
+  can serve it. Output that stops before the result, or a run that ends at a tool call, is `protocol`. A run that answered
+  despite a refusal is delivered, and the refusal is logged.
 - **A long prompt is a file** in the run's directory, and the message says to read it.
 - **The login is the file:** every run sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`.
 - **The model is service-wide** (`RECLAW_AGY_MODEL`), as Pi's is. An agy id includes the effort.

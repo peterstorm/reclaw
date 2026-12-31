@@ -2,6 +2,7 @@ import { parseExpression } from 'cron-parser';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { SKILL_ENVIRONMENT_VARIABLES } from './agent-environment.js';
+import { runsSandboxed } from './agent-sandbox.js';
 import { primaryTarget } from './backend-fallback.js';
 import { parseFileGrants } from './file-grants.js';
 import {
@@ -51,6 +52,7 @@ const SkillConfigSchema = z
             parseExpression(v);
             return true;
           } catch {
+            // unread-failure: the refinement's own message reports the bad expression.
             return false;
           }
         },
@@ -123,14 +125,25 @@ function parseSkillAgent(
   return model === undefined ? ok({}) : err(`model: ${MODEL_NEEDS_CLAUDE}`);
 }
 
+/** `named` is every target the skill names: its own, if any, and its fallbacks. */
 function parsePermissions(
   profile: PermissionProfile,
   files: Parameters<typeof parseFileGrants>[0] | undefined,
+  named: readonly SkillAgent[],
 ): Result<SkillPermissions, string> {
   if (profile !== 'web-reader') {
     return files === undefined
       ? ok({ permissionProfile: profile })
       : err('files: only a web-reader skill is sandboxed and takes file grants');
+  }
+  // Such a target would fail on every run.
+  const unsandboxable = named
+    .flatMap(({ backend }) => backend ?? [])
+    .find((backend) => !runsSandboxed(backend));
+  if (unsandboxable !== undefined) {
+    return err(
+      `a web-reader skill cannot run on ${unsandboxable}, which does not work inside its sandbox`,
+    );
   }
   const grants = parseFileGrants(files ?? { read: [], write: [] });
   return grants.ok ? ok({ permissionProfile: profile, files: grants.value }) : grants;
@@ -276,7 +289,10 @@ function assembleSkillConfig(
   if (!fallback.ok) {
     return err(`Skill config validation failed in "${filePath}": ${fallback.error}`);
   }
-  const permissions = parsePermissions(data.permissionProfile, data.files);
+  const permissions = parsePermissions(data.permissionProfile, data.files, [
+    agent.value,
+    ...(fallback.value ?? []),
+  ]);
   if (!permissions.ok) {
     return err(`Skill config validation failed in "${filePath}": ${permissions.error}`);
   }

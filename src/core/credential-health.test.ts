@@ -627,9 +627,24 @@ describe('classifyAgyUsage', () => {
     { kind: 'failed', error: 'spawn agy ENOENT' },
     { kind: 'failed', error: 'dial tcp: no route to host' },
     { kind: 'printed', stdout: 'not json' },
+    { kind: 'printed', stdout: '' },
     { kind: 'printed', stdout: '{"status":"ERROR"}' },
   ] as const)('is unknown, never healthy or broken, on %j', (run) => {
     expect(classifyAgyUsage(run).kind).toBe('unknown');
+  });
+
+  it('says what agy said, when its report is not a success or is no report', () => {
+    const detail = (stdout: string) => classifyAgyUsage({ kind: 'printed', stdout }).detail;
+    expect(detail('{"status":"ERROR","error":"backend overloaded"}')).toContain(
+      'status ERROR: backend overloaded',
+    );
+    expect(detail('Update required')).toContain('Update required');
+    expect(detail('x'.repeat(5_000)).length).toBeLessThan(300);
+  });
+
+  it('is broken when the report itself says nobody is signed in', () => {
+    const stdout = '{"status":"ERROR","error":"authentication required"}';
+    expect(classifyAgyUsage({ kind: 'printed', stdout }).kind).toBe('broken');
   });
 });
 

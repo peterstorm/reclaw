@@ -87,7 +87,8 @@ function stdinFailSpawn(): SpawnFn {
 }
 
 const mockBackend: AgentBackend = {
-  name: 'mock',
+  name: 'claude',
+  startsFrom: 'argv',
   buildArgs: ({ resumeSessionId, allowedTools }) => [
     'mock-cli',
     ...(resumeSessionId ? ['--resume', resumeSessionId] : []),
@@ -152,7 +153,7 @@ describe('runAgent', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.failure).toEqual({ kind: 'timeout', backend: 'mock', timeoutMs: 50 });
+    expect(result.failure).toEqual({ kind: 'timeout', backend: 'claude', timeoutMs: 50 });
   });
 
   it('returns ok:false with stderr text on non-zero exit code', async () => {
@@ -165,7 +166,7 @@ describe('runAgent', () => {
     if (result.ok) return;
     expect(result.failure).toEqual({
       kind: 'process-exit',
-      backend: 'mock',
+      backend: 'claude',
       exitCode: 1,
       detail: 'something went wrong',
     });
@@ -191,7 +192,7 @@ describe('runAgent', () => {
     if (result.ok) return;
     expect(result.failure).toEqual({
       kind: 'provider-billing',
-      backend: 'mock',
+      backend: 'claude',
       detail: 'Credit balance is too low',
     });
   });
@@ -221,7 +222,7 @@ describe('runAgent', () => {
     if (result.ok) return;
     expect(result.failure).toEqual({
       kind: 'spawn',
-      backend: 'mock',
+      backend: 'claude',
       detail: 'Error: spawn kaboom',
     });
   });
@@ -234,7 +235,7 @@ describe('runAgent', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.failure).toMatchObject({ kind: 'configuration', backend: 'mock' });
+    expect(result.failure).toMatchObject({ kind: 'configuration', backend: 'claude' });
   });
 
   it('returns ok:false when stdin write fails', async () => {
@@ -242,7 +243,7 @@ describe('runAgent', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.failure).toMatchObject({ kind: 'input-write', backend: 'mock' });
+    expect(result.failure).toMatchObject({ kind: 'input-write', backend: 'claude' });
   });
 
   it('classifies an exit-zero backend provider failure', async () => {
@@ -261,7 +262,7 @@ describe('runAgent', () => {
     if (result.ok) return;
     expect(result.failure).toEqual({
       kind: 'provider-rate-limited',
-      backend: 'mock',
+      backend: 'claude',
       detail: '429 quota exceeded',
     });
   });
@@ -479,7 +480,7 @@ describe('runAgentStreaming', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.failure).toEqual({ kind: 'timeout', backend: 'mock', timeoutMs: 50 });
+    expect(result.failure).toEqual({ kind: 'timeout', backend: 'claude', timeoutMs: 50 });
   });
 
   it('returns error when spawn throws during streaming', async () => {
@@ -493,7 +494,7 @@ describe('runAgentStreaming', () => {
     if (result.ok) return;
     expect(result.failure).toMatchObject({
       kind: 'spawn',
-      backend: 'mock',
+      backend: 'claude',
       detail: 'Error: spawn failed',
     });
   });
@@ -507,7 +508,7 @@ describe('runAgentStreaming', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.failure).toMatchObject({ kind: 'input-write', backend: 'mock' });
+    expect(result.failure).toMatchObject({ kind: 'input-write', backend: 'claude' });
   });
 
   it('returns error with stderr on non-zero exit during streaming', async () => {
@@ -521,7 +522,7 @@ describe('runAgentStreaming', () => {
     if (result.ok) return;
     expect(result.failure).toEqual({
       kind: 'process-exit',
-      backend: 'mock',
+      backend: 'claude',
       exitCode: 1,
       detail: 'process error',
     });
@@ -558,7 +559,7 @@ describe('runAgentStreaming', () => {
     if (result.ok) return;
     expect(result.failure).toEqual({
       kind: 'provider-unavailable',
-      backend: 'mock',
+      backend: 'claude',
       detail: 'overloaded_error',
     });
   });

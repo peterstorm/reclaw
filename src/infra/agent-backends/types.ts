@@ -97,7 +97,9 @@ export type AgentResult =
 export type StreamDelta =
   | { readonly type: 'thinking'; readonly thinking: string }
   | { readonly type: 'text'; readonly text: string }
-  | { readonly type: 'block_start'; readonly blockType: 'thinking' | 'text' };
+  | { readonly type: 'block_start'; readonly blockType: 'thinking' | 'text' }
+  /** The text of the current block was given up: the model starts it over. */
+  | { readonly type: 'discard_text' };
 
 /**
  * Streaming callback, invoked once per stream delta and block start.
@@ -123,20 +125,31 @@ export type BuildArgsOptions = Readonly<{
   modelSelection?: AgentModelSelection;
 }>;
 
+/** What a run's whole output says. */
+export type ParsedOutput = Readonly<{
+  text: string | null;
+  sessionId: string | null;
+  /**
+   * Provider/agent-level failure reported inside an exit-0 run (e.g. pi's
+   * `stopReason: "error"` with a 429 quota message). When this is set, the run
+   * failed even though the process exited cleanly. These are the CLI's own
+   * words, and the runner classifies them.
+   */
+  errorMessage?: string | null;
+  /**
+   * An exit-0 run that has no answer although the CLI named no error. The backend knows what is
+   * wrong from the shape of the output, so it gives the kind too.
+   */
+  failure?: Readonly<{ kind: 'configuration' | 'protocol'; detail: string }> | null;
+  /** What the CLI did not let the run do. A run that answered all the same is not a failure. */
+  refusedActions?: readonly string[];
+}>;
+
 /** What every CLI needs: its environment, and how its output reads. */
 interface AgentCli {
-  readonly name: string;
+  readonly name: AgentBackendName;
   cleanEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
-  parseResult(rawOutput: string): {
-    text: string | null;
-    sessionId: string | null;
-    /**
-     * Provider/agent-level failure reported inside an exit-0 run (e.g. pi's
-     * `stopReason: "error"` with a 429 quota message). When text is null and
-     * this is set, the run failed even though the process exited cleanly.
-     */
-    errorMessage?: string | null;
-  };
+  parseResult(rawOutput: string): ParsedOutput;
   extractStreamDelta(line: string): StreamDelta | null;
   extractSessionId(line: string): string | null;
   /**
@@ -148,6 +161,7 @@ interface AgentCli {
 
 /** A CLI that flags describe completely. It gets the prompt on stdin as it is. */
 export interface ArgvBackend extends AgentCli {
+  readonly startsFrom: 'argv';
   buildArgs(opts: BuildArgsOptions): string[];
 }
 
@@ -173,6 +187,7 @@ export type LaunchPlan = Readonly<{
 
 /** A CLI that reads its instructions and permissions from files, written for each run. */
 export interface FileBackend extends AgentCli {
+  readonly startsFrom: 'files';
   /** Files below the working directory to hand to planLaunch, which the CLI does not read itself. */
   readonly contextFiles: readonly string[];
   planLaunch(opts: LaunchOptions): LaunchPlan;

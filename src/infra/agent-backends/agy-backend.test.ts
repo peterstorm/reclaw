@@ -119,12 +119,49 @@ describe('agyBackend.planLaunch', () => {
     fc.assert(
       fc.property(fc.array(tool), (allowedTools) => {
         const launch = plan({ allowedTools });
-        const { enableTerminalSandbox, permissions } = settings(launch);
+        const { enableTerminalSandbox, agentMode, toolPermission, permissions } = settings(launch);
+        const { commandExecutionPolicy } = frontmatter(launch);
         expect(enableTerminalSandbox).toBe(true);
+        // Absent, it is auto mode, where another model may approve leaving the sandbox.
+        expect(agentMode).toBe('');
+        expect(toolPermission).toBe(
+          commandExecutionPolicy === 'sandbox' ? 'proceed-in-sandbox' : 'request-review',
+        );
         expect(permissions.allow.filter((rule: string) => rule.startsWith('command'))).toEqual([]);
-        expect(['sandbox', 'off']).toContain(frontmatter(launch).commandExecutionPolicy);
+        expect(['sandbox', 'off']).toContain(commandExecutionPolicy);
       }),
     );
+  });
+
+  it.each([
+    [[], [], false],
+    [['Read'], ['read_file(*)'], true],
+    [['Glob'], ['read_file(*)'], true],
+    [['Write'], ['write_file(*)'], true],
+    [['Edit'], ['write_file(*)'], false],
+    // Without the store, a sandbox on NixOS has no loader and starts no program.
+    [['Bash'], ['read_file(/nix/store)'], false],
+    [['WebFetch'], ['read_url(*)'], false],
+    [
+      ['Read', 'Write', 'Bash', 'WebSearch(*)'],
+      ['read_file(*)', 'read_file(/nix/store)', 'write_file(*)', 'read_url(*)'],
+      true,
+    ],
+  ] as const)('opens exactly what %j needs', (allowedTools, allow, allowNonWorkspaceAccess) => {
+    expect(settings(plan({ allowedTools }))).toMatchObject({
+      allowNonWorkspaceAccess,
+      permissions: { allow, deny: [] },
+    });
+  });
+
+  it("lets nothing of the user's own agy setup join in", () => {
+    const launch = plan({ allowedTools: ['Read', 'Skill', 'Task'], skillDirectories: ['/s'] });
+    for (const path of [AGENT_FILE, HELPER_FILE]) {
+      expect(frontmatter(launch, path)).toMatchObject({
+        inheritCustomizations: 'false',
+        inheritMcp: 'false',
+      });
+    }
   });
 
   it('gives a run that may delegate a helper with the same tools and limits, less delegation', () => {
@@ -225,7 +262,12 @@ describe('agyBackend.parseResult', () => {
       says(5, 'fine.\n', 'DONE'),
       result({ response: 'Let me check.\nIt is fine.\n' }),
     );
-    expect(parsed).toEqual({ text: 'It is fine.', sessionId: ID, errorMessage: null });
+    expect(parsed).toEqual({
+      text: 'It is fine.',
+      sessionId: ID,
+      failure: null,
+      refusedActions: [],
+    });
   });
 
   it('returns exactly the last message, however it is cut into deltas', () => {
@@ -256,7 +298,7 @@ describe('agyBackend.parseResult', () => {
     expect(parse(init, says(1, 'half an'), step(1, 'agent_response', 'ERROR')).text).toBeNull();
   });
 
-  it('reports a refused tool as an error, though agy calls it a success', () => {
+  it('fails a run that a refused tool ended, as one another backend can serve', () => {
     const parsed = parse(
       init,
       step(1, 'agent_response', 'DONE'),
@@ -264,7 +306,20 @@ describe('agyBackend.parseResult', () => {
       result({ denied_actions: [{ action: 'command', display_name: 'Bash' }] }),
     );
     expect(parsed.text).toBeNull();
-    expect(parsed.errorMessage).toContain('command');
+    expect(parsed.failure).toEqual({
+      kind: 'configuration',
+      detail: 'agy was refused a permission it needed: command',
+    });
+  });
+
+  it('fails a run that ended at a tool call, narration or not', () => {
+    const parsed = parse(init, says(1, 'Let me check.'), step(2, 'tool', 'DONE'), result());
+    expect(parsed).toMatchObject({ text: null, failure: { kind: 'protocol' } });
+  });
+
+  it('fails a run whose output was cut off before the result', () => {
+    expect(parse(init, says(1, 'The first half')).failure).toMatchObject({ kind: 'protocol' });
+    expect(parse('').failure).toMatchObject({ kind: 'protocol' });
   });
 
   it('does not fail a run that answered despite a refused tool', () => {
@@ -273,7 +328,11 @@ describe('agyBackend.parseResult', () => {
       says(3, 'I could not run it.'),
       result({ denied_actions: [{ action: 'command' }] }),
     );
-    expect(parsed).toMatchObject({ text: 'I could not run it.', errorMessage: null });
+    expect(parsed).toMatchObject({
+      text: 'I could not run it.',
+      failure: null,
+      refusedActions: ['command'],
+    });
   });
 
   it("reports agy's own error, and no session when it never had one", () => {
@@ -319,6 +378,12 @@ describe('agyBackend streaming', () => {
     expect(agyBackend.extractStreamDelta(step(4, 'tool', 'DONE'))).toBeNull();
     expect(agyBackend.extractStreamDelta(step(1, 'agent_response', 'DONE'))).toBeNull();
     expect(agyBackend.extractStreamDelta(init)).toBeNull();
+  });
+
+  it('takes back the text of an attempt that failed', () => {
+    expect(agyBackend.extractStreamDelta(step(3, 'agent_response', 'ERROR'))).toEqual({
+      type: 'discard_text',
+    });
   });
 
   it('knows the session from the first line', () => {

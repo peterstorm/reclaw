@@ -1112,6 +1112,27 @@ describe('bootstrap', () => {
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
     });
 
+    it('gives agy its model and skills, and no other backend its model', async () => {
+      const config: AppConfig = {
+        ...mockConfig,
+        agentBackend: 'agy',
+        agyModel: 'gemini-helium-high',
+        agySkills: ['/skills/vault'],
+      };
+      await runScheduledAgent(config);
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'agy' });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        modelSelection: { model: 'gemini-helium-high' },
+        skillDirectories: ['/skills/vault'],
+      });
+
+      runAgentMock.mockClear();
+      handleScheduledJobMock.mockClear();
+      await runScheduledAgent(config, { backend: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
+    });
+
     it('runs Claude on the service model unless the run pins its own', async () => {
       const config = { ...piConfig, claudeModel: 'claude-opus-5-5' as ClaudeModel };
       await runScheduledAgent(config, { backend: 'claude' });

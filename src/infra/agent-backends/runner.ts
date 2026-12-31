@@ -25,7 +25,7 @@ import {
   formatAgentFailure,
   normalizeAgentFailureDetail,
 } from '../../core/agent-failure.js';
-import { type Result, assertNever, err, ok } from '../../core/types.js';
+import { type AgentBackendName, type Result, assertNever, err, ok } from '../../core/types.js';
 import { type OpenSandbox, openSandbox } from '../agent-sandbox.js';
 import { openRunDirectory, resolveStorePath } from './run-directory.js';
 import type {
@@ -34,6 +34,7 @@ import type {
   AgentResult,
   BuildArgsOptions,
   OnStreamChunk,
+  ParsedOutput,
   SpawnFn,
   StreamChunk,
   StreamDelta,
@@ -64,6 +65,25 @@ function spawnFailure(backend: string, error: unknown): AgentFailure {
   return { kind: /\benoent\b/i.test(detail) ? 'configuration' : 'spawn', backend, detail };
 }
 
+/** File errors that pass: a full disk, too many open files, a device that is busy. */
+const PASSING_FILE_ERRORS: ReadonlySet<unknown> = new Set([
+  'ENOSPC',
+  'EDQUOT',
+  'EMFILE',
+  'ENFILE',
+  'ENOMEM',
+  'EAGAIN',
+  'EBUSY',
+  'EIO',
+]);
+
+/** A run whose files could not be read or written. Only an error that passes is worth a retry. */
+function preparationFailure(backend: AgentBackendName, error: unknown): AgentFailure {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  const kind = PASSING_FILE_ERRORS.has(code) ? 'spawn' : 'configuration';
+  return { kind, backend, detail: `could not prepare the run's files: ${boundedDetail(error)}` };
+}
+
 /**
  * Build a human-readable failure detail for a nonzero subprocess exit.
  *
@@ -77,10 +97,7 @@ function spawnFailure(backend: string, error: unknown): AgentFailure {
 function buildExitDetail(backend: AgentBackend, stderrText: string, rawStdout: string): string {
   const stderr = stderrText.trim();
   const parsedErr = backend.parseResult(rawStdout).errorMessage?.trim() ?? '';
-  const [first, second] = backend.reportsFailureInOutput
-    ? [parsedErr, stderr]
-    : [stderr, parsedErr];
-  const named = first || second;
+  const named = backend.reportsFailureInOutput ? parsedErr || stderr : stderr || parsedErr;
   if (named !== '') return named.slice(0, 800);
 
   const tail = rawStdout
@@ -126,9 +143,11 @@ async function runTeardown(
     return;
   }
   proc.stdin.end();
+  // unread-failure: the exit code decides, and a nonzero one is logged below.
+  const drain = (output: ReadableStream) => new Response(output).text().catch(() => '');
   const [stderrText, , exitCode] = await Promise.all([
-    new Response(proc.stderr).text().catch(() => ''),
-    new Response(proc.stdout).text().catch(() => ''),
+    drain(proc.stderr),
+    drain(proc.stdout),
     proc.exited,
   ]);
   if (exitCode !== 0) {
@@ -206,7 +225,7 @@ async function withLaunch(
 ): Promise<AgentResult> {
   const env = runEnvironment(backend, options);
   const { prompt, cwd, skillDirectories = [] } = options;
-  if ('buildArgs' in backend) {
+  if (backend.startsFrom === 'argv') {
     return execute({ argv: backend.buildArgs(buildArgsOptions(options)), stdin: prompt, env });
   }
 
@@ -218,8 +237,7 @@ async function withLaunch(
       skillDirectories,
     });
   } catch (e) {
-    const detail = `could not write the run's files: ${boundedDetail(e)}`;
-    return failed({ kind: 'configuration', backend: backend.name, detail });
+    return failed(preparationFailure(backend.name, e));
   }
   try {
     const { argv, stdin } = directory.plan;
@@ -367,11 +385,24 @@ async function awaitCleanExit(
   return ok({ durationMs });
 }
 
-/** A failure the backend reported inside an exit-0 run, classified and logged. */
-function reportedFailure(backend: AgentBackend, errorMessage: string): AgentResult {
-  const failure = classifyAgentDiagnostic(backend.name, errorMessage);
-  console.warn(`[runner] ${formatAgentFailure(failure)}`);
-  return failed(failure);
+/**
+ * The failure an exit-0 run's output tells of, logged, or null for a run that answered. The CLI's
+ * own words are classified; what the backend recognised itself already has its kind. It wins over
+ * any text: that is narration from before the failure, and delivering it as the answer would
+ * suppress the retry or the fallback.
+ */
+function outputFailure({ name }: AgentBackend, parsed: ParsedOutput): AgentResult | null {
+  const failure = parsed.errorMessage
+    ? classifyAgentDiagnostic(name, parsed.errorMessage)
+    : parsed.failure && { ...parsed.failure, backend: name };
+  if (failure) {
+    console.warn(`[runner] ${formatAgentFailure(failure)}`);
+    return failed(failure);
+  }
+  // The answer may be to only a part of the task, which the reader of the log should know.
+  if (parsed.refusedActions?.length)
+    console.warn(`[runner] ${name} answered, but was refused: ${parsed.refusedActions.join(', ')}`);
+  return null;
 }
 
 // ─── Sandbox ──────────────────────────────────────────────────────────────────
@@ -470,9 +501,8 @@ async function collectLaunch(
   const { durationMs } = exited.value;
 
   const parsed = backend.parseResult(rawOutput);
-  // A backend-reported failure wins even when an earlier assistant message
-  // produced text before a tool/provider failure terminated the turn.
-  if (parsed.errorMessage) return reportedFailure(backend, parsed.errorMessage);
+  const failure = outputFailure(backend, parsed);
+  if (failure !== null) return failure;
   // parseResult returning null means the backend recognised no structured
   // assistant text in a *successful* (exit 0) run — a parser/output-format
   // mismatch, not a real reply. Surface it instead of silently shipping raw
@@ -526,6 +556,14 @@ function applyStreamDelta(progress: StreamProgress, delta: StreamDelta): StreamP
         phase: 'text',
         blockText: progress.blockText + delta.text,
         text: progress.text + delta.text,
+      };
+    case 'discard_text':
+      // The current block is always the end of `text`.
+      return {
+        ...progress,
+        phase: 'text',
+        blockText: '',
+        text: progress.text.slice(0, progress.text.length - progress.blockText.length),
       };
     default:
       return assertNever(delta);
@@ -623,10 +661,8 @@ function streamedReply(
   // message-end frame was missing/unparseable, so warn for the same diagnostic
   // reason (silent format drift otherwise looks like a healthy short reply).
   const parsed = backend.parseResult(rawOutput);
-  // A backend-reported failure wins even if partial text streamed before the
-  // provider rejected the turn. Treating narration as success would suppress
-  // retries and could persist an incomplete response.
-  if (parsed.errorMessage) return reportedFailure(backend, parsed.errorMessage);
+  const failure = outputFailure(backend, parsed);
+  if (failure !== null) return failure;
   if (parsed.text === null) {
     if (progress.text.length === 0) {
       const detail = 'produced no assistant text on exit-0 stream';

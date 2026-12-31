@@ -176,6 +176,7 @@ function parseClaudeOutput(rawOutput: string): ReturnType<ArgvBackend['parseResu
 
 export const claudeBackend: ArgvBackend = {
   name: 'claude',
+  startsFrom: 'argv',
 
   buildArgs(opts: BuildArgsOptions): string[] {
     const enabledBuiltins = enabledClaudeBuiltins(opts.allowedTools);

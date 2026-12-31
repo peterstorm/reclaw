@@ -13,6 +13,19 @@
 // paths, writes the login and runs the proxy.
 
 import type { FileGrant } from './file-grants.js';
+import type { AgentBackendName } from './types.js';
+
+/**
+ * Whether a web-reader run can use the backend. agy cannot: it starts a sandbox of its own for
+ * commands, and this one forbids nested user namespaces. A new backend must say.
+ */
+const RUNS_SANDBOXED: Readonly<Record<AgentBackendName, boolean>> = {
+  claude: true,
+  pi: true,
+  agy: false,
+};
+
+export const runsSandboxed = (backend: AgentBackendName): boolean => RUNS_SANDBOXED[backend];
 
 export type SandboxMount = {
   /** Path on the host, symlinks resolved. */

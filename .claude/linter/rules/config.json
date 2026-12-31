@@ -141,6 +141,12 @@
       },
       {
         "names": [
+          "gemini-helium-high"
+        ],
+        "reason": "agy model id, shown as an example of what `agy models` prints"
+      },
+      {
+        "names": [
           "INCRBY"
         ],
         "reason": "Redis command; the source calls it through the ioredis method incrby, so the upper-case name appears only in comments and tests"

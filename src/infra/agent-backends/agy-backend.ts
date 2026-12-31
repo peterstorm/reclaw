@@ -5,15 +5,23 @@
  * or a tool list. Both live in an agent file, and permissions in a settings file, so a run is
  * planned as argv, stdin and files (FileBackend), and the runner writes the files.
  *
- * Commands run in agy's own sandbox, which stays on. It reaches the web and the user's files, but
- * not ~/.config, sudo, systemd, Docker, localhost or any address given as an IP.
+ * Commands run in agy's own sandbox, which stays on. It reaches the user's files, and the web when
+ * the run has a web tool, but not ~/.config, sudo, systemd, Docker, localhost or any address given
+ * as an IP.
  */
 
 import { join } from 'node:path';
 import { type UnknownRecord, isRecord } from '../../core/is-record.js';
 import { assertNever } from '../../core/types.js';
 import { parseJsonLine } from './json-line.js';
-import type { ContextFile, FileBackend, LaunchOptions, LaunchPlan, StreamDelta } from './types.js';
+import type {
+  ContextFile,
+  FileBackend,
+  LaunchOptions,
+  LaunchPlan,
+  ParsedOutput,
+  StreamDelta,
+} from './types.js';
 
 // ─── Tools ────────────────────────────────────────────────────────────────────
 
@@ -143,7 +151,8 @@ function agentFile(
 function settingsFile(grants: Grants, promptPath: string | null): string {
   const { tools, web } = grants;
   return JSON.stringify({
-    // Unset, a headless run is in auto mode, where another model approves leaving the sandbox.
+    // Empty on purpose. Without this key a headless run is in auto mode, where another model
+    // approves leaving the sandbox.
     agentMode: '',
     toolPermission: tools.has('run_command') ? 'proceed-in-sandbox' : 'request-review',
     enableTerminalSandbox: true,
@@ -152,6 +161,8 @@ function settingsFile(grants: Grants, promptPath: string | null): string {
       allow: [
         ...(tools.has('read_file') ? ['read_file(*)'] : []),
         ...(promptPath !== null ? [`read_file(${promptPath})`] : []),
+        // The sandbox mounts what may be read. Without the store no program in it starts on NixOS.
+        ...(tools.has('run_command') ? ['read_file(/nix/store)'] : []),
         ...(tools.has('write_file') || tools.has('edit_file') ? ['write_file(*)'] : []),
         ...(web ? ['read_url(*)'] : []),
       ],
@@ -160,57 +171,64 @@ function settingsFile(grants: Grants, promptPath: string | null): string {
   });
 }
 
+function commandLine(opts: LaunchOptions): readonly string[] {
+  const { runDirectory, modelSelection, resumeSessionId } = opts;
+  return [
+    'agy',
+    // Print mode, with the prompt on stdin: agy reads stdin only as stream-json.
+    '-p=',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    // The runner has the deadline.
+    '--print-timeout',
+    '0s',
+    // A shared server would run the commands outside this run's containment and environment.
+    '--no-server',
+    '--disable-slash-commands',
+    '--add-dir',
+    runDirectory,
+    '--agent',
+    AGENT,
+    '--settings',
+    join(runDirectory, SETTINGS),
+    ...(modelSelection?.model ? ['--model', modelSelection.model] : []),
+    ...(resumeSessionId ? ['--conversation', resumeSessionId] : []),
+  ];
+}
+
 function planLaunch(opts: LaunchOptions): LaunchPlan {
-  const { prompt, runDirectory, modelSelection, resumeSessionId } = opts;
+  const { prompt, runDirectory } = opts;
   const promptPath =
     Buffer.byteLength(prompt, 'utf8') > MAX_MESSAGE_BYTES ? join(runDirectory, PROMPT) : null;
-  const granted = grantsFor(opts.allowedTools);
-  const grants: Grants =
-    promptPath === null ? granted : { ...granted, tools: new Set([...granted.tools, 'read_file']) };
+  const grants = grantsFor(opts.allowedTools);
+  // A run that must read its prompt gets the tool for it. The settings are given `grants`, so the
+  // tool opens that one file and no other.
+  const agentGrants: Grants =
+    promptPath === null ? grants : { ...grants, tools: new Set([...grants.tools, 'read_file']) };
   const message =
     promptPath === null
       ? prompt
       : `My message is too long to send here. Read all of ${promptPath}, in parts if needed, and do what it says.`;
   const skills = grants.skills ? opts.skillDirectories : [];
-  const body = instructions(opts, grants);
+  const body = instructions(opts, agentGrants);
   // The helper has the same tools and limits, and cannot delegate further.
   const helperGrants: Grants = {
-    ...grants,
-    tools: new Set([...grants.tools].filter((tool) => tool !== 'invoke_subagent')),
+    ...agentGrants,
+    tools: new Set([...agentGrants.tools].filter((tool) => tool !== 'invoke_subagent')),
   };
 
   return {
-    argv: [
-      'agy',
-      // Print mode, with the prompt on stdin: agy reads stdin only as stream-json.
-      '-p=',
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      // The runner has the deadline.
-      '--print-timeout',
-      '0s',
-      // A shared server would run the commands outside this run's containment and environment.
-      '--no-server',
-      '--disable-slash-commands',
-      '--add-dir',
-      runDirectory,
-      '--agent',
-      AGENT,
-      '--settings',
-      join(runDirectory, SETTINGS),
-      ...(modelSelection?.model ? ['--model', modelSelection.model] : []),
-      ...(resumeSessionId ? ['--conversation', resumeSessionId] : []),
-    ],
+    argv: commandLine(opts),
     stdin: `${JSON.stringify({ event: 'user', message: { content: message } })}\n`,
     files: {
       [`${PLUGIN}/plugin.json`]: JSON.stringify({ name: AGENT }),
-      [`${PLUGIN}/agents/${AGENT}.md`]: agentFile('main', body, grants, skills),
-      ...(grants.tools.has('invoke_subagent')
+      [`${PLUGIN}/agents/${AGENT}.md`]: agentFile('main', body, agentGrants, skills),
+      ...(agentGrants.tools.has('invoke_subagent')
         ? { [`${PLUGIN}/agents/${HELPER}.md`]: agentFile('helper', body, helperGrants, skills) }
         : {}),
-      [SETTINGS]: settingsFile(granted, promptPath),
+      [SETTINGS]: settingsFile(grants, promptPath),
       ...(promptPath !== null ? { [PROMPT]: prompt } : {}),
     },
   };
@@ -310,27 +328,43 @@ function nextAnswer(answer: Answer, frame: AgyFrame): Answer {
   }
 }
 
-function parseAgyOutput(rawOutput: string): ReturnType<FileBackend['parseResult']> {
+/** The conversation a frame names: only the first and the last do. */
+const sessionIdOf = (frame: AgyFrame | null): string | null =>
+  frame?.kind === 'init' || frame?.kind === 'result' ? frame.sessionId : null;
+
+/**
+ * Why an exit-0 run has no answer to deliver, when agy named no error. A refusal is `configuration`:
+ * the same run is refused again here, and another backend can serve it.
+ */
+function missingAnswer(
+  text: string | null,
+  result: Extract<AgyFrame, { kind: 'result' }> | undefined,
+): NonNullable<ParsedOutput['failure']> | null {
+  if (result === undefined) return { kind: 'protocol', detail: 'the output ends without a result' };
+  if (text !== null) return null;
+  return result.denied.length > 0
+    ? {
+        kind: 'configuration',
+        detail: `agy was refused a permission it needed: ${result.denied.join(', ')}`,
+      }
+    : { kind: 'protocol', detail: 'the run ended without an answer' };
+}
+
+function parseAgyOutput(rawOutput: string): ParsedOutput {
   const frames = rawOutput
     .split('\n')
     .map(parseAgyFrame)
     .filter((frame) => frame !== null);
   const text = frames.reduce(nextAnswer, NO_ANSWER).text.trim() || null;
-  const sessions = frames.flatMap((frame) =>
-    (frame.kind === 'init' || frame.kind === 'result') && frame.sessionId !== null
-      ? [frame.sessionId]
-      : [],
-  );
+  const sessionId = frames.map(sessionIdOf).findLast((id) => id !== null) ?? null;
   const result = frames.findLast((frame) => frame.kind === 'result');
-  // agy exits 0 with status SUCCESS when it was refused a tool and stopped there.
-  const denial =
-    text === null && result !== undefined && result.denied.length > 0
-      ? `agy was refused a permission it needed: ${result.denied.join(', ')}`
-      : null;
+  // agy's own error says more than what can be told from the shape of its output.
+  if (result?.error) return { text, sessionId, errorMessage: result.error };
   return {
     text,
-    sessionId: sessions.at(-1) ?? null,
-    errorMessage: result?.error ?? denial,
+    sessionId,
+    failure: missingAnswer(text, result),
+    refusedActions: result?.denied ?? [],
   };
 }
 
@@ -350,6 +384,7 @@ export const withAgyFileLogin = <Env extends Record<string, string | undefined>>
 
 export const agyBackend: FileBackend = {
   name: 'agy',
+  startsFrom: 'files',
   // agy reads neither file by itself: Claude's instructions for the workspace, and the memories
   // cortex keeps ready for a new session, which its hooks give Claude and Pi.
   contextFiles: ['CLAUDE.md', '.claude/cortex-memory.local.md'],
@@ -365,13 +400,13 @@ export const agyBackend: FileBackend = {
   extractStreamDelta(line: string): StreamDelta | null {
     const frame = parseAgyFrame(line);
     if (frame?.kind === 'answer' && frame.text !== '') return { type: 'text', text: frame.text };
+    if (frame?.kind === 'answer-failed') return { type: 'discard_text' };
     // agy marks no start of a new message; what follows a tool call is one.
     if (frame?.kind === 'tool' && frame.started) return { type: 'block_start', blockType: 'text' };
     return null;
   },
 
   extractSessionId(line: string): string | null {
-    const frame = parseAgyFrame(line);
-    return frame?.kind === 'init' || frame?.kind === 'result' ? frame.sessionId : null;
+    return sessionIdOf(parseAgyFrame(line));
   },
 };
