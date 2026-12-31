@@ -7,8 +7,13 @@ import {
   type FoodPlanSettings,
   parseFoodPlanNote,
 } from '../core/food-plan-note.js';
+import { BOOKMARKS_NOTE } from '../core/recipe-sites.js';
 import { type Result, err } from '../core/types.js';
 import { readIfExists } from './learning-vault.js';
+
+/** The user's recipe bookmarks, or null when the vault has no such note. */
+export const readBookmarksNote = (vaultRoot: string): Promise<string | null> =>
+  readIfExists(join(vaultRoot, BOOKMARKS_NOTE));
 
 /** The settings, or what the user has to mend. A vault that cannot be read throws. */
 export const readFoodPlanNote = async (

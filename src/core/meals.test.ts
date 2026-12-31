@@ -30,6 +30,7 @@ const ingredient = (name: string, ...choices: readonly Packs[]): Ingredient => (
   name,
   choices,
   basic: false,
+  leave: null,
 });
 const recipe = (...ingredients: readonly Ingredient[]): Recipe => ({
   id: 'stew-1',
@@ -102,6 +103,7 @@ describe('the shopping list', () => {
         buy: [packs(onions, 2), packs(product('9', 'Sukkerærter'))],
         atHome: ['Spidskommen', 'Neutral solsikkeolie', 'Terning', 'Salt'],
         leftOut: [],
+        yours: [],
         unavailable: [],
       },
     });
@@ -119,6 +121,25 @@ describe('the shopping list', () => {
       ok: false,
       error: { unknown: ['Fisk'] },
     });
+  });
+
+  it('leaves to the user what is optional or a matter of taste, unless asked for it', () => {
+    const wine = {
+      ...ingredient('rødvin', packs(product('7', 'Rødvin'))),
+      leave: 'your choice',
+    } as const;
+    const list = shoppingList([recipe(wine)], wishes());
+    expect(list.ok && [list.value.buy, list.value.yours]).toEqual([[], ['rødvin (your choice)']]);
+    const asked = shoppingList([recipe(wine)], wishes({ buyAlso: ['rødvin'] }));
+    expect(asked.ok && [asked.value.buy.length, asked.value.yours]).toEqual([1, []]);
+  });
+
+  it('takes a wish for a whole word of an ingredient', () => {
+    const rice = ingredient('basmati ris', packs(product('8', 'Basmati ris')));
+    const garlic = ingredient('hvidløg', packs(product('9', 'Hvidløg')));
+    const list = shoppingList([recipe(rice, garlic)], wishes({ leaveOut: ['ris'] }));
+    expect(list.ok && list.value.leftOut).toEqual(['basmati ris']);
+    expect(shoppingList([recipe(garlic)], wishes({ leaveOut: ['løg'] })).ok).toBe(false);
   });
 
   it('names what the store has none of', () => {

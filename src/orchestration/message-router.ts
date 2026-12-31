@@ -9,6 +9,7 @@ import {
 import { parseDlqCommand } from '../core/dead-letter.js';
 import { isContactsReply } from '../core/dotslash-contacts.js';
 import { errorMessage } from '../core/error-message.js';
+import { foodChoice, parseFoodCommand } from '../core/food-request.js';
 import { isMailReply, mailHeader, parseMailQuestion } from '../core/mail-search.js';
 import { splitMessage } from '../core/message-splitter.js';
 import {
@@ -67,6 +68,7 @@ import type {
   TelegramIncomingMessage,
 } from '../infra/telegram.js';
 import { runDlqCommand } from './dlq-command.js';
+import type { FoodDesk } from './food-desk.js';
 import type { MailSearch } from './mail-handler.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -87,6 +89,8 @@ export type MessageRouterDeps = {
   readonly vaultBasePath?: string;
   /** Answers /mail; absent when no Gmail OAuth client is configured. */
   readonly searchMail?: MailSearch;
+  /** Answers /food and a choice from the food plan. */
+  readonly askFood: FoodDesk;
 };
 
 // ─── Command Discriminated Union ─────────────────────────────────────────────
@@ -99,6 +103,7 @@ type Command =
   | { readonly kind: 'podcast' }
   | { readonly kind: 'ask' }
   | { readonly kind: 'mail' }
+  | { readonly kind: 'food' }
   | { readonly kind: 'status' }
   | { readonly kind: 'run' }
   | { readonly kind: 'dlq' }
@@ -118,6 +123,7 @@ function parseCommandKind(text: string): Command {
   if (lower.startsWith('/podcast')) return { kind: 'podcast' };
   if (lower.startsWith('/ask')) return { kind: 'ask' };
   if (/^\/mail(?:\s|$)/.test(lower)) return { kind: 'mail' };
+  if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food' };
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
@@ -126,11 +132,14 @@ function parseCommandKind(text: string): Command {
 /**
  * What an update asks for. An update carrying files is always chat. A plain reply to a mail
  * answer is another mail question: as chat it would hand the email's text to an agent with tools.
+ * A reply that chooses from the food plan needs no agent.
  */
 function commandOf(msg: IncomingMessage): Command {
   if (hasAttachments(msg)) return { kind: 'chat' };
   const command = parseCommandKind(msg.text);
-  return command.kind === 'chat' && isMailReply(msg.replyContext) ? { kind: 'mail' } : command;
+  if (command.kind !== 'chat') return command;
+  if (isMailReply(msg.replyContext)) return { kind: 'mail' };
+  return foodChoice(msg.text, msg.replyContext) === null ? command : { kind: 'food' };
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
@@ -171,6 +180,7 @@ export async function routeMessage(
     .with({ kind: 'podcast' }, () => complete(routePodcastCommand(msg, deps)))
     .with({ kind: 'ask' }, () => complete(runAsk(msg, deps)))
     .with({ kind: 'mail' }, () => complete(routeMailCommand(msg, deps)))
+    .with({ kind: 'food' }, () => complete(routeFoodCommand(msg, deps)))
     .with({ kind: 'status' }, () => complete(routeStatusCommand(msg, deps)))
     .with({ kind: 'run' }, () => complete(routeRunCommand(msg, deps)))
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
@@ -469,6 +479,10 @@ const HELP_TEXT = [
   '/mail <question>',
   '  Answer a question from Gmail (read-only). Reply to the answer to follow up.',
   '',
+  '/food — Suggest dishes for the weekend. Reply "1 and B" to fill the nemlig.com basket.',
+  '/food <recipe link> [portions] — What a recipe needs and costs there',
+  '/food basket — What the basket has now',
+  '',
   '/podcast <vault-path> [--format deep-dive|brief|critique|debate] [--length short|default|long]',
   '  Generate audio podcast from a vault note',
   '  Vault path: use Obsidian "Copy vault path" (e.g. reclaw/core/architecture)',
@@ -635,6 +649,37 @@ async function routeMailCommand(msg: IncomingMessage, deps: MessageRouterDeps): 
     })
     .catch((thrown: unknown) => {
       console.error(`[router] /mail notice not delivered: ${errorMessage(thrown)}`);
+    });
+}
+
+// ─── /food ───────────────────────────────────────────────────────────────────
+
+/** Titles come from recipe sites, so they go out as plain text. */
+const FOOD_SEND_OPTIONS = { plain: true, noPreview: true } as const;
+
+async function routeFoodCommand(msg: IncomingMessage, deps: MessageRouterDeps): Promise<void> {
+  const { askFood, telegram } = deps;
+  const request = foodChoice(msg.text, msg.replyContext) ?? parseFoodCommand(msg.text);
+  if (!request.ok) {
+    await telegram.sendMessage(msg.chatId, request.error, FOOD_SEND_OPTIONS);
+    return;
+  }
+  await telegram.sendMessage(msg.chatId, 'One moment, I am asking nemlig.com…');
+
+  // Detached: it takes up to a few minutes and would hold back every other message. Filling the basket twice is
+  // filling it once, so a request lost to a restart can simply be sent again.
+  void askFood(request.value)
+    .catch((thrown: unknown) => {
+      console.error(`[router] /food failed: ${errorMessage(thrown)}`);
+      return 'That failed unexpectedly. Send it again; nothing is put into the basket twice.';
+    })
+    .then((answer) =>
+      telegram.sendChunkedMessage(msg.chatId, splitMessage(answer), FOOD_SEND_OPTIONS),
+    )
+    .catch((thrown: unknown) => {
+      console.error(
+        `[router] /food answer not delivered to ${msg.chatId}: ${errorMessage(thrown)}`,
+      );
     });
 }
 

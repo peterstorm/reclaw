@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FoodPlanSettings } from '../core/food-plan-note.js';
 import { BURGER_SHELF } from '../core/food-plan.js';
 import type { StoreError } from '../core/groceries.js';
+import type { Found } from '../core/ingredients.js';
 import { isoDateSchema } from '../core/iso-date.js';
 import type { Ingredient, MealStore, Recipe, Want } from '../core/meals.js';
 import { err, ok } from '../core/types.js';
@@ -19,6 +20,7 @@ import {
 const ingredient = (id: string, name: string, packs = 1): Ingredient => ({
   name,
   basic: false,
+  leave: null,
   choices: [
     {
       packs,
@@ -34,6 +36,20 @@ const ingredient = (id: string, name: string, packs = 1): Ingredient => ({
     },
   ],
 });
+const FOUND: Readonly<Record<string, readonly Found[]>> = {
+  løg: (ingredient('10', 'Løg').choices ?? []).map(({ product }) => ({
+    product,
+    holds: { unit: 'g', count: 500 },
+    shelf: 'Grov grønt',
+  })),
+};
+const page = (title: string, ...lines: readonly string[]) =>
+  `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'Recipe',
+    name: title,
+    recipeYield: '4 personer',
+    recipeIngredient: lines,
+  })}</script>`;
 const INGREDIENTS: Readonly<Record<string, readonly Ingredient[]>> = {
   'beef-burger': [ingredient('1', 'Hakket oksekød'), ingredient('2', 'Boller')],
   'fish-burger': [ingredient('3', 'Fisk')],
@@ -47,6 +63,7 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
     basket: new Map<string, number>(),
     writes: [] as Want[],
     opened: [] as string[],
+    searched: [] as string[],
     failing: new Map<string, StoreError>(),
     /** A limit per customer. */
     most: 99,
@@ -86,7 +103,10 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
       };
       return failureOf('every recipe') ?? failureOf(id) ?? ok(recipe);
     },
-    search: async () => ok([]),
+    search: async (text) => {
+      nemlig.searched.push(text);
+      return failureOf('search') ?? ok(FOUND[text] ?? []);
+    },
     slots: async () => ok([]),
     basket: async () => failureOf('basket') ?? ok(basketNow()),
     setPacks: async (productId, packs) => {
@@ -97,16 +117,23 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
       return ok(basketNow());
     },
   };
+  const pages = new Map<string, string>();
+  const notes = { bookmarks: null as string | null };
   const clock = { now: new Date('2026-12-31T08:00:00Z') };
   const ports: FoodPlanPorts = {
     ledger,
     history,
     connect: () => store,
     now: () => clock.now,
+    readPage: async (url) => {
+      const html = pages.get(url);
+      return html === undefined ? err({ reason: 'HTTP 404' }) : ok(html);
+    },
+    readBookmarks: async () => notes.bookmarks,
     readSettings: async () =>
       ok({ people: 4, notForUs: [], atHome: [], organicFirst: false, ...settings }),
   };
-  return { ledger, history, nemlig, ports, clock };
+  return { ledger, history, nemlig, ports, clock, pages, notes };
 };
 
 const dishesIn = (text: string) => [...text.matchAll(/^[1-3B]\. (\S+):/gm)].map((m) => m[1]);
@@ -162,6 +189,75 @@ describe('the suggestion', () => {
       'beef-burger',
       'fish-burger',
     ]);
+  });
+});
+
+describe('a dish of a recipe site', () => {
+  const STEW = 'https://mummum.dk/kyllingegryde/';
+  const KORMA = 'https://www.valdemarsro.dk/kyllinge-korma/';
+  const LISTING = 'https://www.valdemarsro.dk/gryderetter/';
+
+  it('takes a place in the plan, and so does one of the bookmarks', async () => {
+    const { ports, pages, notes, nemlig } = setUp();
+    notes.bookmarks = `- [Stew](${STEW})\n- [Fish](https://mummum.dk/laks/)`;
+    pages.set(STEW, page('Kyllingegryde', '2 løg'));
+    pages.set(LISTING, `<a href="/kyllinge-korma/">Korma</a><a href="${STEW}">Stew</a>`);
+    pages.set(KORMA, page('Korma', '400 g løg'));
+    const plan = await suggestFoodPlan(ports);
+    if (!plan.ok) throw new Error(plan.error.kind);
+    expect(plan.value).toMatch(/^2\. Kyllingegryde \(your bookmark\): about 50 kr for 8 portions/m);
+    expect(plan.value).toMatch(/^3\. Korma: about 100 kr for 8 portions/m);
+    expect(plan.value).toContain('Could not be read this time: Mummum, Arla, Ullas Opskrifter.');
+    expect(nemlig.searched).toEqual(['løg']);
+  });
+
+  it('leaves its place to the store when no page can be read', async () => {
+    const { ports, notes } = setUp();
+    notes.bookmarks = `[Stew](${STEW})`;
+    const plan = await suggestFoodPlan(ports);
+    if (!plan.ok) throw new Error(plan.error.kind);
+    expect(dishesIn(plan.value)).toHaveLength(4);
+    expect(plan.value).toContain('your bookmarks.');
+  });
+
+  it('stops the plan when it is the store that fails', async () => {
+    const { ports, pages, notes, nemlig } = setUp();
+    notes.bookmarks = `[Stew](${STEW})`;
+    pages.set(STEW, page('Kyllingegryde', '2 løg'));
+    nemlig.failing.set('search', { kind: 'refused', status: 503 });
+    expect(await suggestFoodPlan(ports)).toEqual({
+      ok: false,
+      error: { kind: 'refused', status: 503 },
+    });
+  });
+
+  it('goes into the basket like one of the store', async () => {
+    const { ports, pages, nemlig } = setUp();
+    pages.set(STEW, page('Kyllingegryde', '800 g løg', '1 tsk salt', '2 dl rødvin'));
+    const wishes = { organicFirst: false, atHome: [], buyAlso: [], leaveOut: [] };
+    const recipes = [{ id: STEW, portions: 8 }];
+    const filled = await fillBasket(ports, { recipes, products: [], wishes });
+    expect(filled.ok && filled.value.list).toMatchObject({
+      atHome: ['salt'],
+      yours: ['rødvin (your choice)'],
+      unavailable: [],
+    });
+    expect(Object.fromEntries(nemlig.basket)).toEqual({ '10': 4 });
+  });
+
+  it.each([
+    ['is gone', undefined, 'HTTP 404'],
+    ['has no recipe', '<p>Moved</p>', 'there is no recipe on it'],
+  ])('is an error when its page %s', async (_, html, reason) => {
+    const { ports, pages, nemlig } = setUp();
+    if (html !== undefined) pages.set(STEW, html);
+    const wishes = { organicFirst: false, atHome: [], buyAlso: [], leaveOut: [] };
+    const order = { recipes: [{ id: STEW, portions: 8 }], products: [], wishes };
+    expect(await fillBasket(ports, order)).toEqual({
+      ok: false,
+      error: { kind: 'no-page', url: STEW, reason },
+    });
+    expect(nemlig.writes).toEqual([]);
   });
 });
 

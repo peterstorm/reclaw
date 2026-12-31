@@ -6,7 +6,14 @@
 import type { FoodPlanSettings } from './food-plan-note.js';
 import { addDays } from './household-supply.js';
 import { type IsoDate, isoDateSchema } from './iso-date.js';
-import { type DeliverySlot, type Dish, type Recipe, listCost, shoppingList } from './meals.js';
+import {
+  type DeliverySlot,
+  type Dish,
+  type Recipe,
+  type ShoppingList,
+  listCost,
+  shoppingList,
+} from './meals.js';
 import { hash53Hex } from './short-hash.js';
 import { kroner } from './spending.js';
 
@@ -22,6 +29,8 @@ export const LEFTOVER_SHELVES = [
 /** Also has sandwiches, and burgers of anything. */
 export const BURGER_SHELF = 'burger';
 export const SUGGESTED = 3;
+/** The sign of the burgers in the message. */
+export const BURGERS = 'B';
 /** One dish, eaten on Saturday and on Sunday. */
 export const WEEKEND_DAYS = 2;
 
@@ -33,6 +42,9 @@ export type PastDish = {
   readonly day: IsoDate;
   readonly kind: keyof typeof REST_DAYS;
 };
+
+/** More than this to find elsewhere, and it is no dish to suggest. */
+const MOST_NOT_SOLD = 2;
 
 export type Shelf = { readonly name: string; readonly dishes: readonly Dish[] };
 
@@ -95,6 +107,10 @@ export const isForUs = (
   return !notForUs.some((word) => texts.some((text) => text.includes(word)));
 };
 
+/** Whether the store sells about all of it. */
+export const isSold = (recipe: Recipe, settings: PriceSettings): boolean =>
+  listFor(recipe, settings).unavailable.length <= MOST_NOT_SOLD;
+
 /** Without the one for Halloween, which looks like a spider. */
 export const isCalledBurger = ({ title }: Dish): boolean =>
   /burger|sliders/i.test(title) && !/edderkop/i.test(title);
@@ -105,9 +121,9 @@ export const isOfBeef = ({ ingredients }: Pick<Recipe, 'ingredients'>): boolean 
 
 type Hours = { readonly from: number; readonly to: number };
 /** In time to cook burgers, and with somebody at home. */
-const FRIDAY_HOURS: Hours = { from: 12, to: 18 };
+export const FRIDAY_HOURS: Hours = { from: 12, to: 18 };
 /** In time to cook on Saturday. */
-const SATURDAY_HOURS: Hours = { from: 8, to: 16 };
+export const SATURDAY_HOURS: Hours = { from: 8, to: 16 };
 
 /** The cheapest time within these hours that can still be ordered; of equal ones the shortest wait. */
 export const bestSlot = (
@@ -135,10 +151,12 @@ const deadline = (at: string): string => {
     : `${dayName(day)} at ${time}`;
 };
 
-const slotLine = ({ day, from, to, hundredths, orderBefore }: DeliverySlot): string =>
+export const slotLine = ({ day, from, to, hundredths, orderBefore }: DeliverySlot): string =>
   `${dayName(day)} ${from}-${to}, ${kroner(hundredths)}, order by ${deadline(orderBefore)}`;
 
 // ─── The message ──────────────────────────────────────────────────────────────
+
+export type Suggestion = { readonly recipe: Recipe; readonly bookmarked: boolean };
 
 export type FoodPlan = {
   readonly friday: IsoDate;
@@ -146,28 +164,53 @@ export type FoodPlan = {
   readonly settings: FoodPlanSettings;
   /** Null: none could be found. */
   readonly burgers: Recipe | null;
-  readonly dishes: readonly Recipe[];
+  readonly dishes: readonly Suggestion[];
+  /** What could not be asked for dishes this time. */
+  readonly unread: readonly string[];
   readonly slots: readonly DeliverySlot[];
   /** The store delivers nothing below it. */
   readonly minimum: number;
 };
 
-/** What the products cost, without what is probably at home. */
-const priceOf = (
-  recipe: Recipe,
-  { organicFirst, atHome }: Pick<FoodPlanSettings, 'organicFirst' | 'atHome'>,
-): number => {
+type PriceSettings = Pick<FoodPlanSettings, 'organicFirst' | 'atHome'>;
+
+/** What to buy for it when the user wishes nothing special. */
+export const listFor = (recipe: Recipe, { organicFirst, atHome }: PriceSettings): ShoppingList => {
   const list = shoppingList([recipe], { organicFirst, atHome, buyAlso: [], leaveOut: [] });
-  // unread-failure: without wishes there is none that could be unknown
-  return list.ok ? listCost(list.value) : 0;
+  if (!list.ok) throw new Error('unreachable: no wish was given that could be unknown');
+  return list.value;
 };
 
-const recipeLine = (recipe: Recipe, settings: FoodPlanSettings): string => {
-  const price = priceOf(recipe, settings);
-  const plain = priceOf(recipe, { ...settings, organicFirst: false });
+const LONG = 180;
+const duration = (minutes: number): string =>
+  minutes < LONG ? `${minutes} min` : `${Math.round(minutes / 30) / 2} hours`;
+
+/** The food messages start with it, so that a reply to one is known. */
+export const FOOD_MARKER = '🍲';
+
+/**
+ * A dish that can be chosen, by the sign before it. `offersIn` of `food-request.ts` reads the sign, the
+ * portions and the address back from the message.
+ */
+export const offer = (
+  sign: string,
+  recipe: Recipe,
+  settings: PriceSettings,
+  bookmarked = false,
+): string => {
+  const list = listFor(recipe, settings);
+  const price = listCost(list);
+  const plain = listCost(listFor(recipe, { ...settings, organicFirst: false }));
   const cheaper = kroner(plain) === kroner(price) ? '' : `, ${kroner(plain)} not organic`;
-  const time = recipe.minutes === null ? '' : `${recipe.minutes} min, `;
-  return `${recipe.title.trim()}: ${time}about ${kroner(price)} for ${recipe.portions} portions${cheaper}\n   ${recipe.url}`;
+  const time = recipe.minutes === null ? '' : `${duration(recipe.minutes)}, `;
+  const mark = bookmarked ? ' (your bookmark)' : '';
+  const missing =
+    list.unavailable.length === 0 ? [] : [`   Not at nemlig.com: ${list.unavailable.join(', ')}`];
+  return [
+    `${sign}. ${recipe.title.trim()}${mark}: ${time}about ${kroner(price)} for ${recipe.portions} portions${cheaper}`,
+    `   ${recipe.url}`,
+    ...missing,
+  ].join('\n');
 };
 
 export const foodPlanMessage = ({
@@ -176,21 +219,25 @@ export const foodPlanMessage = ({
   settings,
   burgers,
   dishes,
+  unread,
   slots,
   minimum,
 }: FoodPlan): string => {
   const onFriday = bestSlot(slots, friday, FRIDAY_HOURS, now);
   const onSaturday = bestSlot(slots, addDays(friday, 1), SATURDAY_HOURS, now);
   return [
-    '🍲 One dish for Saturday and Sunday',
+    `${FOOD_MARKER} One dish for Saturday and Sunday`,
     ...(dishes.length === 0 ? ['None of the dishes fits what your note leaves out.'] : []),
-    ...dishes.map((dish, i) => `${i + 1}. ${recipeLine(dish, settings)}`),
+    ...dishes.map(({ recipe, bookmarked }, i) =>
+      offer(String(i + 1), recipe, settings, bookmarked),
+    ),
+    ...(unread.length === 0 ? [] : [`Could not be read this time: ${unread.join(', ')}.`]),
     ...(burgers === null
       ? []
       : [
           '',
           '🍔 Burgers on Friday, if you make them yourselves',
-          `B. ${recipeLine(burgers, settings)}`,
+          offer(BURGERS, burgers, settings),
         ]),
     '',
     '🚚 Delivery',
@@ -201,6 +248,6 @@ export const foodPlanMessage = ({
       : []),
     `• nemlig.com delivers from ${kroner(minimum)} of products.`,
     '',
-    'Reply with a number, and B if you want the burgers. I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.',
+    'Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic". I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.',
   ].join('\n');
 };

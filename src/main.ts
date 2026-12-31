@@ -36,6 +36,7 @@ import type { SkillWatcher } from './infra/skill-watcher.js';
 import type { TelegramAdapter } from './infra/telegram.js';
 import type { createTelegramAdapter } from './infra/telegram.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
+import type { FoodDesk } from './orchestration/food-desk.js';
 import type { FugueReviews } from './orchestration/fugue-reviews.js';
 import type { MailSearch } from './orchestration/mail-handler.js';
 import { routeMessage } from './orchestration/message-router.js';
@@ -151,6 +152,7 @@ type NotebookLMConfig = Pick<
 type Components = {
   /** Undefined when no Gmail OAuth client is configured. */
   readonly searchMail: MailSearch | undefined;
+  readonly askFood: FoodDesk;
   /** Undefined when no Fugue host is configured. */
   readonly fugueReviews: FugueReviews | undefined;
   readonly telegram: TelegramAdapter;
@@ -461,6 +463,7 @@ async function buildComponents(
     scheduler,
     notebookLM: lazyNotebookLM(config, injected.createNotebookLMAdapterFn ?? loadNotebookLMAdapter),
     searchMail: await mailSearch(config),
+    askFood: await foodRequests(),
     fugueReviews: await fugueReviewsIn(telegram, redisStores.fugue, config),
   };
 }
@@ -521,6 +524,15 @@ async function mailSearch(config: MailConfig): Promise<MailSearch | undefined> {
       now: () => new Date(),
     }),
   );
+}
+
+/** /food, and choices from the food plan. One at a time: they share one login and one basket. */
+async function foodRequests(): Promise<FoodDesk> {
+  const [{ withFoodPorts }, { foodDesk }] = await Promise.all([
+    import('./infra/food-ports.js'),
+    import('./orchestration/food-desk.js'),
+  ]);
+  return serialized(foodDesk(withFoodPorts));
 }
 
 /** Exits on the first invalid id: Telegram must never run with a partial allow-list. */
@@ -817,10 +829,11 @@ function routeTelegramMessages(
     | 'skillWatcher'
     | 'notebookLM'
     | 'searchMail'
+    | 'askFood'
   >,
 ): void {
   const { telegram, sessionStore, queues, quotaTracker, skillWatcher, notebookLM } = components;
-  const { searchMail } = components;
+  const { searchMail, askFood } = components;
   telegram.onMessage((msg) =>
     routeMessage(msg, {
       telegram,
@@ -832,6 +845,7 @@ function routeTelegramMessages(
       getNotebookLM: notebookLM.get,
       vaultBasePath: config.obsidianVaultPath ?? config.workspacePath,
       ...(searchMail !== undefined ? { searchMail } : {}),
+      askFood,
     }),
   );
 }

@@ -133,7 +133,7 @@ export type HtmlElement = {
 };
 
 /** The first of a name counts, as in a browser. */
-function readAttributes(raw: string): ReadonlyMap<string, string> {
+export function readAttributes(raw: string): ReadonlyMap<string, string> {
   const pairs = raw.matchAll(/([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?/g);
   return new Map(
     [...pairs]

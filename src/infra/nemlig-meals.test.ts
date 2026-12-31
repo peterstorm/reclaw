@@ -262,7 +262,15 @@ it('searches with the delivery of the basket', async () => {
       json({
         Products: {
           Products: [
-            { Id: '100', Name: 'Rødløg øko.', Description: '750 g', Price: 18 },
+            {
+              Id: '100',
+              Name: 'Rødløg øko.',
+              Description: '750 g',
+              Price: 18,
+              UnitPriceCalc: 24,
+              UnitPriceLabel: 'kr/kg',
+              ProductSubGroupName: 'Krydderier, glas',
+            },
             {
               Id: '101',
               Name: 'Rødløg',
@@ -275,8 +283,12 @@ it('searches with the delivery of the basket', async () => {
   });
   const found = await store.search('rødløg & løg');
   expect(found.ok && found.value).toMatchObject([
-    { id: '100', hundredths: 1800, organic: true, available: true },
-    { id: '101', size: '', organic: false, available: false },
+    {
+      product: { id: '100', hundredths: 1800, organic: true, available: true, spice: true },
+      holds: { unit: 'g', count: 750 },
+      shelf: 'Krydderier, glas',
+    },
+    { product: { id: '101', size: '', organic: false, available: false }, holds: null, shelf: '' },
   ]);
   const query = asked.at(-1)?.url.searchParams;
   expect([query?.get('query'), query?.get('timestamp'), query?.get('timeslotUtc')]).toEqual([

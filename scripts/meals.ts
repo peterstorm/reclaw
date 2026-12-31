@@ -11,6 +11,8 @@
  *   bun scripts/meals.ts fill --recipe <id>:<portions> … [--product <number>:<packs> …]
  *                             [--buy-also <ingredient> …] [--leave-out <ingredient> …]
  *
+ * A recipe is one of nemlig.com by its number, or of a site that can be read by its address.
+ *
  * `fill` makes sure that the basket has at least what is asked for. It takes nothing out, and a repeat adds
  * nothing. No command here can order, pay or choose a delivery time: the user does that at the address in
  * the answer. The login is the one of `groceries.ts login nemlig`.
@@ -21,25 +23,22 @@
 import { parseArgs } from 'node:util';
 import { formatAmount } from '../src/core/bank.js';
 import { describeFoodPlanError } from '../src/core/food-plan-note.js';
-import { type StoreError, describeStoreError } from '../src/core/groceries.js';
 import {
   type Basket,
+  type MealError,
   type MealStore,
   type Packs,
   type StoreProduct,
   type Want,
   type Wishes,
   costOf,
+  describeMealError,
   listCost,
   parseCount,
   shoppingList,
 } from '../src/core/meals.js';
 import type { Result } from '../src/core/types.js';
-import { DISH_HISTORY_PATH, openDishHistory } from '../src/infra/dish-history.js';
-import { readFoodPlanNote } from '../src/infra/food-plan-note.js';
-import { GROCERY_LEDGER_PATH, openGroceryLedger } from '../src/infra/grocery-ledger.js';
-import { DEFAULT_VAULT_ROOT } from '../src/infra/learning-vault.js';
-import { connectMeals } from '../src/infra/stores.js';
+import { withFoodPorts } from '../src/infra/food-ports.js';
 import { allDishes, atStore, fillBasket, suggestFoodPlan } from '../src/orchestration/food-plan.js';
 
 const USAGE =
@@ -61,17 +60,14 @@ const { values, positionals } = parseArgs({
 });
 const [command, ...words] = positionals;
 
-const ledger = openGroceryLedger(GROCERY_LEDGER_PATH);
-const ports = { ledger, connect: connectMeals, now: () => new Date() };
-
-const read = async <T>(work: (store: MealStore) => Promise<Result<T, StoreError>>): Promise<T> => {
-  const answer = await atStore(ports, work);
-  return answer.ok ? answer.value : fail(describeStoreError('nemlig', answer.error));
+const read = async <T>(work: (store: MealStore) => Promise<Result<T, MealError>>): Promise<T> => {
+  const answer = await withFoodPorts((ports) => atStore(ports, work));
+  return answer.ok ? answer.value : fail(describeMealError(answer.error));
 };
 const counted = (text: string | undefined) => parseCount(text ?? '') ?? fail(USAGE);
 
 const wishes = async (): Promise<Wishes> => {
-  const settings = await readFoodPlanNote(DEFAULT_VAULT_ROOT);
+  const settings = await withFoodPorts(({ readSettings }) => readSettings());
   if (!settings.ok) return fail(describeFoodPlanError(settings.error));
   return {
     organicFirst: settings.value.organicFirst,
@@ -106,22 +102,16 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
   [
     'plan',
     async () => {
-      const history = openDishHistory(DISH_HISTORY_PATH);
-      const readSettings = () => readFoodPlanNote(DEFAULT_VAULT_ROOT);
-      const plan = await suggestFoodPlan({ ...ports, history, readSettings });
-      history.close();
+      const plan = await withFoodPorts(suggestFoodPlan);
       if (plan.ok) process.stdout.write(`${plan.value}\n`);
-      else
-        fail(
-          plan.error.kind === 'note' ? plan.error.reason : describeStoreError('nemlig', plan.error),
-        );
+      else fail(plan.error.kind === 'note' ? plan.error.reason : describeMealError(plan.error));
     },
   ],
   [
     'dishes',
     async () => {
-      const shelves = await allDishes(ports);
-      print(shelves.ok ? shelves.value : fail(describeStoreError('nemlig', shelves.error)));
+      const shelves = await withFoodPorts(allDishes);
+      print(shelves.ok ? shelves.value : fail(describeMealError(shelves.error)));
     },
   ],
   [
@@ -148,7 +138,9 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
     async () => {
       const text = words.join(' ').trim();
       if (text === '') return fail(USAGE);
-      print((await read((store) => store.search(text))).map(shownProduct));
+      print(
+        (await read((store) => store.search(text))).map(({ product }) => shownProduct(product)),
+      );
     },
   ],
   [
@@ -167,23 +159,20 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
         .map(counted)
         .map(({ id, count }): Want => ({ productId: id, packs: count }));
       if (recipes.length + products.length === 0) return fail(USAGE);
-      const history = openDishHistory(DISH_HISTORY_PATH);
-      const filled = await fillBasket(
-        { ...ports, history },
-        { recipes, products, wishes: await wishes() },
-      );
-      history.close();
+      const order = { recipes, products, wishes: await wishes() };
+      const filled = await withFoodPorts((ports) => fillBasket(ports, order));
       if (!filled.ok)
         return fail(
           filled.error.kind === 'unknown-wish'
             ? `not in these dishes: ${filled.error.names.join(', ')}`
-            : describeStoreError('nemlig', filled.error),
+            : describeMealError(filled.error),
         );
       const { list, basket, short } = filled.value;
       print({
         needed: list.buy.map(shownPacks),
         atHome: list.atHome,
         leftOut: list.leftOut,
+        yours: list.yours,
         unavailable: list.unavailable,
         short,
         basket: shownBasket(basket),

@@ -3,8 +3,10 @@
 // A dish as the store sells it: the products to buy for a number of portions. What goes into the basket
 // is decided here; the store's adapter only carries it out.
 
-import type { StoreError } from './groceries.js';
+import { type StoreError, describeStoreError } from './groceries.js';
+import type { Found } from './ingredients.js';
 import type { IsoDate } from './iso-date.js';
+import { parseRecipeUrl } from './recipe-sites.js';
 import { type Result, err, ok } from './types.js';
 
 export type Dish = {
@@ -34,6 +36,8 @@ export type Ingredient = {
   readonly choices: readonly Packs[];
   /** The store takes for granted that it is at home: salt, oil. */
   readonly basic: boolean;
+  /** Why it is for the user to decide on and not bought unasked. Null: it is bought. */
+  readonly leave: 'optional' | 'your choice' | null;
 };
 
 export type Recipe = {
@@ -69,6 +73,14 @@ export type DeliverySlot = {
   readonly orderBefore: string;
 };
 
+/** Why a dish or the store could not be read. A recipe can also be on the page of another site. */
+export type MealError =
+  | StoreError
+  | { readonly kind: 'no-page'; readonly url: string; readonly reason: string };
+
+export const describeMealError = (error: MealError): string =>
+  error.kind === 'no-page' ? `${error.url}: ${error.reason}` : describeStoreError('nemlig', error);
+
 /** A store account that can suggest a meal and fill its basket. It has no way to order or to pay. */
 export type MealStore = {
   /** `family`: only those the store calls family food. */
@@ -76,8 +88,8 @@ export type MealStore = {
     shelf: string,
     whose: 'family' | 'all',
   ) => Promise<Result<readonly Dish[], StoreError>>;
-  readonly recipe: (id: string, portions: number) => Promise<Result<Recipe, StoreError>>;
-  readonly search: (text: string) => Promise<Result<readonly StoreProduct[], StoreError>>;
+  readonly recipe: (id: string, portions: number) => Promise<Result<Recipe, MealError>>;
+  readonly search: (text: string) => Promise<Result<readonly Found[], StoreError>>;
   readonly slots: (days: number) => Promise<Result<readonly DeliverySlot[], StoreError>>;
   readonly basket: () => Promise<Result<Basket, StoreError>>;
   /** Set how many packs of a product the basket has, which a repeat leaves as it is. */
@@ -123,12 +135,15 @@ export type ShoppingList = {
   /** Left out, because it probably is. */
   readonly atHome: readonly string[];
   readonly leftOut: readonly string[];
+  /** For the user to decide on, each with why. */
+  readonly yours: readonly string[];
   /** The store has none today. */
   readonly unavailable: readonly string[];
 };
 
+/** By its whole name, or by a word of it: `ris` is `basmati ris`, and `løg` is not `hvidløg`. */
 const isIn = (names: readonly string[], { name }: Ingredient): boolean =>
-  names.some((wanted) => spelled(wanted) === spelled(name));
+  names.some((wanted) => ` ${spelled(name)} `.includes(` ${spelled(wanted)} `));
 
 /** Danish puts the kind last: `olie` is in `solsikkeolie`, and `sukker` is not what `sukkerærter` are. */
 const isAtHome = ({ basic, name, choices }: Ingredient, atHome: readonly string[]): boolean => {
@@ -162,14 +177,17 @@ export const shoppingList = (
   );
   if (unknown.length > 0) return err({ unknown });
   const leftOut = all.filter((i) => isIn(leaveOut, i));
-  const atHome = all.filter((i) => !isIn(leaveOut, i) && isAtHome(i, always) && !isIn(buyAlso, i));
+  const asked = all.filter((i) => !isIn(leaveOut, i) && !isIn(buyAlso, i));
+  const atHome = asked.filter((i) => isAtHome(i, always));
+  const yours = asked.filter((i) => i.leave !== null && !atHome.includes(i));
   const needed = all
-    .filter((i) => !leftOut.includes(i) && !atHome.includes(i))
+    .filter((i) => ![leftOut, atHome, yours].some((others) => others.includes(i)))
     .map((i) => ({ name: i.name, packs: chosen(i, organicFirst) }));
   return ok({
     buy: together(needed.flatMap(({ packs }) => packs ?? [])),
     atHome: unique(atHome.map(({ name }) => name)),
     leftOut: unique(leftOut.map(({ name }) => name)),
+    yours: unique(yours.map(({ name, leave }) => `${name} (${leave})`)),
     unavailable: unique(needed.filter(({ packs }) => packs === null).map(({ name }) => name)),
   });
 };
@@ -210,10 +228,15 @@ export const missingFrom = (
 
 // ─── On the command line ──────────────────────────────────────────────────────
 
-/** `lasagne-1:8`, eight portions of a dish, or `5021:2`, two packs of a product. Null: it is neither. */
+/**
+ * `lasagne-1:8`, eight portions of a dish, `https://mummum.dk/lasagne/:8`, the same of a site that can be read, or
+ * `5021:2`, two packs of a product. Null: it is none of them.
+ */
 export const parseCount = (
   text: string,
 ): { readonly id: string; readonly count: number } | null => {
-  const [, id, count] = /^([a-z0-9-]+):([1-9]\d?)$/.exec(text) ?? [];
-  return id === undefined || count === undefined ? null : { id, count: Number(count) };
+  const [, named, count] = /^(\S+):([1-9]\d?)$/.exec(text) ?? [];
+  if (named === undefined || count === undefined) return null;
+  const id = /^[a-z0-9-]+$/.test(named) ? named : parseRecipeUrl(named);
+  return id === null ? null : { id, count: Number(count) };
 };

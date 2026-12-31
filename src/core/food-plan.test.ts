@@ -9,6 +9,7 @@ import {
   isCalledBurger,
   isForUs,
   isOfBeef,
+  isSold,
   rotation,
 } from './food-plan.js';
 import { addDays } from './household-supply.js';
@@ -86,6 +87,7 @@ const recipe = (fields: Partial<Recipe> = {}): Recipe => ({
     {
       name: 'Hakket oksekød',
       basic: false,
+      leave: null,
       choices: [
         { packs: 2, product: { ...product('1', 'Oksekød'), hundredths: 5000 } },
         { packs: 2, product: { ...product('2', 'Oksekød øko.'), hundredths: 9000, organic: true } },
@@ -104,12 +106,29 @@ it('leaves out a dish by a word in its name or its ingredients', () => {
   expect(isForUs(recipe({ title: 'Lever' }), { notForUs: ['lever'] })).toBe(false);
 });
 
+it('does not suggest a dish of which the store lacks more than two things', () => {
+  const lacking = (count: number) =>
+    recipe({
+      ingredients: Array.from({ length: count }, (_, i) => ({
+        name: `thing ${i}`,
+        basic: false,
+        leave: null,
+        choices: [],
+      })),
+    });
+  const settings = { organicFirst: false, atHome: [] };
+  expect(isSold(lacking(2), settings)).toBe(true);
+  expect(isSold(lacking(3), settings)).toBe(false);
+});
+
 it('knows a beef burger from the rest of its shelf', () => {
   const called = (title: string) => isCalledBurger({ ...dish('x'), title });
   expect(['Smashburger', 'Hjemmelavede sliders'].every(called)).toBe(true);
   expect(['Banh mi sandwich', 'Edderkoppeburger'].some(called)).toBe(false);
   expect(isOfBeef(recipe())).toBe(true);
-  expect(isOfBeef({ ingredients: [{ name: 'Halloumi', basic: false, choices: [] }] })).toBe(false);
+  expect(
+    isOfBeef({ ingredients: [{ name: 'Halloumi', basic: false, leave: null, choices: [] }] }),
+  ).toBe(false);
 });
 
 const slot = (fields: Partial<DeliverySlot> = {}): DeliverySlot => ({
@@ -147,7 +166,8 @@ describe('the message', () => {
     now: '2026-12-31T09:00',
     settings: { people: 4, notForUs: [], atHome: [], organicFirst: true },
     burgers: recipe({ title: 'Smashburger ', portions: 4, minutes: null }),
-    dishes: [recipe()],
+    dishes: [{ recipe: recipe(), bookmarked: false }],
+    unread: [],
     slots: [
       slot(),
       slot({ day: day('2027-01-02'), to: 16, hundredths: 0, orderBefore: '2027-01-01T16:00' }),
@@ -169,7 +189,20 @@ B. Smashburger: about 180 kr for 4 portions, 100 kr not organic
 • Without: Saturday 12-16, 0 kr, order by Friday at 16:00
 • nemlig.com delivers from 500 kr of products.
 
-Reply with a number, and B if you want the burgers. I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.`);
+Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic". I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.`);
+  });
+
+  it('tells a bookmark, a long time, what the store does not sell and what could not be read', () => {
+    const missing = { name: 'Oksebov', basic: false, leave: null, choices: [] };
+    const long = recipe({ minutes: 210, ingredients: [...recipe().ingredients, missing] });
+    const text = foodPlanMessage({
+      ...plan,
+      dishes: [{ recipe: long, bookmarked: true }],
+      unread: ['Arla', 'your bookmarks'],
+    });
+    expect(text).toContain('1. Gryderet (your bookmark): 3.5 hours, about 180 kr');
+    expect(text).toContain('stew-1\n   Not at nemlig.com: Oksebov\n');
+    expect(text).toContain('Could not be read this time: Arla, your bookmarks.');
   });
 
   it('says so when no dish fits and no time is left', () => {

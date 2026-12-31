@@ -5,10 +5,11 @@
 
 import { z } from 'zod';
 import { kronerSchema, localDaySchema } from './groceries.js';
+import type { Amount, Found } from './ingredients.js';
 import type { Basket, DeliverySlot, Dish, Ingredient, Packs, Recipe } from './meals.js';
 
 const NEMLIG_BASKET = 'https://www.nemlig.com/kurv';
-const RECIPE_PAGE = 'https://www.nemlig.com/maaltider/opskrift/';
+export const RECIPE_PAGE = 'https://www.nemlig.com/maaltider/opskrift/';
 
 /** What is put into an address: nemlig's own spelling of a recipe, and nothing else. */
 export const RECIPE_ID = /^[a-z0-9-]+$/;
@@ -43,7 +44,8 @@ const isOrganic = (name: string): boolean => /(?:^|\s)(?:øko|økologiske?)(?![a
 const ORGANIC_CERTIFICATES: readonly string[] = ['euOrganic', 'dkOrganic'];
 
 /** The shelf of dried spices, as nemlig names it to its own statistics. */
-const SPICES = 'Krydderier';
+const isSpices = (shelf: string | null | undefined): boolean =>
+  /^Krydderier(?:,|$)/.test(shelf ?? '');
 
 const packsSchema = z
   .object({
@@ -71,7 +73,7 @@ const packsSchema = z
         organic:
           isOrganic(product.title) ||
           (product.certificates ?? []).some(({ type }) => ORGANIC_CERTIFICATES.includes(type)),
-        spice: product.tracking?.item_category3 === SPICES,
+        spice: isSpices(product.tracking?.item_category3),
       },
     }),
   );
@@ -90,6 +92,7 @@ const ingredientsOf = (
     name: ingredientTitle.trim(),
     choices: [...(item ? [item] : []), ...(alternatives ?? [])],
     basic,
+    leave: null,
   }));
 
 export const productsSchema = z.object({
@@ -192,6 +195,22 @@ export const deliveryZoneSchema = z.object({
   DeliveryZoneId: z.number().int(),
 });
 
+/** `kr/kg`, `kr/l`, `kr/stk`: what the price of one unit is for, and how many of ours are in it. */
+const UNITS: readonly (readonly [RegExp, Amount['unit'], number])[] = [
+  [/kg/i, 'g', 1000],
+  [/\/\s*l/i, 'ml', 1000],
+  [/stk/i, 'pieces', 1],
+];
+
+/** nemlig writes the size as free text, but it also gives the price of a pack and of a kilo. */
+const holdsOf = (price: number, unitPrice: number, label: string): Amount | null => {
+  const unit = UNITS.find(([spelling]) => spelling.test(label));
+  if (unit === undefined || unitPrice <= 0 || price <= 0) return null;
+  const [, name, size] = unit;
+  const count = Math.round((price / unitPrice) * size);
+  return count > 0 ? { unit: name, count } : null;
+};
+
 export const searchSchema = z.object({
   Products: z.object({
     Products: z.array(
@@ -200,22 +219,31 @@ export const searchSchema = z.object({
           Id: z.union([z.string(), z.number()]).transform(String),
           Name: z.string(),
           Description: z.string().nullish(),
-          Price: kronerSchema,
+          Price: z.number().finite().nonnegative(),
+          UnitPriceCalc: z.number().finite().nullish(),
+          UnitPriceLabel: z.string().nullish(),
+          ProductSubGroupName: z.string().nullish(),
           Availability: z
             .object({ IsDeliveryAvailable: z.boolean(), IsAvailableInStock: z.boolean() })
             .nullish(),
         })
-        .transform((hit) => ({
-          id: hit.Id,
-          name: hit.Name,
-          size: hit.Description ?? '',
-          hundredths: hit.Price,
-          available:
-            (hit.Availability?.IsDeliveryAvailable ?? true) &&
-            (hit.Availability?.IsAvailableInStock ?? true),
-          organic: isOrganic(hit.Name),
-          spice: false,
-        })),
+        .transform(
+          (hit): Found => ({
+            product: {
+              id: hit.Id,
+              name: hit.Name,
+              size: hit.Description ?? '',
+              hundredths: Math.round(hit.Price * 100),
+              available:
+                (hit.Availability?.IsDeliveryAvailable ?? true) &&
+                (hit.Availability?.IsAvailableInStock ?? true),
+              organic: isOrganic(hit.Name),
+              spice: isSpices(hit.ProductSubGroupName),
+            },
+            holds: holdsOf(hit.Price, hit.UnitPriceCalc ?? 0, hit.UnitPriceLabel ?? ''),
+            shelf: hit.ProductSubGroupName ?? '',
+          }),
+        ),
     ),
   }),
 });

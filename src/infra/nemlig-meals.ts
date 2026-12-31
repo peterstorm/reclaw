@@ -30,7 +30,7 @@ const RECIPES = '/productbff/api/web';
 /** More dishes than any shelf has. */
 const MOST_DISHES = 100;
 const ALTERNATIVES = 10;
-const FOUND = 10;
+const FOUND = 30;
 
 export const nemligMeals = (
   fetch: HttpFetch,
@@ -46,6 +46,24 @@ export const nemligMeals = (
     if (!answer.ok) return answer;
     token = answer.value.access_token;
     return ok(token);
+  };
+
+  /** What a search has to say about the site and the delivery: the same for a whole visit. */
+  let known: Readonly<Record<string, string | number>> | null = null;
+  const delivery = async (): Promise<
+    Result<Readonly<Record<string, string | number>>, StoreError>
+  > => {
+    if (known !== null) return ok(known);
+    const site = await call('the site', siteSchema, '/webapi/v2/AppSettings/Website');
+    if (!site.ok) return site;
+    const zone = await call('the basket', deliveryZoneSchema, '/webapi/basket/GetBasket');
+    if (!zone.ok) return zone;
+    known = {
+      timestamp: site.value.CombinedProductsAndSitecoreTimestamp,
+      timeslotUtc: zone.value.TimeslotUtc,
+      deliveryZoneId: zone.value.DeliveryZoneId,
+    };
+    return ok(known);
   };
 
   const ask = async <S extends z.ZodTypeAny>(
@@ -98,18 +116,14 @@ export const nemligMeals = (
       return details.ok ? ok(recipeOf(id, products.value, details.value)) : details;
     },
     search: async (text) => {
-      const site = await call('the site', siteSchema, '/webapi/v2/AppSettings/Website');
-      if (!site.ok) return site;
-      const zone = await call('the basket', deliveryZoneSchema, '/webapi/basket/GetBasket');
-      if (!zone.ok) return zone;
+      const where = await delivery();
+      if (!where.ok) return where;
       const found = await ask('the search', searchSchema, '/searchgateway/api/search', {
         query: text,
         take: FOUND,
         skip: 0,
         recipeCount: 0,
-        timestamp: site.value.CombinedProductsAndSitecoreTimestamp,
-        timeslotUtc: zone.value.TimeslotUtc,
-        deliveryZoneId: zone.value.DeliveryZoneId,
+        ...where.value,
       });
       return found.ok ? ok(found.value.Products.Products) : found;
     },
