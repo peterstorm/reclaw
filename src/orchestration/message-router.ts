@@ -57,6 +57,7 @@ import {
   makeTelegramUserId,
   ok,
 } from '../core/types.js';
+import { isPowerCommand } from '../core/workstation-power.js';
 import type { NotebookLMAdapter } from '../infra/notebooklm-client.js';
 import type { Queues } from '../infra/queue.js';
 import type { QuotaTracker } from '../infra/quota-tracker.js';
@@ -71,6 +72,7 @@ import type {
 import { runDlqCommand } from './dlq-command.js';
 import type { FoodDesk } from './food-desk.js';
 import type { MailSearch } from './mail-handler.js';
+import type { PowerDesk } from './power-desk.js';
 import type { TmuxDesk } from './tmux-desk.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -95,6 +97,8 @@ export type MessageRouterDeps = {
   readonly askFood: FoodDesk;
   /** Answers /tmux in the chat. */
   readonly showTmux: TmuxDesk['overview'];
+  /** Answers /power in the chat. */
+  readonly handlePower: PowerDesk['handle'];
 };
 
 // ─── Command Discriminated Union ─────────────────────────────────────────────
@@ -113,6 +117,7 @@ type Command =
   | { readonly kind: 'run' }
   | { readonly kind: 'dlq' }
   | { readonly kind: 'tmux' }
+  | { readonly kind: 'power' }
   | { readonly kind: 'help' }
   | { readonly kind: 'chat' };
 
@@ -132,6 +137,7 @@ function parseCommandKind(text: string): Command {
   if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food', request: parseFoodCommand(trimmed) };
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (isTmuxCommand(trimmed)) return { kind: 'tmux' };
+  if (isPowerCommand(trimmed)) return { kind: 'power' };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
 }
@@ -193,6 +199,7 @@ export async function routeMessage(
     .with({ kind: 'run' }, () => complete(routeRunCommand(msg, deps)))
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
     .with({ kind: 'tmux' }, () => complete(deps.showTmux(msg.chatId)))
+    .with({ kind: 'power' }, () => complete(deps.handlePower(msg.chatId, msg.text)))
     .with({ kind: 'chat' }, () => routeChatMessage(msg, deps, userIdResult.value))
     .exhaustive();
 }
@@ -472,6 +479,7 @@ const HELP_TEXT = [
   '/dlq retry — Retry fresh failed jobs',
   '/dlq clear — Remove stale/unreadable failed jobs',
   '/tmux — What runs in tmux on this machine. Press a number to look, reply to write to an agent',
+  '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
   '',
   '/remind <duration|time> <message> — Set a one-shot reminder',
   '/remind every <interval|day> [at <time>] <message> — Recurring reminder',

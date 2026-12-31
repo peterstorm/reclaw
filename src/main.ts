@@ -14,6 +14,7 @@ import {
 } from './core/model-selection.js';
 import { makeTelegramUserId } from './core/types.js';
 import type { Result, ScheduledJob, SkillId, TelegramUserId } from './core/types.js';
+import type { WorkstationPowerPort } from './core/workstation-power.js';
 import type {
   AgentBackend,
   AgentOptions,
@@ -44,6 +45,7 @@ import type { MailSearch } from './orchestration/mail-handler.js';
 import { routeMessage } from './orchestration/message-router.js';
 import type { handlePodcastJob } from './orchestration/podcast-handler.js';
 import { type Polling, startPolling } from './orchestration/polling.js';
+import type { PowerDesk } from './orchestration/power-desk.js';
 import type {
   handleRecurringReminderJob,
   handleReminderJob,
@@ -94,6 +96,7 @@ export type BootstrapDeps = {
   readonly createQuotaTrackerFn?: (redis: RedisConnection) => QuotaTrackerHandle;
   readonly createShownReviewsFn?: () => ShownReviews;
   readonly createTmuxFn?: typeof createTmux;
+  readonly createWorkstationPowerPortFn?: () => WorkstationPowerPort;
 };
 
 // ─── Wiring types ─────────────────────────────────────────────────────────────
@@ -165,6 +168,7 @@ type Components = {
   readonly askFood: FoodDesk;
   /** Undefined when no Fugue host is configured. */
   readonly fugueReviews: FugueReviews | undefined;
+  readonly power: PowerDesk;
   readonly tmux: TmuxDesk;
   readonly telegram: TelegramAdapter;
   readonly queues: Queues;
@@ -486,6 +490,7 @@ type InjectedComponents = Pick<
   | 'createShownReviewsFn'
   | 'createNotebookLMAdapterFn'
   | 'createTmuxFn'
+  | 'createWorkstationPowerPortFn'
 >;
 
 async function buildComponents(
@@ -512,10 +517,13 @@ async function buildComponents(
   const scripts = createScriptModules(config.skillsDir, factories.importScriptModuleFn);
   reconcileOnRegistryChange(skillWatcher, scripts, scheduler, config.agentBackend);
   const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
+  const power = await powerDeskFor(telegram, config, injected.createWorkstationPowerPortFn);
   const fugueReviews = await fugueReviewsIn(telegram, redisStores.fugue, config);
   // tmux first: it needs no Redis to know which messages are its own.
   const desks = [tmux, ...(fugueReviews ? [fugueReviews] : [])];
-  telegram.onButtonPressed(firstAnswer(desks.map(({ press }) => press)));
+  telegram.onButtonPressed(
+    firstAnswer([tmux.press, power.press, ...(fugueReviews ? [fugueReviews.press] : [])]),
+  );
   telegram.onReply(firstAnswer(desks.map(({ reply }) => reply)));
   return {
     telegram,
@@ -530,6 +538,7 @@ async function buildComponents(
     searchMail: await mailSearch(config),
     askFood: await foodRequests(),
     fugueReviews,
+    power,
     tmux,
   };
 }
@@ -564,6 +573,24 @@ async function tmuxDeskFor(
     chatIds: config.authorizedUserIds,
     pause: (ms) => pause(ms),
     now: Date.now,
+  });
+}
+
+/** The workstation's plug, controlled from the authorized users' private chats. */
+async function powerDeskFor(
+  telegram: TelegramAdapter,
+  config: Pick<AppConfig, 'authorizedUserIds'>,
+  createWorkstationPowerPortFn: BootstrapDeps['createWorkstationPowerPortFn'],
+): Promise<PowerDesk> {
+  const [{ createWorkstationPowerPort }, { createPowerDesk }] = await Promise.all([
+    import('./infra/workstation-power.js'),
+    import('./orchestration/power-desk.js'),
+  ]);
+  return createPowerDesk({
+    power: (createWorkstationPowerPortFn ?? createWorkstationPowerPort)(),
+    telegram,
+    chatIds: config.authorizedUserIds,
+    newToken: () => randomBytes(12).toString('base64url'),
   });
 }
 
@@ -941,11 +968,12 @@ function routeTelegramMessages(
     | 'notebookLM'
     | 'searchMail'
     | 'askFood'
+    | 'power'
     | 'tmux'
   >,
 ): void {
   const { telegram, sessionStore, queues, quotaTracker, skillWatcher, notebookLM } = components;
-  const { searchMail, askFood, tmux } = components;
+  const { searchMail, askFood, power, tmux } = components;
   telegram.onMessage((msg) =>
     routeMessage(msg, {
       telegram,
@@ -959,6 +987,7 @@ function routeTelegramMessages(
       ...(searchMail !== undefined ? { searchMail } : {}),
       askFood,
       showTmux: tmux.overview,
+      handlePower: power.handle,
     }),
   );
 }

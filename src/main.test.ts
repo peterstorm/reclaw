@@ -26,6 +26,7 @@ import {
   makeTelegramUpdateId,
   makeTelegramUserId,
 } from './core/types.js';
+import type { PlugReading, WorkstationPowerPort } from './core/workstation-power.js';
 import { fakeQueueOperations } from './infra/__fixtures__/queue-operations.js';
 import type {
   AgentOptions,
@@ -257,6 +258,40 @@ function makeMockSessionStore() {
   };
 }
 
+function readingOf(relayClosed: boolean, watts: number): PlugReading {
+  return { relayClosed, watts, volts: 230, amps: watts / 230, totalWh: 65 };
+}
+
+/** An in-memory workstation plug: running at 237 W unless a test sets it otherwise. */
+function makeFakePowerPort() {
+  let relayClosed = true;
+  let watts = 237;
+  let ping = true;
+  const relayCalls: boolean[] = [];
+  const port: WorkstationPowerPort = {
+    readPlug: async () => readingOf(relayClosed, watts),
+    setRelay: async (on) => {
+      relayCalls.push(on);
+      relayClosed = on;
+    },
+    sshPoweroff: async () => {},
+    pingable: async () => ping,
+    sleep: async () => {},
+    now: () => 0,
+  };
+  return {
+    port,
+    relayCalls,
+    setReading(closed: boolean, nextWatts: number): void {
+      relayClosed = closed;
+      watts = nextWatts;
+    },
+    setPing(next: boolean): void {
+      ping = next;
+    },
+  };
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('bootstrap', () => {
@@ -288,11 +323,13 @@ describe('bootstrap', () => {
   let handleChatJobMock: ReturnType<typeof vi.fn>;
   let processExitSpy: MockInstance<typeof process.exit>;
   let processOnceSpy: MockInstance<typeof process.once>;
+  let fakePower: ReturnType<typeof makeFakePowerPort>;
   const signalHandlers = new Map<string, () => void>();
 
   beforeEach(() => {
     vi.clearAllMocks();
     signalHandlers.clear();
+    fakePower = makeFakePowerPort();
 
     mockTelegram = makeMockTelegram();
     mockQueues = makeMockQueues();
@@ -373,6 +410,7 @@ describe('bootstrap', () => {
       createQuotaTrackerFn: vi
         .fn()
         .mockReturnValue({ tracker: mockQuotaTracker, disconnect: mockQuotaDisconnect }),
+      createWorkstationPowerPortFn: () => fakePower.port,
     };
   }
 
@@ -959,6 +997,92 @@ describe('bootstrap', () => {
         }
       },
     );
+  });
+
+  describe('power wiring', () => {
+    it('routes /power in an authorized private chat, without an agent', async () => {
+      await bootstrap(makeDeps());
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: AUTHORIZED_USER_ID,
+        text: '/power status',
+      });
+
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          AUTHORIZED_USER_ID,
+          expect.stringContaining('Workstation: 237.0 W'),
+          expect.objectContaining({ plain: true, noPreview: true }),
+        ),
+      );
+      expect(mockQueues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('refuses /power in a chat that is not an authorized user chat', async () => {
+      await bootstrap(makeDeps());
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: 99988877,
+        text: '/power',
+      });
+
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          99988877,
+          'Workstation power is controlled only in your own chat with me.',
+          { plain: true, noPreview: true },
+        ),
+      );
+    });
+
+    it('dispatches a power:confirm button press in the authorized chat', async () => {
+      await bootstrap(makeDeps());
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: AUTHORIZED_USER_ID,
+        text: '/power off --force',
+      });
+      const buttons = mockTelegram.sendMessage.mock.calls.flatMap(
+        ([, , options]) => options?.buttons ?? [],
+      );
+      const confirm = buttons.find((button) =>
+        String(button?.callbackData).startsWith('power:confirm:'),
+      );
+      if (confirm === undefined) throw new Error('confirmation button was not sent');
+      const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
+
+      expect(await press?.(AUTHORIZED_USER_ID, confirm.callbackData)).toBe(
+        'Cutting workstation power…',
+      );
+      await vi.waitFor(() => expect(fakePower.relayCalls).toEqual([false]));
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          AUTHORIZED_USER_ID,
+          'Relay opened (hard power loss).',
+          expect.objectContaining({ plain: true, noPreview: true }),
+        ),
+      );
+    });
+
+    it('dispatches a power:cancel button press in the authorized chat', async () => {
+      await bootstrap(makeDeps());
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: AUTHORIZED_USER_ID,
+        text: '/power off --force',
+      });
+      const buttons = mockTelegram.sendMessage.mock.calls.flatMap(
+        ([, , options]) => options?.buttons ?? [],
+      );
+      const cancel = buttons.find((button) =>
+        String(button?.callbackData).startsWith('power:cancel:'),
+      );
+      if (cancel === undefined) throw new Error('cancel button was not sent');
+      const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
+
+      expect(await press?.(AUTHORIZED_USER_ID, cancel.callbackData)).toBe('Cancelled.');
+      expect(fakePower.relayCalls).toEqual([]);
+    });
   });
 
   describe('NotebookLM adapter wiring (AD-5)', () => {

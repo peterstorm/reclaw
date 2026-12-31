@@ -89,6 +89,7 @@ const makeDeps = (overrides: Partial<MessageRouterDeps> = {}): MessageRouterDeps
   agentBackend: 'pi',
   askFood: vi.fn().mockResolvedValue('answer'),
   showTmux: vi.fn().mockResolvedValue(undefined),
+  handlePower: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -1025,6 +1026,36 @@ describe('routeMessage', () => {
       const deps = makeDeps();
       await routeMessage(makeMsg({ text: '/tmuxes' }), deps);
       expect(deps.showTmux).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('/power command', () => {
+    it.each(['/power', '/power on', '/power status', '/power off --force'])(
+      'routes %j to the power desk, without an agent',
+      async (text) => {
+        const deps = makeDeps();
+        await routeMessage(makeMsg({ text }), deps);
+        expect(deps.handlePower).toHaveBeenCalledWith(456, text);
+        expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+      },
+    );
+
+    it('leaves words that only start with /power to chat', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/powerfoo' }), deps);
+      expect(deps.handlePower).not.toHaveBeenCalled();
+      expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
+    });
+
+    it('lists /power in /help', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/help' }), deps);
+      expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
+        456,
+        expect.stringContaining(
+          '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
+        ),
+      );
     });
   });
 
