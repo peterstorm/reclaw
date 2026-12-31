@@ -5,7 +5,7 @@ import { addDays } from './household-supply.js';
 import { isoDateSchema } from './iso-date.js';
 import { describeNoteError, parseCategoryNote } from './spending-categories.js';
 import { coverageOf } from './spending.js';
-import { goalLines, weekFigures, weekOf, weeksSince } from './week-figures.js';
+import { goalLines, weekFigures, weekToldOn, weeksSince } from './week-figures.js';
 
 const day = (raw: string) => isoDateSchema.parse(raw);
 const parsed = parseCategoryNote(`
@@ -89,6 +89,13 @@ describe('the food of a week', () => {
     expect(figures({ firstDay: day('2027-02-03') }).leftOfBudget).toBeNull();
   });
 
+  it('says from which day of purchase the ledger has it, never one after its end', () => {
+    const startsOn = (firstDay: string) => figures({ firstDay: day(firstDay) }).coverage.startsOn;
+    expect(startsOn('2027-02-02')).toBeNull();
+    expect(startsOn('2027-02-03')).toBe('2027-02-02');
+    expect(startsOn('2027-02-08')).toBe('2027-02-07');
+  });
+
   it('is not over on the Monday after it, which has the weekend', () => {
     expect(figures({ today: MONDAY }).coverage.running).toBe(true);
   });
@@ -106,14 +113,17 @@ describe('the food of a week', () => {
           (week) =>
             weekFigures(week, { today, bank, firstDay: EARLY, rules, weeklyBudget: null }).food > 0,
         );
-        expect(having).toEqual([weekOf(bought)]);
+        // Also the week that the message of the morning it is read tells of.
+        expect(having).toEqual([weekToldOn(today)]);
+        expect(having[0]?.from.localeCompare(bought)).toBeLessThanOrEqual(0);
+        expect(having[0]?.to.localeCompare(bought)).toBeGreaterThanOrEqual(0);
       }),
     );
   });
 });
 
 describe('the goals of a week', () => {
-  const made = { food: 650_00, purchases: 5 };
+  const made = { food: 650_00, purchases: 5, whole: true };
   it.each([
     [{ weeklyBudget: null, weeklyPurchases: null }, []],
     [{ weeklyBudget: 650_00, weeklyPurchases: null }, ['Budget 650 kr: 0 kr left']],
@@ -124,6 +134,18 @@ describe('the goals of a week', () => {
     [{ weeklyBudget: null, weeklyPurchases: 7 }, ['Goal 7 purchases in shops: 5 made, 2 left']],
   ])('say what is left or over: %j', (goals, lines) => {
     expect(goalLines(made, goals)).toEqual(lines);
+    expect(goalLines({ ...made, whole: false }, goals)).toEqual([]);
+  });
+});
+
+describe('the week a morning can tell of', () => {
+  it.each([
+    ['Monday', '2027-02-08', '2027-02-01'],
+    ['Tuesday, which has the weekend', '2027-02-09', '2027-02-01'],
+    ['Wednesday', '2027-02-10', '2027-02-08'],
+    ['Sunday', '2027-02-14', '2027-02-08'],
+  ])('on a %s', (_, morning, from) => {
+    expect(weekToldOn(day(morning)).from).toBe(from);
   });
 });
 

@@ -307,6 +307,12 @@ describe('the goals of the week', () => {
     ]);
   });
 
+  it('open with the new week on Wednesday', () => {
+    expect(on('2027-02-10', [weekend, known('Corner Shop', 200, '2027-02-09')])?.[0]).toBe(
+      '🎯 Food bought 8 February to 14 February, so far: 200 kr',
+    );
+  });
+
   it('are told for the week that ended, once its weekend is booked', () => {
     const booked = [weekend, ...[2, 3, 4].map((d) => known('Corner Shop', 200, `2027-02-0${d}`))];
     expect(on('2027-02-09', booked)).toEqual([

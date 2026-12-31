@@ -26,6 +26,7 @@ import {
   firstDayOf,
   kroner,
   plural,
+  purchasesInShops,
   shortDay,
   spendingByCategory,
   total,
@@ -72,7 +73,7 @@ const moneyLines = (day: IsoDate, { bank, rules, watchlist }: FoodWeekView): rea
     (before) => covers({ ...before, readBy: addDays(before.to, 1) }, bank, firstDay),
   );
   const usual = earlier.reduce((sum, before) => sum + total(foodIn(before)), 0) / earlier.length;
-  const purchases = food.find(({ category }) => category === 'groceries')?.count ?? 0;
+  const whole = covers({ ...week, readBy: day }, bank, firstDay);
   return [
     `🍽️ Food booked ${shortDay(week.from)} to ${shortDay(week.to)}: ${kroner(spent)}`,
     ...food.map(({ category, hundredths, count }) => {
@@ -82,10 +83,8 @@ const moneyLines = (day: IsoDate, { bank, rules, watchlist }: FoodWeekView): rea
     ...(earlier.length === 0
       ? []
       : [`${plural(earlier.length, 'week', 'weeks')} before: ${kroner(usual)} a week`]),
-    ...goalLines({ food: spent, purchases }, watchlist),
-    ...(covers({ ...week, readBy: day }, bank, firstDay)
-      ? []
-      : ['Not complete: the bank was not read for all of these days.']),
+    ...goalLines({ food: spent, purchases: purchasesInShops(food), whole }, watchlist),
+    ...(whole ? [] : ['Not complete: the bank was not read for all of these days.']),
   ];
 };
 

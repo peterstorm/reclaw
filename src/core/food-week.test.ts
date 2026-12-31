@@ -107,7 +107,10 @@ describe("the week's food", () => {
 
   it('says what is left of the budget', () => {
     const watchlist = list('## Weekly food budget\n- 200 kr');
-    expect(foodWeek(SUNDAY, view({ watchlist }))).toContain('Budget 200 kr: 0 kr left');
+    const transactions = [payment(3, 200), payment(9, 1)];
+    expect(foodWeek(SUNDAY, view({ watchlist }, transactions))).toContain(
+      'Budget 200 kr: 0 kr left',
+    );
   });
 
   it.each([
@@ -117,8 +120,11 @@ describe("the week's food", () => {
     ['an account was lost this week', SUNDAY, [daysAgo(2)], [payment(9, 1)], true],
     ['the ledger starts this week', SUNDAY, [], [payment(3, 1)], true],
   ])('says when it may be more: %s', (_, readThrough, lost, transactions, incomplete) => {
-    const text = foodWeek(SUNDAY, view({ bank: { transactions, readThrough, lost } }));
+    const watchlist = list('## Weekly food budget\n- 400 kr\n## Weekly purchases in shops\n- 3');
+    const text = foodWeek(SUNDAY, view({ watchlist, bank: { transactions, readThrough, lost } }));
     expect(text.includes('Not complete')).toBe(incomplete);
+    // A payment that was not read must not look like money that is left.
+    expect(/Budget|Goal/.test(text)).toBe(!incomplete);
   });
 
   it('leaves out money moved between own accounts', () => {

@@ -15,7 +15,6 @@ import {
   type WeeklyGoals,
   describeWatchlistError,
 } from './grocery-watchlist.js';
-import { addDays } from './household-supply.js';
 import type { IsoDate } from './iso-date.js';
 import { BILLS, type CategoryRules, FOOD } from './spending-categories.js';
 import {
@@ -35,6 +34,7 @@ import {
   monthBefore,
   monthOf,
   plural,
+  purchasesInShops,
   shortDay,
   spentOn,
   standingOf,
@@ -43,12 +43,10 @@ import {
   within,
 } from './spending.js';
 import type { Result } from './types.js';
-import { goalLines, isWhole, weekFigures, weekOf } from './week-figures.js';
+import { goalLines, isWhole, weekFigures, weekToldOn } from './week-figures.js';
 
 /** The hour in `workspace/skills/daily-spending.yaml`: what is read later is the next day's news. */
 export const DAILY_HOUR = 7;
-/** A purchase is booked the day after it at the earliest, and read the morning after that. */
-const DAYS_TO_THE_NEWS = 2;
 const LISTED = 10;
 const MS_PER_HOUR = 3_600_000;
 
@@ -172,21 +170,20 @@ const monthLines = (
   if (spent.length === 0) return [];
   const bills = total(inCategories(spent, BILLS));
   const food = inCategories(spent, FOOD);
-  const trips = food.find(({ category }) => category === 'groceries')?.count ?? 0;
+  const purchases = purchasesInShops(spent);
   return [
     '',
     `This month: ${kroner(total(spent))}${bills > 0 ? `, of which bills ${kroner(bills)}` : ''}`,
     ...(food.length === 0
       ? []
       : [`🍽️ Food: ${kroner(total(food))}${foodChange(day, view, booked, rules)}`]),
-    ...(trips === 0 ? [] : [`🛒 ${plural(trips, 'grocery purchase', 'grocery purchases')}`]),
+    ...(purchases === 0
+      ? []
+      : [`🛒 ${plural(purchases, 'grocery purchase', 'grocery purchases')}`]),
   ];
 };
 
-/**
- * What is left of the goals while the week can still be changed, or how it ended. It is the week of the
- * newest purchases the bank can have told of, so Tuesday's message closes the week before.
- */
+/** What is left of the goals while the week can still be changed, or how it ended. */
 const weekLines = (
   day: IsoDate,
   { goals, ...bank }: DailyView,
@@ -197,13 +194,13 @@ const weekLines = (
   const { weeklyBudget, weeklyPurchases } = goals.value;
   const firstDay = firstDayOf(booked);
   if (firstDay === undefined || (weeklyBudget === null && weeklyPurchases === null)) return [];
-  const week = weekOf(addDays(day, -DAYS_TO_THE_NEWS));
+  const week = weekToldOn(day);
   const figures = weekFigures(week, { today: day, bank, firstDay, rules, weeklyBudget });
   const heading = [
     `🎯 Food bought ${shortDay(week.from)} to ${shortDay(week.to)}`,
     ...coverageMarks(figures.coverage),
   ].join(', ');
-  const left = isWhole(figures.coverage) ? goalLines(figures, goals.value) : [];
+  const left = goalLines({ ...figures, whole: isWhole(figures.coverage) }, goals.value);
   return ['', `${heading}: ${kroner(figures.food)}`, ...left.map((line) => `• ${line}`)];
 };
 

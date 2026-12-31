@@ -246,9 +246,9 @@ describe('the overview', () => {
       '1',
       '700 kr',
     ]);
-    // 1 January is a Friday: the days before it are missing, so nothing can be left of the budget.
+    // Booked from Friday 1 January on, so bought from the day before: the rest of the week is missing.
     const first = cells(text, '28 December');
-    expect([first[0], first.at(-1)]).toEqual(['28 December to 3 January, from 1 January', '–']);
+    expect([first[0], first.at(-1)]).toEqual(['28 December to 3 January, from 31 December', '–']);
     expect(cells(text, '4 January').at(-1)).toBe('1,000 kr');
     expect(text).not.toContain('The goal is');
     const goals = { weeklyBudget: null, weeklyPurchases: 4 };

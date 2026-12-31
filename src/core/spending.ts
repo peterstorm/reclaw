@@ -109,6 +109,10 @@ export const inCategories = (
 ): readonly CategorySpending[] =>
   spent.filter(({ category }) => category !== null && categories.has(category));
 
+/** How many times something was bought in a shop. */
+export const purchasesInShops = (spent: readonly CategorySpending[]): number =>
+  inCategories(spent, new Set(['groceries'])).reduce((sum, { count }) => sum + count, 0);
+
 // ─── What an account holds ────────────────────────────────────────────────────
 
 /**

@@ -11,7 +11,7 @@ more than was planned. The jobs reported both and steered neither:
 
 - **The budget was told on Sunday,** when the week was spent. The daily message (ADR 0025) had the month so far.
 - **The number of purchases was counted and never held against anything.**
-- **A week was cut by the day of booking.** The bank books on working days, the day after a purchase at the earliest, so
+- **A week was cut by the day of booking.** The bank books most purchases on the next working day, so
   Monday has what was bought from Friday to Sunday. Every week began with the weekend before it, often the dearest days.
 
 ## Decision
@@ -24,16 +24,21 @@ more than was planned. The jobs reported both and steered neither:
 - **The daily message is about the week of two days ago.** A purchase is booked a day later and read the morning after
   that. So Tuesday's message closes the week before, and Wednesday's opens the new one.
 - **Purchases are counted, not visits.** The bank does not say which payments were one visit.
-- **No goal is called met in a week with missing days.** The sum is shown and marked, as in the vault.
-- **A watchlist that cannot be read is said in the message,** which is otherwise sent as it is.
+- **No goal is called met in a week with missing days,** in any message or in the vault. The sum is shown and marked.
+  `goalLines` asks for this, so that no caller can leave it out.
+- **A watchlist that is missing or does not parse is said in the message,** which is otherwise sent as it is. A vault that
+  cannot be read at all fails the run, as it does for the category note, and the scheduler tries again.
 
 ## Consequences
 
 - The message is one to two days behind the shops, more over a weekend. `Reserved on the card` shows, as one sum, what is
   still to come.
-- What the bank books later than the next working day counts in a later week.
+- What the bank books later than the next working day can count in the week after.
+- After a Monday that is a holiday, the weekend before it is booked on Tuesday and counts in the week after.
 - A payment that is booked on the day it is made, as some by phone are, counts in the week before when made on a Monday.
-- The Sunday message keeps its own seven days up to that Sunday (ADR 0026) and holds them against the same goals.
+- The Sunday message keeps its own seven days of booking up to that Sunday (ADR 0026) and holds them against the same
+  goals. They are seven days of purchases too, mostly from Friday to Thursday: that weekend is booked on Monday.
+- An account that the bank access lost before the week began does not make the week incomplete: it may be closed.
 - A day without news sends nothing, so it repeats no goal.
 
 ## Rejected alternatives
