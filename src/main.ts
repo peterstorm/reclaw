@@ -35,6 +35,7 @@ import type { SkillQualityRecorder } from './infra/skill-quality.js';
 import type { SkillWatcher } from './infra/skill-watcher.js';
 import type { TelegramAdapter } from './infra/telegram.js';
 import type { createTelegramAdapter } from './infra/telegram.js';
+import type { createTmux } from './infra/tmux.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
 import type { FoodDesk } from './orchestration/food-desk.js';
 import type { FugueReviews } from './orchestration/fugue-reviews.js';
@@ -89,6 +90,7 @@ export type BootstrapDeps = {
   readonly createSessionStoreFn?: (redis: RedisConnection) => SessionStoreHandle;
   readonly createQuotaTrackerFn?: (redis: RedisConnection) => QuotaTrackerHandle;
   readonly createShownReviewsFn?: () => ShownReviews;
+  readonly createTmuxFn?: typeof createTmux;
 };
 
 // ─── Wiring types ─────────────────────────────────────────────────────────────
@@ -212,8 +214,8 @@ export async function bootstrap(injected: BootstrapDeps = {}): Promise<() => Pro
   const notebookHandlers = await createNotebookJobHandlers(config, components, agents, jobs);
   const workers = createJobWorkers(config, components, agents, jobs, notebookHandlers);
   routeTelegramMessages(config, components);
-  const polling = await startServices(config, components, workers);
-  return superviseProcess(() => stopServices(components, workers, polling), fatal);
+  const pollings = await startServices(config, components, workers);
+  return superviseProcess(() => stopServices(components, workers, pollings), fatal);
 }
 
 // ─── Dependency resolution ───────────────────────────────────────────────────
@@ -446,6 +448,7 @@ type InjectedComponents = Pick<
   | 'createQuotaTrackerFn'
   | 'createShownReviewsFn'
   | 'createNotebookLMAdapterFn'
+  | 'createTmuxFn'
 >;
 
 async function buildComponents(
@@ -471,7 +474,7 @@ async function buildComponents(
   );
   const scripts = createScriptModules(config.skillsDir, factories.importScriptModuleFn);
   reconcileOnRegistryChange(skillWatcher, scripts, scheduler, config.agentBackend);
-  const tmux = await tmuxDeskFor(telegram, config);
+  const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
   const fugueReviews = await fugueReviewsIn(telegram, redisStores.fugue, config);
   // tmux first: it needs no Redis to know which messages are its own.
   const desks = [tmux, ...(fugueReviews ? [fugueReviews] : [])];
@@ -511,18 +514,19 @@ function firstAnswer<Args extends readonly unknown[], Answer>(
 async function tmuxDeskFor(
   telegram: TelegramAdapter,
   config: Pick<AppConfig, 'authorizedUserIds'>,
+  createTmuxFn: BootstrapDeps['createTmuxFn'],
 ): Promise<TmuxDesk> {
-  const [{ createTmux, defaultTmuxSocket }, { createTmuxDesk }, { setTimeout: pause }] =
-    await Promise.all([
-      import('./infra/tmux.js'),
-      import('./orchestration/tmux-desk.js'),
-      import('node:timers/promises'),
-    ]);
+  const [tmux, { createTmuxDesk }, { setTimeout: pause }] = await Promise.all([
+    import('./infra/tmux.js'),
+    import('./orchestration/tmux-desk.js'),
+    import('node:timers/promises'),
+  ]);
   return createTmuxDesk({
-    tmux: createTmux(() => defaultTmuxSocket(process.env)),
+    tmux: (createTmuxFn ?? tmux.createTmux)(() => tmux.defaultTmuxSocket(process.env)),
     telegram,
     chatIds: config.authorizedUserIds,
     pause: (ms) => pause(ms),
+    now: Date.now,
   });
 }
 
@@ -921,14 +925,16 @@ function routeTelegramMessages(
 
 /** How often Fugue is asked for its open reviews, counted from the end of the last round. */
 const FUGUE_POLL_MS = 5_000;
+/** How often the agents in tmux are looked at, counted the same way. */
+const TMUX_POLL_MS = 10_000;
 
-/** Returns the polling of Fugue, when one is configured. */
+/** Returns what is done over and over until reclaw stops. */
 async function startServices(
-  config: Pick<AppConfig, 'authorizedUserIds'>,
-  components: Pick<Components, 'skillWatcher' | 'telegram' | 'fugueReviews'>,
+  config: Pick<AppConfig, 'authorizedUserIds' | 'tmuxNotices'>,
+  components: Pick<Components, 'skillWatcher' | 'telegram' | 'fugueReviews' | 'tmux'>,
   workers: Workers,
-): Promise<Polling | undefined> {
-  const { skillWatcher, telegram, fugueReviews } = components;
+): Promise<readonly Polling[]> {
+  const { skillWatcher, telegram, fugueReviews, tmux } = components;
   await loadSkillRegistry(skillWatcher);
 
   // Accepted chat jobs are durable work and survive process restarts. Never
@@ -942,7 +948,11 @@ async function startServices(
   await telegram.start();
   announceRestart(telegram, config.authorizedUserIds);
   console.info('[main] Agent started');
-  return fugueReviews && startPolling('fugue-reviews', fugueReviews.round, FUGUE_POLL_MS);
+  console.info(`[main] tmux notices: ${config.tmuxNotices}`);
+  return [
+    ...(fugueReviews ? [startPolling('fugue-reviews', fugueReviews.round, FUGUE_POLL_MS)] : []),
+    ...(config.tmuxNotices === 'on' ? [startPolling('tmux', tmux.round, TMUX_POLL_MS)] : []),
+  ];
 }
 
 /**
@@ -980,14 +990,14 @@ async function stopServices(
     'scheduler' | 'skillWatcher' | 'telegram' | 'queues' | 'disconnectRedis' | 'notebookLM'
   >,
   workers: Workers,
-  polling: Polling | undefined,
+  pollings: readonly Polling[],
 ): Promise<void> {
   const { scheduler, skillWatcher, telegram, queues } = components;
   await Promise.all([
     Promise.resolve(scheduler.stop()),
     skillWatcher.stop(),
     telegram.stop(),
-    polling?.stop(),
+    ...pollings.map((polling) => polling.stop()),
   ]);
   await workers.stop();
   await Promise.all([

@@ -4,6 +4,8 @@
 // last, and whether its input box can be typed into (ADR 0033). An agent draws its
 // box between two lines across the pane, and draws none under a menu or a question.
 
+import { type Menu, readMenu } from './tmux-menu.js';
+
 /** What stands in the input box of an agent. */
 export type Input =
   | { readonly kind: 'empty' }
@@ -12,7 +14,7 @@ export type Input =
   /** What is typed now is a command for the shell: the user put a `!` in front. */
   | { readonly kind: 'shell' }
   /** There is no box: a menu or a question takes the keys, or the screen is not known. */
-  | { readonly kind: 'closed' };
+  | { readonly kind: 'closed'; readonly menu: Menu | null };
 
 export type Activity =
   /** `time`: how long, in the agent's words; null when it does not say. */
@@ -123,7 +125,9 @@ const typedInput = (typed: string): Input =>
 /** Claude and agy begin their input with a sign, and with another one in shell mode. */
 function readSignedInput(inside: string): Input {
   if (/^!(?:\s|$)/.test(inside)) return { kind: 'shell' };
-  return /^[❯>](?:\s|$)/.test(inside) ? typedInput(inside.slice(1)) : { kind: 'closed' };
+  return /^[❯>](?:\s|$)/.test(inside)
+    ? typedInput(inside.slice(1))
+    : { kind: 'closed', menu: null };
 }
 
 /** pi has no sign: a `!` is typed text like any other until it is sent. */
@@ -277,7 +281,7 @@ export function readAgentScreen(captured: string, agent: Agent): AgentScreen {
   const texts = lines.map(({ text }) => text);
   const above = texts.slice(0, box?.top);
   return {
-    input: box?.input ?? { kind: 'closed' },
+    input: box?.input ?? { kind: 'closed', menu: readMenu(texts) },
     activity: activityOf(box === null ? texts : texts.slice(0, box.top + 1), agent.activityIn),
     last: agent.lastIn(above) ?? lastSaid(above, agent.activityIn),
     text: tidy(above),

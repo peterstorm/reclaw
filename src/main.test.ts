@@ -12,7 +12,7 @@ import { type ShownReview, WHY_QUESTION, fugueAccessSchema } from './core/fugue-
 import { type ClaudeModel, NO_FALLBACK } from './core/model-selection.js';
 import { makeResearchJobData } from './core/research-types.js';
 import { parseSkillConfig } from './core/skill-config.js';
-import { skillRegistryFromList } from './core/types.js';
+import { ok, skillRegistryFromList } from './core/types.js';
 import {
   type ChatJob,
   type JobId,
@@ -71,6 +71,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  tmuxNotices: 'off',
   agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
@@ -926,6 +927,35 @@ describe('bootstrap', () => {
       expect(await reply?.(-100, about, 'hello')).toBe(ONLY_IN_PRIVATE);
       expect(await reply?.(AUTHORIZED_USER_ID, about, 'hello')).toBe(WHICH_PANE);
     });
+
+    it.each([
+      ['on', 2],
+      ['off', 0],
+    ] as const)(
+      'watches the agents when notices are %s, until it stops',
+      async (tmuxNotices, looks) => {
+        const panes = vi.fn(async () => ok([]));
+        const createTmuxFn = () => ({
+          panes,
+          capture: async () => ok(''),
+          paste: async () => ok(undefined),
+          pressEnter: async () => ok(undefined),
+          pressArrows: async () => ok(undefined),
+        });
+        const deps = makeDepsWithConfig({ ...mockConfig, tmuxNotices });
+        vi.useFakeTimers();
+        try {
+          const stop = await bootstrap({ ...deps, createTmuxFn });
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(panes).toHaveBeenCalledTimes(looks);
+          await stop();
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(panes).toHaveBeenCalledTimes(looks);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
   });
 
   describe('NotebookLM adapter wiring (AD-5)', () => {

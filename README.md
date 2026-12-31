@@ -49,7 +49,7 @@ Reclaw is a single Bun process (`bun src/main.ts`) running as a systemd `--user`
 6. **Cron scheduler** — reconciles registry → arms `setTimeout` per skill cron, enqueues a `ScheduledJob` when fired (`src/orchestration/scheduler.ts`).
 7. **Workers** — one BullMQ `Worker` per queue, all `concurrency: 1`, each wrapping a typed handler.
 8. **Fugue reviews** — when configured, asks a Fugue host every five seconds which reviews wait, shows them with Approve and Reject, and sends the decision back. Reject asks why, and a reply to a review rejects it for that reason (`src/orchestration/fugue-reviews.ts`).
-9. **tmux** — `/tmux` shows what runs in the tmux of this machine, and a reply to a pane is typed into the agent there (`src/orchestration/tmux-desk.ts`).
+9. **tmux** — `/tmux` shows what runs in the tmux of this machine, and a reply to a pane is typed into the agent there. An agent that waits for an answer, or is done after ten minutes or more, is told of in the chat, with buttons for the answers that the chat may give. The others are given at the computer (`src/orchestration/tmux-desk.ts`).
 10. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
 
 Two design rules to keep in mind:
@@ -570,6 +570,7 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `RECLAW_PI_SCHEDULED_MODEL`     | unset                  | Optional Pi `--model` for **scheduled skills only** (chat keeps `RECLAW_PI_MODEL`); provider shared; unset means scheduled runs use `RECLAW_PI_MODEL` |
 | `RECLAW_AGY_MODEL`              | unset                  | Optional `agy --model` (agy runs only), an id from `agy models` such as `gemini-helium-high`; unset means agy's own default |
 | `RECLAW_AGY_SKILLS`             | unset                  | Skill directories an agy chat can use: absolute paths separated by `:`. agy finds none of the skills installed for Claude or Pi |
+| `RECLAW_TMUX_NOTICES`           | `on`                   | `off`: the chat is not told of an agent in tmux that asks something or is done. `/tmux` still works. ADR 0036 |
 | `RECLAW_CHAT_FALLBACK`          | unset                  | Where a chat turn reruns when its target cannot serve: a comma-separated list of `pi`, `agy`, `claude` or `claude:<model>`, tried in order, e.g. `claude:sonnet,pi`. Unset means no chat fallback; a list only on `AGENT_BACKEND` is accepted and logged as inert at startup |
 | `RECLAW_CHAT_FALLBACK_BACKEND` + `RECLAW_CHAT_FALLBACK_MODEL` | unset | Older one-target form of `RECLAW_CHAT_FALLBACK`; setting both forms is an error |
 | `LATITUDE` / `LONGITUDE` / `TZ_NAME` (else `TZ`) / `LOCATION_NAME` | Copenhagen defaults | Weather, sun-time skills |
@@ -663,6 +664,8 @@ src/
     vault-path.ts             # branded, strict vault-relative path parser
     fugue-review.ts           # Fugue's answers, the review message, and what it says next (ADR 0027)
     tmux-screen.ts            # reads an agent's screen: does it work, and may its input box be typed into (ADR 0033)
+    tmux-menu.ts              # reads what an agent asks, and which answers the chat may give (ADR 0036)
+    tmux-watch.ts             # when an agent in tmux is worth a message (ADR 0036)
     tmux-pane.ts              # tmux panes, the messages about them, and what a reply types (ADR 0033)
     error-message.ts          # message of any thrown value, shared by adapters
     is-record.ts              # unknown → readable-object guard for parsing wire and thrown values
@@ -719,7 +722,7 @@ src/
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
     fugue-reviews.ts          # shows Fugue's open reviews, sends decisions, follows the runs (ADRs 0027, 0031)
-    tmux-desk.ts              # /tmux, its buttons, and replies to a pane (ADR 0033)
+    tmux-desk.ts              # /tmux, replies to a pane, answers to an agent, and notices (ADR 0033, 0036)
     polling.ts                # one thing over and over, without overlap, until stopped
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025, 0035)

@@ -91,16 +91,19 @@ describe('the input box', () => {
     ['its question about a folder', agyTrust, AGY],
     ['its login', agyLogin, AGY],
   ])('is closed under %s', (_, screen, agent) => {
-    expect(readAgentScreen(screen, agent).input).toEqual({ kind: 'closed' });
+    expect(readAgentScreen(screen, agent).input).toMatchObject({ kind: 'closed' });
   });
 
   it('is closed when an old box stands above a menu', () => {
     const menu = '  ❯ 1. Yes\n    2. No\n  ↑/↓ to navigate · enter to select · esc to cancel';
-    expect(readAgentScreen(claude('', '❯ ', menu), CLAUDE).input).toEqual({ kind: 'closed' });
+    expect(readAgentScreen(claude('', '❯ ', menu), CLAUDE).input).toMatchObject({
+      kind: 'closed',
+      menu: { options: [{ label: 'Yes' }, { label: 'No' }] },
+    });
   });
 
   it('is closed when what stands between the edges is no prompt of Claude', () => {
-    expect(readAgentScreen(claude('', ''), CLAUDE).input).toEqual({ kind: 'closed' });
+    expect(readAgentScreen(claude('', ''), CLAUDE).input).toEqual({ kind: 'closed', menu: null });
     expect(readAgentScreen(claude('', '  Do you want this?'), CLAUDE).input.kind).toBe('closed');
   });
 

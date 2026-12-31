@@ -115,8 +115,8 @@ Code: `src/core/fugue-review.ts`, `src/infra/{fugue-client,shown-reviews}.ts`,
 
 ## tmux in the chat (/tmux)
 
-Code: `src/core/tmux-{screen,pane}.ts`, `src/infra/tmux.ts`, `src/orchestration/tmux-desk.ts`.
-Decision: `docs/adr/0033-tmux-in-the-chat.md`.
+Code: `src/core/tmux-{screen,menu,pane,watch}.ts`, `src/infra/tmux.ts`, `src/orchestration/tmux-desk.ts`.
+Decisions: `docs/adr/0033-tmux-in-the-chat.md`, `docs/adr/0036-agents-in-tmux-ask-in-the-chat.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
@@ -125,6 +125,9 @@ Decision: `docs/adr/0033-tmux-in-the-chat.md`.
 | **Agent** | A program that can be written to: `claude`, `pi` or `agy` in a pane. | The agent that reclaw runs for a chat message |
 | **Input box** | Where an agent takes text: empty, with something in it, in shell mode, or closed (a menu or a question takes the keys). | — |
 | **Overview** | Every pane with its number and what it is at. | — |
+| **Menu** | The numbered rows that an agent shows when it asks: a question, a permission, or a choice (any other menu). One row is marked, and Enter chooses it, except where rows are ticked. | The buttons under the message, which leave out what allows more than this once |
+| **Own words** | An answer that is written into the last row of a question. | A message to the agent, which goes into its input box |
+| **Notice** | A message that nobody asked for: an agent waits for an answer, or is done after long work. | — |
 
 ## Mail search (/mail)
 

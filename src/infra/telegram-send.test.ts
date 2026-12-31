@@ -206,6 +206,26 @@ describe('createTelegramSender — inline buttons', () => {
     );
   });
 
+  it('gives a long button a row of its own', async () => {
+    const { api, sendMessage } = fakeApi();
+    sendMessage.mockResolvedValueOnce({ message_id: 3 });
+    const texts = [
+      '1. Yes',
+      '2. No',
+      '3. An answer that needs a whole row',
+      'Look',
+      'x'.repeat(60),
+    ];
+    const buttons = texts.map((text) => ({ text, callbackData: text.slice(0, 9) }));
+    await createTelegramSender(api).sendMessage(5, 'x', { plain: true, buttons });
+    const rows = sendMessage.mock.calls[0]?.[2]?.reply_markup.inline_keyboard;
+    expect(rows.map((row: { text: string }[]) => row.map(({ text }) => text))).toEqual([
+      ['1. Yes', '2. No'],
+      ['3. An answer that needs a whole row', 'Look'],
+      ['x'.repeat(60)],
+    ]);
+  });
+
   it('keeps the buttons when an HTML send falls back to plain text', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { api, sendMessage } = fakeApi();

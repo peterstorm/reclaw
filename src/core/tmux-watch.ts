@@ -1,0 +1,134 @@
+// ─── Watching the Agents ──────────────────────────────────────────────────────
+//
+// Decides when an agent in tmux is worth a message: when it has asked something for a
+// while, and when it is done after a long time at work (ADR 0036). Pure: the desk looks
+// at the panes, and hands what it saw and the time to `watch`.
+
+import type { MenuId } from './tmux-menu.js';
+import type { PaneRef, SeenPane } from './tmux-pane.js';
+
+const MINUTE_MS = 60_000;
+/** A question that stands this long is not being answered at the computer. */
+export const ASKS_FOR_MS = 60_000;
+/** An agent can go on by itself shortly after a turn, such as when a command in the background ends. */
+export const RESTS_FOR_MS = 60_000;
+/** What ends after less than this is awaited by somebody who sits there. */
+export const LONG_WORK_MS = 10 * MINUTE_MS;
+
+type Watched =
+  | { readonly kind: 'works'; readonly since: number }
+  | {
+      readonly kind: 'asks';
+      /** Tells one question from the next; null for a menu that cannot be read, where every change looks the same. */
+      readonly question: MenuId | null;
+      readonly since: number;
+      /** Since when it was at work when it began to ask; null when it was not. */
+      readonly workedSince: number | null;
+      readonly isTold: boolean;
+    }
+  | {
+      readonly kind: 'rests';
+      readonly since: number;
+      readonly workedMs: number;
+      /** Also when there is nothing to tell. */
+      readonly isTold: boolean;
+    };
+
+/** What is known of each agent, by its pane. */
+export type Watch = ReadonlyMap<string, Watched>;
+export const NOTHING_WATCHED: Watch = new Map();
+
+export type Notice = {
+  readonly seen: SeenPane;
+  readonly about: { readonly kind: 'asks' } | { readonly kind: 'done'; readonly workedMs: number };
+};
+
+const keyOf = ({ id, pid }: PaneRef): string => `${id}:${pid}`;
+
+const UNITS = { h: 60 * MINUTE_MS, m: MINUTE_MS, s: 1_000 } as const;
+
+/** "2h 24m", as an agent says how long it works. */
+export const lengthOf = (time: string | null): number =>
+  [...(time ?? '').matchAll(/(\d+)([hms])/g)].reduce(
+    (sum, [, count, unit]) => sum + Number(count) * UNITS[unit as keyof typeof UNITS],
+    0,
+  );
+
+/** Since when it is at work, without the time that it waited for an answer; null when it was not. */
+const workedSince = (before: Watched | undefined, now: number): number | null => {
+  if (before?.kind === 'works') return before.since;
+  if (before?.kind !== 'asks' || before.workedSince === null) return null;
+  return before.workedSince + (now - before.since);
+};
+
+/** What is known of a pane after this look; null when no agent runs there. */
+function next(before: Watched | undefined, seen: SeenPane, now: number): Watched | null {
+  const { shows } = seen;
+  if (shows.kind === 'program') return null;
+  // A look that failed says nothing.
+  if (shows.kind === 'unseen') return before ?? null;
+  const since = workedSince(before, now);
+
+  if (shows.input.kind === 'closed') {
+    const { menu } = shows.input;
+    const question = menu?.id ?? null;
+    if (before?.kind === 'asks' && before.question === question) return before;
+    // The menu of a command that the user gave is open because the user sits there.
+    const isAsked = (menu !== null && menu.kind !== 'choice') || since !== null;
+    return { kind: 'asks', question, since: now, workedSince: since, isTold: !isAsked };
+  }
+  if (shows.activity.kind === 'working') {
+    return { kind: 'works', since: Math.min(since ?? now, now - lengthOf(shows.activity.time)) };
+  }
+  if (before?.kind === 'rests') {
+    // Somebody writes there.
+    return shows.input.kind === 'empty' ? before : { ...before, isTold: true };
+  }
+  const workedMs = since === null ? 0 : now - since;
+  return { kind: 'rests', since: now, workedMs, isTold: workedMs < LONG_WORK_MS };
+}
+
+const noticeOf = (watched: Watched, seen: SeenPane, now: number): Notice | null => {
+  if (watched.kind === 'works' || watched.isTold || seen.shows.kind !== 'agent') return null;
+  const standsFor = now - watched.since;
+  if (watched.kind === 'asks') {
+    return standsFor < ASKS_FOR_MS ? null : { seen, about: { kind: 'asks' } };
+  }
+  const { workedMs } = watched;
+  return standsFor < RESTS_FOR_MS ? null : { seen, about: { kind: 'done', workedMs } };
+};
+
+/** What is known after a look at all panes, and what the user should hear about. */
+export function watch(
+  before: Watch,
+  panes: readonly SeenPane[],
+  now: number,
+): { readonly watched: Watch; readonly notices: readonly Notice[] } {
+  const looks = panes.flatMap((seen) => {
+    const watched = next(before.get(keyOf(seen.pane)), seen, now);
+    return watched === null ? [] : [{ seen, watched }];
+  });
+  return {
+    watched: new Map(looks.map(({ seen, watched }) => [keyOf(seen.pane), watched])),
+    notices: looks.flatMap(({ seen, watched }) => noticeOf(watched, seen, now) ?? []),
+  };
+}
+
+/** The same, once the user was told. A notice that is not told comes again with the next look. */
+export function told(watched: Watch, { seen }: Notice): Watch {
+  const key = keyOf(seen.pane);
+  const one = watched.get(key);
+  if (one === undefined || one.kind === 'works') return watched;
+  return new Map(watched).set(key, { ...one, isTold: true });
+}
+
+const describeLength = (ms: number): string => {
+  const minutes = Math.round(ms / MINUTE_MS);
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+};
+
+/** What a notice says above the screen. */
+export const noticeNote = ({ about }: Notice): string =>
+  about.kind === 'asks'
+    ? '🔔 It waits for your answer.'
+    : `🏁 Done after ${describeLength(about.workedMs)}.`;
