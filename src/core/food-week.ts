@@ -31,6 +31,7 @@ import {
   total,
 } from './spending.js';
 import type { Result } from './types.js';
+import { goalLines } from './week-figures.js';
 
 const WEEK_DAYS = 7;
 /** A usual week is the average of these. */
@@ -54,10 +55,7 @@ const weekBefore = (day: IsoDate, weeks: number): Week => ({
   to: addDays(day, -weeks * WEEK_DAYS),
 });
 
-const moneyLines = (
-  day: IsoDate,
-  { bank, rules, watchlist: { weeklyBudget } }: FoodWeekView,
-): readonly string[] => {
+const moneyLines = (day: IsoDate, { bank, rules, watchlist }: FoodWeekView): readonly string[] => {
   const booked = bank.transactions.filter((t) => t.state === 'booked');
   const inKroner = booked.filter((t) => t.currency === CURRENCY);
   const foodIn = ({ from, to }: Week) => {
@@ -74,7 +72,7 @@ const moneyLines = (
     (before) => covers({ ...before, readBy: addDays(before.to, 1) }, bank, firstDay),
   );
   const usual = earlier.reduce((sum, before) => sum + total(foodIn(before)), 0) / earlier.length;
-  const left = (weeklyBudget ?? 0) - spent;
+  const purchases = food.find(({ category }) => category === 'groceries')?.count ?? 0;
   return [
     `🍽️ Food booked ${shortDay(week.from)} to ${shortDay(week.to)}: ${kroner(spent)}`,
     ...food.map(({ category, hundredths, count }) => {
@@ -84,11 +82,7 @@ const moneyLines = (
     ...(earlier.length === 0
       ? []
       : [`${plural(earlier.length, 'week', 'weeks')} before: ${kroner(usual)} a week`]),
-    ...(weeklyBudget === null
-      ? []
-      : [
-          `Budget ${kroner(weeklyBudget)}: ${left >= 0 ? `${kroner(left)} left` : `${kroner(-left)} over`}`,
-        ]),
+    ...goalLines({ food: spent, purchases }, watchlist),
     ...(covers({ ...week, readBy: day }, bank, firstDay)
       ? []
       : ['Not complete: the bank was not read for all of these days.']),

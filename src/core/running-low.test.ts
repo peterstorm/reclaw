@@ -39,6 +39,7 @@ const watchlist = (...products: readonly FollowedProduct[]): Watchlist => ({
   products,
   notFollowed: [],
   weeklyBudget: null,
+  weeklyPurchases: null,
 });
 const numbersOf = ({ numbered }: LowNeeds) => numbered.map(({ productId }) => productId);
 

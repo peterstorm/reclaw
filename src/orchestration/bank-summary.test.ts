@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LedgerAccount } from '../core/bank-ports.js';
 import type { StoredTransaction } from '../core/bank.js';
+import { parseWatchlist } from '../core/grocery-watchlist.js';
 import { parseCategoryNote } from '../core/spending-categories.js';
 import { parseMonth } from '../core/spending.js';
 import { err } from '../core/types.js';
@@ -135,6 +136,7 @@ describe('the daily message', () => {
   });
   const daily = (fields: Partial<DailyPorts['ledger']> = {}): DailyPorts => ({
     ...ports().all,
+    readWatchlist: async () => parseWatchlist('## Weekly purchases in shops\n- 4'),
     ledger: {
       accounts: () => [account('a', AFTER)],
       transactions: () => [history, news],
@@ -158,6 +160,12 @@ describe('the daily message', () => {
     });
     expect(await runDailySpending(run)).toEqual(first);
     expect(asked[0]).toEqual(['1970-01-01', '9999-12-31']);
+  });
+
+  it('holds the week against the goals of the watchlist', async () => {
+    expect(await runDailySpending(daily())).toMatchObject({
+      text: expect.stringContaining('• Goal 4 purchases in shops: 1 made, 3 left'),
+    });
   });
 
   it('is silent when nothing was booked', async () => {

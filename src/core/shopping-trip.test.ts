@@ -54,6 +54,7 @@ const plan = (ids: readonly number[], prices: readonly ShopPrice[], pieces = 1) 
     products: needs.map((need) => need.supply.product),
     notFollowed: [],
     weeklyBudget: null,
+    weeklyPurchases: null,
   };
   const trip = planTrip(needs, watchlist, prices, TODAY);
   const idOf = (need: Need) => need.supply.product.priceIds[0];

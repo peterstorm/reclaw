@@ -14,6 +14,7 @@ import {
   transactionLabel,
 } from './bank.js';
 import { type Receipt, STORES, productsBought } from './groceries.js';
+import type { WeeklyGoals } from './grocery-watchlist.js';
 import type { IsoDate } from './iso-date.js';
 import { type MonthFigures, gapSentences, monthFigures } from './month-figures.js';
 import {
@@ -69,8 +70,7 @@ export type SpendingHistory = {
   readonly balances: readonly AccountBalances[];
   readonly rules: CategoryRules;
   readonly receipts: readonly Receipt[];
-  /** Null: the user has set none. */
-  readonly weeklyBudget: number | null;
+  readonly goals: WeeklyGoals;
 };
 
 // ─── Markdown ─────────────────────────────────────────────────────────────────
@@ -311,13 +311,17 @@ const categoryTrend = (months: readonly ShownMonth[]): readonly string[] => {
 };
 
 const weekLines = (history: SpendingHistory, firstDay: IsoDate): readonly string[] => {
-  const { today, weeklyBudget } = history;
-  const weeks = weeksSince(firstDay, today).slice(0, WEEKS_SHOWN);
+  const { weeklyBudget, weeklyPurchases } = history.goals;
+  const weeks = weeksSince(firstDay, history.today).slice(0, WEEKS_SHOWN);
   return [
     '## Food week by week',
     weeklyBudget === null
       ? 'No weekly food budget is set in the watchlist.'
-      : `Against today's budget of ${kroner(weeklyBudget)} a week. A card purchase is booked up to four days late.`,
+      : `Against today's budget of ${kroner(weeklyBudget)} a week.`,
+    ...(weeklyPurchases === null
+      ? []
+      : [`The goal is ${plural(weeklyPurchases, 'purchase', 'purchases')} in shops a week.`]),
+    'A week is what was booked from its Tuesday to the Monday after it: the bank books a card purchase on the next working day, and a few later.',
     '',
     ...table(
       [
@@ -330,7 +334,7 @@ const weekLines = (history: SpendingHistory, firstDay: IsoDate): readonly string
         money('Left of the budget'),
       ],
       weeks.map((week) => {
-        const figures = weekFigures(week, { ...history, firstDay });
+        const figures = weekFigures(week, { ...history, weeklyBudget, firstDay });
         return [
           [
             `${shortDay(week.from)} to ${shortDay(week.to)}`,
@@ -340,7 +344,7 @@ const weekLines = (history: SpendingHistory, firstDay: IsoDate): readonly string
           kroner(figures.inShops),
           kroner(figures.delivered),
           kroner(figures.takeaway),
-          String(figures.trips),
+          String(figures.purchases),
           orNone(figures.leftOfBudget),
         ];
       }),

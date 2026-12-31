@@ -34,10 +34,13 @@ Any text may stand here.
 
 ## Weekly food budget
 - 2,500 kr
+
+## Weekly purchases in shops
+- 4
 `;
 
 describe('the watchlist note', () => {
-  it('is read into shops, products, what is left out and a budget', () => {
+  it('is read into shops, products, what is left out and the goals', () => {
     expect(parseWatchlist(NOTE)).toEqual({
       ok: true,
       value: {
@@ -55,12 +58,19 @@ describe('the watchlist note', () => {
         ],
         notFollowed: [{ store: 'coop', name: 'carrier bag' }],
         weeklyBudget: 250_000,
+        weeklyPurchases: 4,
       },
     });
   });
 
   it('may leave any section out, or empty', () => {
-    const empty = { shops: [], products: [], notFollowed: [], weeklyBudget: null };
+    const empty = {
+      shops: [],
+      products: [],
+      notFollowed: [],
+      weeklyBudget: null,
+      weeklyPurchases: null,
+    };
     expect(parseWatchlist('Only text')).toEqual({ ok: true, value: empty });
     expect(parseWatchlist('## Shops\n## Weekly food budget\n')).toEqual({ ok: true, value: empty });
   });
@@ -72,6 +82,16 @@ describe('the watchlist note', () => {
   ])('reads the budget %s', (amount, weeklyBudget) => {
     expect(parseWatchlist(`## Weekly food budget\n- ${amount}`)).toMatchObject({
       value: { weeklyBudget },
+    });
+  });
+
+  it.each([
+    ['4', 4],
+    ['1 purchase', 1],
+    ['12 Purchases', 12],
+  ])('reads the purchases %s', (count, weeklyPurchases) => {
+    expect(parseWatchlist(`## Weekly purchases in shops\n- ${count}`)).toMatchObject({
+      value: { weeklyPurchases },
     });
   });
 
@@ -94,6 +114,10 @@ describe('the watchlist note', () => {
     ['## Weekly food budget\n- 0', 2, 'an amount such as'],
     ['## Weekly food budget\n- 25.5', 2, 'an amount such as'],
     ['## Weekly food budget\n- 1\n- 2', 3, 'one amount only'],
+    ['## Weekly purchases in shops\n- few', 2, 'a number such as'],
+    ['## Weekly purchases in shops\n- 0', 2, 'a number such as'],
+    ['## Weekly purchases in shops\n- 400 kr', 2, 'a number such as'],
+    ['## Weekly purchases in shops\n- 4\n- 5', 3, 'one number only'],
   ])('names the line to mend: %j', (note, line, words) => {
     const parsed = parseWatchlist(note);
     if (parsed.ok) throw new Error('was read');

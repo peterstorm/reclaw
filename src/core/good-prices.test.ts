@@ -15,6 +15,7 @@ const watchlist: Watchlist = {
   products: [cola, flour],
   notFollowed: [],
   weeklyBudget: null,
+  weeklyPurchases: null,
 };
 const bought = (product: FollowedProduct, usuallyPaid: number): Supply => ({
   product,

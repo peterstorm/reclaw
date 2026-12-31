@@ -722,7 +722,7 @@ src/
     tmux-desk.ts              # /tmux, its buttons, and replies to a pane (ADR 0033)
     polling.ts                # one thing over and over, without overlap, until stopped
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
-    bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
+    bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025, 0035)
     spending-notes.ts         # the spending history in the vault: an overview and a note per month (ADR 0029)
     grocery-sync.ts           # reads new store receipts into the grocery ledger
     food-plan.ts              # the Thursday suggestion, and filling the basket with it (ADR 0030)

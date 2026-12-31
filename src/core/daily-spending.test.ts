@@ -4,6 +4,7 @@ import type { StoredTransaction } from './bank.js';
 import { type DailyView, dailySpending, messageDay } from './daily-spending.js';
 import { isoDateSchema } from './iso-date.js';
 import { describeNoteError, parseCategoryNote } from './spending-categories.js';
+import { err, ok } from './types.js';
 
 const parsed = parseCategoryNote(`
 ## Groceries in shops
@@ -26,6 +27,8 @@ const DAY = day('2027-02-10');
 /** The 06:40 sync on the day of the message, and the one before it. */
 const TODAY = new Date('2027-02-10T05:40:00Z');
 const YESTERDAY = new Date('2027-02-09T05:40:00Z');
+
+const NO_GOALS = ok({ weeklyBudget: null, weeklyPurchases: null });
 
 let rows = 0;
 const paid = (
@@ -59,7 +62,12 @@ const answerOf = (
   on: typeof DAY,
   transactions: readonly StoredTransaction[],
   view: Partial<DailyView> = {},
-) => dailySpending(on, { transactions, readThrough: on, lost: [], balances: [], ...view }, RULES);
+) =>
+  dailySpending(
+    on,
+    { transactions, readThrough: on, lost: [], balances: [], goals: NO_GOALS, ...view },
+    RULES,
+  );
 /** The text, or null on a quiet day. */
 const messageOf = (...asked: Parameters<typeof answerOf>): string | null => {
   const answer = answerOf(...asked);
@@ -263,6 +271,65 @@ describe('the daily message', () => {
         expect(told.reduce((sum, n) => sum + n, 0)).toBe(purchases.length);
       }),
     );
+  });
+});
+
+describe('the goals of the week', () => {
+  const goals = ok({ weeklyBudget: 1000_00, weeklyPurchases: 3 });
+  /** Read before the week began, so that nothing of it is missing. */
+  const before = known('Bus', 10, '2027-01-20', {
+    firstSeenAt: new Date('2027-01-21T05:40:00Z'),
+  });
+  const on = (
+    date: string,
+    booked: readonly StoredTransaction[],
+    view: Partial<DailyView> = {},
+  ) => {
+    const today = day(date);
+    const news = paid('Bus', 5, date, { firstSeenAt: new Date(`${date}T05:40:00Z`) });
+    const text = messageOf(today, [before, ...booked, news], { goals, ...view }) ?? '';
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith('🎯'));
+    return start < 0 ? null : lines.slice(start, lines.indexOf('', start));
+  };
+  const weekend = known('Corner Shop', 700, '2027-02-08');
+
+  it('are told while the week runs, without the weekend before it', () => {
+    const booked = [
+      weekend,
+      known('Corner Shop', 200, '2027-02-09'),
+      known('Noodle Bar', 150, '2027-02-10'),
+    ];
+    expect(on('2027-02-11', booked)).toEqual([
+      '🎯 Food bought 8 February to 14 February, so far: 350 kr',
+      '• Budget 1,000 kr: 650 kr left',
+      '• Goal 3 purchases in shops: 1 made, 2 left',
+    ]);
+  });
+
+  it('are told for the week that ended, once its weekend is booked', () => {
+    const booked = [weekend, ...[2, 3, 4].map((d) => known('Corner Shop', 200, `2027-02-0${d}`))];
+    expect(on('2027-02-09', booked)).toEqual([
+      '🎯 Food bought 1 February to 7 February: 1,300 kr',
+      '• Budget 1,000 kr: 300 kr over',
+      '• Goal 3 purchases in shops: 4 made, 1 over',
+    ]);
+  });
+
+  it('are not called met when days are missing', () => {
+    expect(on('2027-02-11', [weekend], { readThrough: day('2027-02-10') })).toEqual([
+      '🎯 Food bought 8 February to 14 February, so far, not complete: 0 kr',
+    ]);
+  });
+
+  it('are left out when none is set', () => {
+    expect(on('2027-02-11', [weekend], { goals: NO_GOALS })).toBeNull();
+  });
+
+  it('say what to mend when the note cannot be read, beside the rest of the message', () => {
+    expect(on('2027-02-11', [weekend], { goals: err({ kind: 'missing' }) })).toEqual([
+      '🎯 No weekly goals: the vault has no note personal/finance/grocery-watchlist.md',
+    ]);
   });
 });
 

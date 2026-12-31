@@ -1,6 +1,7 @@
 // ─── The daily spending message (functional core) ────────────────────────────
 //
-// What the ledger first stored in the 24 hours up to the message, and what the month has come to.
+// What the ledger first stored in the 24 hours up to the message, what is left of the week's goals,
+// and what the month has come to.
 
 import {
   BANK_TIME_ZONE,
@@ -9,6 +10,12 @@ import {
   ownTransfers,
 } from './bank.js';
 import { localDate } from './clock.js';
+import {
+  type WatchlistError,
+  type WeeklyGoals,
+  describeWatchlistError,
+} from './grocery-watchlist.js';
+import { addDays } from './household-supply.js';
 import type { IsoDate } from './iso-date.js';
 import { BILLS, type CategoryRules, FOOD } from './spending-categories.js';
 import {
@@ -17,6 +24,7 @@ import {
   type LedgerView,
   type Month,
   behindLines,
+  coverageMarks,
   covers,
   firstDayOf,
   firstLost,
@@ -34,9 +42,13 @@ import {
   unsortedLines,
   within,
 } from './spending.js';
+import type { Result } from './types.js';
+import { goalLines, isWhole, weekFigures, weekOf } from './week-figures.js';
 
 /** The hour in `workspace/skills/daily-spending.yaml`: what is read later is the next day's news. */
 export const DAILY_HOUR = 7;
+/** A purchase is booked the day after it at the earliest, and read the morning after that. */
+const DAYS_TO_THE_NEWS = 2;
 const LISTED = 10;
 const MS_PER_HOUR = 3_600_000;
 
@@ -45,6 +57,7 @@ export type DailyView = Omit<LedgerView, 'transactions'> & {
   readonly transactions: readonly StoredTransaction[];
   /** The newest balances of each account. */
   readonly balances: readonly DatedBalances[];
+  readonly goals: Result<WeeklyGoals, WatchlistError>;
 };
 
 export type DailyMessage =
@@ -170,6 +183,30 @@ const monthLines = (
   ];
 };
 
+/**
+ * What is left of the goals while the week can still be changed, or how it ended. It is the week of the
+ * newest purchases the bank can have told of, so Tuesday's message closes the week before.
+ */
+const weekLines = (
+  day: IsoDate,
+  { goals, ...bank }: DailyView,
+  booked: readonly BookedTransaction[],
+  rules: CategoryRules,
+): readonly string[] => {
+  if (!goals.ok) return ['', `🎯 No weekly goals: ${describeWatchlistError(goals.error)}`];
+  const { weeklyBudget, weeklyPurchases } = goals.value;
+  const firstDay = firstDayOf(booked);
+  if (firstDay === undefined || (weeklyBudget === null && weeklyPurchases === null)) return [];
+  const week = weekOf(addDays(day, -DAYS_TO_THE_NEWS));
+  const figures = weekFigures(week, { today: day, bank, firstDay, rules, weeklyBudget });
+  const heading = [
+    `🎯 Food bought ${shortDay(week.from)} to ${shortDay(week.to)}`,
+    ...coverageMarks(figures.coverage),
+  ].join(', ');
+  const left = isWhole(figures.coverage) ? goalLines(figures, goals.value) : [];
+  return ['', `${heading}: ${kroner(figures.food)}`, ...left.map((line) => `• ${line}`)];
+};
+
 /** Why the month may hold more than the message says. */
 const gapLines = (
   day: IsoDate,
@@ -204,6 +241,7 @@ export const dailySpending = (
     `🧾 Newly booked${inKroner.length === 0 ? '' : `: ${kroner(total(inKroner))}`}`,
     ...payeeLines(inKroner),
     ...foreignLine(foreign.reduce((sum, group) => sum + group.count, 0)),
+    ...weekLines(day, view, booked, rules),
     ...monthLines(day, view, booked, rules),
     ...(held === 0 ? [] : [`💳 Reserved on the card, not booked yet: ${kroner(held)}`]),
     ...gapLines(day, view, booked),

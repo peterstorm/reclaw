@@ -1,8 +1,10 @@
 // ─── The food of one week in figures (functional core) ────────────────────────
 //
-// A week runs from Monday to Sunday. What was bought for the food budget, and what that leaves of it.
+// A week runs from Monday to Sunday, by the day of purchase. What was bought for the food budget, and
+// what that leaves of the user's goals.
 
 import type { LedgerTransaction } from './bank.js';
+import type { WeeklyGoals } from './grocery-watchlist.js';
 import { addDays } from './household-supply.js';
 import type { IsoDate } from './iso-date.js';
 import { type Category, type CategoryRules, FOOD } from './spending-categories.js';
@@ -13,6 +15,8 @@ import {
   type Period,
   coverageOf,
   inCategories,
+  kroner,
+  plural,
   spentOn,
   total,
   within,
@@ -25,8 +29,8 @@ export type WeekFigures = {
   readonly inShops: number;
   readonly delivered: number;
   readonly takeaway: number;
-  /** Payments in shops. */
-  readonly trips: number;
+  /** In shops. */
+  readonly purchases: number;
   /** Null: there is no budget, or days are missing, which would look like money that was not spent. */
   readonly leftOfBudget: number | null;
 };
@@ -34,13 +38,52 @@ export type WeekFigures = {
 const mondayOf = (day: IsoDate): IsoDate =>
   addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
 
+/** The week this day is in. */
+export const weekOf = (day: IsoDate): Period => {
+  const from = mondayOf(day);
+  return { from, to: addDays(from, 6) };
+};
+
+/**
+ * When the purchases of a week are booked: on the next working day, so Monday has what was bought from
+ * Friday to Sunday. Counted by the day of booking, a week would begin with the weekend before it.
+ */
+const bookingOf = ({ from, to }: Period): Period => ({
+  from: addDays(from, 1),
+  to: addDays(to, 1),
+});
+
 /** Newest first, from this week back to the one the ledger starts in. */
 export const weeksSince = (firstDay: IsoDate, today: IsoDate): readonly Period[] => {
   const weeks: Period[] = [];
-  for (let from = mondayOf(today); addDays(from, 6) >= firstDay; from = addDays(from, -7))
-    weeks.push({ from, to: addDays(from, 6) });
+  let week = weekOf(today);
+  while (bookingOf(week).to >= firstDay) {
+    weeks.push(week);
+    week = weekOf(addDays(week.from, -7));
+  }
   return weeks;
 };
+
+/** Days that are missing would look like money that was not spent. */
+export const isWhole = ({ startsOn, complete }: Coverage): boolean => startsOn === null && complete;
+
+const leftOrOver = (left: number, words: (size: number) => string): string =>
+  left >= 0 ? `${words(left)} left` : `${words(-left)} over`;
+
+/** What the food of some days leaves of each goal the user has set. */
+export const goalLines = (
+  { food, purchases }: Pick<WeekFigures, 'food' | 'purchases'>,
+  { weeklyBudget, weeklyPurchases }: WeeklyGoals,
+): readonly string[] => [
+  ...(weeklyBudget === null
+    ? []
+    : [`Budget ${kroner(weeklyBudget)}: ${leftOrOver(weeklyBudget - food, kroner)}`]),
+  ...(weeklyPurchases === null
+    ? []
+    : [
+        `Goal ${plural(weeklyPurchases, 'purchase', 'purchases')} in shops: ${purchases} made, ${leftOrOver(weeklyPurchases - purchases, String)}`,
+      ]),
+];
 
 export const weekFigures = (
   week: Period,
@@ -60,11 +103,11 @@ export const weekFigures = (
 ): WeekFigures => {
   const isSpent = ({ state, currency }: LedgerTransaction) =>
     state === 'booked' && currency === CURRENCY;
-  const spent = spentOn(within(bank.transactions, week).filter(isSpent), rules);
+  const booking = bookingOf(week);
+  const spent = spentOn(within(bank.transactions, booking).filter(isSpent), rules);
   const inCategory = (category: Category) => inCategories(spent, new Set([category]));
   const food = total(inCategories(spent, FOOD));
-  const coverage = coverageOf(week, today, bank, firstDay);
-  const whole = coverage.startsOn === null && coverage.complete;
+  const coverage = coverageOf(booking, today, bank, firstDay);
   return {
     week,
     coverage,
@@ -72,7 +115,7 @@ export const weekFigures = (
     inShops: total(inCategory('groceries')),
     delivered: total(inCategory('delivered')),
     takeaway: total(inCategory('eating-out')),
-    trips: inCategory('groceries').reduce((sum, { count }) => sum + count, 0),
-    leftOfBudget: weeklyBudget === null || !whole ? null : weeklyBudget - food,
+    purchases: inCategory('groceries').reduce((sum, { count }) => sum + count, 0),
+    leftOfBudget: weeklyBudget === null || !isWhole(coverage) ? null : weeklyBudget - food,
   };
 };

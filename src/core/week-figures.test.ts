@@ -1,9 +1,11 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { LedgerTransaction } from './bank.js';
+import { addDays } from './household-supply.js';
 import { isoDateSchema } from './iso-date.js';
 import { describeNoteError, parseCategoryNote } from './spending-categories.js';
 import { coverageOf } from './spending.js';
-import { weekFigures, weeksSince } from './week-figures.js';
+import { goalLines, weekFigures, weekOf, weeksSince } from './week-figures.js';
 
 const day = (raw: string) => isoDateSchema.parse(raw);
 const parsed = parseCategoryNote(`
@@ -40,25 +42,27 @@ const paid = (
 /** Monday to Sunday, and the Monday after it. */
 const WEEK = { from: day('2027-02-01'), to: day('2027-02-07') };
 const MONDAY = day('2027-02-08');
+const TUESDAY = day('2027-02-09');
 const EARLY = day('2027-01-01');
 
 describe('the food of a week', () => {
   const figures = (fields: Partial<Parameters<typeof weekFigures>[1]> = {}) =>
     weekFigures(WEEK, {
-      today: MONDAY,
+      today: TUESDAY,
       bank: {
         transactions: [
-          paid('Corner Shop', 1, '2027-01-31'),
-          paid('Corner Shop', 100, '2027-02-01'),
-          paid('Corner Shop', 50, '2027-02-07'),
+          // Bought on the weekend before.
+          paid('Corner Shop', 1, '2027-02-01'),
+          paid('Corner Shop', 100, '2027-02-02'),
+          paid('Corner Shop', 50, '2027-02-08'),
           paid('Box Delivery', 300, '2027-02-03'),
           paid('Burger Bar', 200, '2027-02-05'),
           paid('Bus', 999, '2027-02-05'),
           paid('Corner Shop', 999, '2027-02-04', { state: 'pending' }),
           paid('Corner Shop', 999, '2027-02-04', { currency: 'EUR' }),
-          paid('Corner Shop', 1, '2027-02-08'),
+          paid('Corner Shop', 1, '2027-02-09'),
         ],
-        readThrough: MONDAY,
+        readThrough: TUESDAY,
         lost: [],
       },
       firstDay: EARLY,
@@ -67,7 +71,7 @@ describe('the food of a week', () => {
       ...fields,
     });
 
-  it('is what was booked for food from Monday to Sunday', () => {
+  it('is what was booked for food from its Tuesday to the Monday after it', () => {
     expect(figures()).toEqual({
       week: WEEK,
       coverage: { running: false, startsOn: null, complete: true },
@@ -75,14 +79,51 @@ describe('the food of a week', () => {
       inShops: 150_00,
       delivered: 300_00,
       takeaway: 200_00,
-      trips: 2,
+      purchases: 2,
       leftOfBudget: 350_00,
     });
   });
 
   it('leaves nothing of a budget that is not set, or in a week the ledger has in part', () => {
     expect(figures({ weeklyBudget: null }).leftOfBudget).toBeNull();
-    expect(figures({ firstDay: day('2027-02-02') }).leftOfBudget).toBeNull();
+    expect(figures({ firstDay: day('2027-02-03') }).leftOfBudget).toBeNull();
+  });
+
+  it('is not over on the Monday after it, which has the weekend', () => {
+    expect(figures({ today: MONDAY }).coverage.running).toBe(true);
+  });
+
+  it('has each purchase in the week it was made in, when it is booked on the next working day', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 400 }), (days) => {
+        const bought = addDays(EARLY, days);
+        const weekday = new Date(`${bought}T00:00:00Z`).getUTCDay();
+        const booked = addDays(bought, weekday === 5 ? 3 : weekday === 6 ? 2 : 1);
+        const today = addDays(booked, 1);
+        const transactions = [paid('Corner Shop', 10, booked)];
+        const bank = { transactions, readThrough: today, lost: [] };
+        const having = weeksSince(EARLY, today).filter(
+          (week) =>
+            weekFigures(week, { today, bank, firstDay: EARLY, rules, weeklyBudget: null }).food > 0,
+        );
+        expect(having).toEqual([weekOf(bought)]);
+      }),
+    );
+  });
+});
+
+describe('the goals of a week', () => {
+  const made = { food: 650_00, purchases: 5 };
+  it.each([
+    [{ weeklyBudget: null, weeklyPurchases: null }, []],
+    [{ weeklyBudget: 650_00, weeklyPurchases: null }, ['Budget 650 kr: 0 kr left']],
+    [
+      { weeklyBudget: 600_00, weeklyPurchases: 4 },
+      ['Budget 600 kr: 50 kr over', 'Goal 4 purchases in shops: 5 made, 1 over'],
+    ],
+    [{ weeklyBudget: null, weeklyPurchases: 7 }, ['Goal 7 purchases in shops: 5 made, 2 left']],
+  ])('say what is left or over: %j', (goals, lines) => {
+    expect(goalLines(made, goals)).toEqual(lines);
   });
 });
 
@@ -93,6 +134,10 @@ describe('the weeks', () => {
       { from: '2027-02-01', to: '2027-02-07' },
       { from: '2027-01-25', to: '2027-01-31' },
     ]);
+  });
+
+  it('begin with one of which only the last day of booking is in the ledger', () => {
+    expect(weeksSince(day('2027-02-01'), day('2027-02-01')).at(-1)?.from).toBe('2027-01-25');
   });
 });
 

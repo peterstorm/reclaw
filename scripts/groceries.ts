@@ -262,6 +262,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
       print({
         shops: list.shops.map((shop) => SHOPS[shop]),
         weeklyBudget: list.weeklyBudget === null ? null : kroner(list.weeklyBudget),
+        weeklyPurchases: list.weeklyPurchases,
         products: list.products.map((product) => {
           const supply = bought.get(product);
           return {

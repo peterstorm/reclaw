@@ -79,6 +79,7 @@ const ledger = openBankLedger(BANK_LEDGER_PATH);
 const now = (): Date => new Date();
 const vaultRoot = process.env.RECLAW_VAULT_ROOT ?? DEFAULT_VAULT_ROOT;
 const readRules = () => readCategoryNote(vaultRoot);
+const readWatchlist = () => readWatchlistNote(vaultRoot);
 
 const connect = async (): Promise<BankPorts> => ({
   ledger,
@@ -190,7 +191,7 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
   [
     'daily',
     async () => {
-      const day = await summariseDay({ ledger, readRules, now });
+      const day = await summariseDay({ ledger, readRules, readWatchlist, now });
       const message = day.ok ? day.value : fail(describeNoteError(day.error));
       const lines =
         message.kind === 'news'
@@ -203,7 +204,6 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
     'notes',
     async () => {
       const receipts = openGroceryLedger(GROCERY_LEDGER_PATH);
-      const readWatchlist = () => readWatchlistNote(vaultRoot);
       const save = saveNotesIn(vaultRoot);
       const written = await writeSpendingNotes({
         ledger,

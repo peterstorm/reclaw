@@ -138,6 +138,7 @@ describe.skipIf(!hasBun)('groceries command', { timeout: 30_000 }, () => {
     expect(JSON.parse(run.stdout)).toMatchObject({
       shops: ['Netto'],
       weeklyBudget: null,
+      weeklyPurchases: null,
       products: [{ name: 'Coffee', hasPrices: true }],
       notListed: [],
     });

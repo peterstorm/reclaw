@@ -1,9 +1,11 @@
 // The monthly summary and the daily message: what the ledger holds, sorted by the user's category note.
+// The daily one also holds the week against the goals in the watchlist.
 
 import type { BankLedger } from '../core/bank-ports.js';
 import { BANK_TIME_ZONE } from '../core/bank.js';
 import { localDate } from '../core/clock.js';
 import { type DailyMessage, dailySpending } from '../core/daily-spending.js';
+import type { Watchlist, WatchlistError } from '../core/grocery-watchlist.js';
 import type { ScriptOutcome } from '../core/script-skill.js';
 import {
   type CategoryRules,
@@ -62,21 +64,24 @@ export const runMonthlySummary = async (ports: SummaryPorts): Promise<ScriptOutc
 
 export type DailyPorts = SummaryPorts & {
   readonly ledger: Pick<BankLedger, 'latestBalances'>;
+  readonly readWatchlist: () => Promise<Result<Watchlist, WatchlistError>>;
 };
 
 /** This morning's message. */
 export const summariseDay = async ({
   ledger,
   readRules,
+  readWatchlist,
   now,
 }: DailyPorts): Promise<Result<DailyMessage, NoteError>> => {
-  const rules = await readRules();
+  const [rules, goals] = await Promise.all([readRules(), readWatchlist()]);
   if (!rules.ok) return rules;
   const day = localDate(now(), BANK_TIME_ZONE);
   const balances = ledger.accounts().flatMap(({ id }) => ledger.latestBalances(id) ?? []);
   // Also a row with a later day of booking: it is news when it is first stored.
   const transactions = ledger.transactions(LEDGER_START, LEDGER_END);
-  return ok(dailySpending(day, { transactions, balances, ...readState(ledger) }, rules.value));
+  const view = { transactions, balances, goals, ...readState(ledger) };
+  return ok(dailySpending(day, view, rules.value));
 };
 
 /** The scheduled run: silent on a day without news. */

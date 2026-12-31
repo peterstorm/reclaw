@@ -21,6 +21,7 @@ const watchlist = (fields: Partial<Watchlist> = {}): Watchlist => ({
   products: [cola],
   notFollowed: [],
   weeklyBudget: null,
+  weeklyPurchases: null,
   ...fields,
 });
 

@@ -86,7 +86,7 @@ describe("the week's food", () => {
       payment(20, 500),
       payment(30, 4000),
     ];
-    const watchlist = list('## Weekly food budget\n- 400 kr');
+    const watchlist = list('## Weekly food budget\n- 400 kr\n## Weekly purchases in shops\n- 3');
     expect(foodWeek(SUNDAY, view({ watchlist }, transactions))).toBe(
       [
         '🍽️ Food booked 25 January to 31 January: 450 kr',
@@ -95,6 +95,7 @@ describe("the week's food", () => {
         // The ledger starts in the fourth week back, so only three can be compared.
         '3 weeks before: 500 kr a week',
         'Budget 400 kr: 50 kr over',
+        'Goal 3 purchases in shops: 2 made, 1 left',
       ].join('\n'),
     );
   });
