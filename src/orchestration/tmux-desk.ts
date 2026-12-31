@@ -17,6 +17,7 @@ import {
   type SeenPane,
   type Tmux,
   type TmuxFailure,
+  type TmuxPress,
   type Told,
   type TypedText,
   answeredNote,
@@ -343,12 +344,57 @@ async function pass(
   return null;
 }
 
+// ─── Watching ─────────────────────────────────────────────────────────────────
+
+/** Looks at every agent each time it is called, and tells the users of one that waits for them. */
+function createRound(deps: TmuxDeskDeps): TmuxDesk['round'] {
+  let watched = NOTHING_WATCHED;
+  let failedAs = '';
+  return async () => {
+    const panes = await deps.tmux.panes();
+    if (!panes.ok) {
+      // Once for each reason: a machine without tmux would fill the log.
+      const why = describeTmuxFailure(panes.error);
+      if (why !== failedAs) console.warn(`[tmux] The agents are not watched: ${why}`);
+      failedAs = why;
+      return;
+    }
+    failedAs = '';
+    const seen = await Promise.all(panes.value.map((pane) => see(deps.tmux, pane)));
+    const looked = watch(watched, seen, deps.now());
+    watched = looked.watched;
+    for (const notice of looked.notices) {
+      try {
+        for (const chatId of deps.chatIds) {
+          await show(deps, chatId, notice.seen, noticeNote(notice));
+        }
+        watched = told(watched, notice);
+        console.info(`[tmux] Told that pane ${notice.seen.pane.id} ${notice.about.kind}`);
+      } catch (thrown) {
+        console.error(`[tmux] A notice was not sent, and comes again: ${errorMessage(thrown)}`);
+      }
+    }
+  };
+}
+
 // ─── The desk ─────────────────────────────────────────────────────────────────
+
+/** Does what a button says, and gives the answer to the press. */
+const act = (deps: TmuxDeskDeps, chatId: number, pressed: TmuxPress): Promise<string> =>
+  match(pressed)
+    .with({ kind: 'all' }, async () => {
+      await showAll(deps, chatId);
+      return SHOWN;
+    })
+    .with({ kind: 'look' }, ({ ref }) => look(deps, chatId, ref))
+    .with({ kind: 'write' }, ({ ref }) => askForText(deps, chatId, ref))
+    .with({ kind: 'answer' }, ({ ref, number, menu }) =>
+      giveAnswer(deps, chatId, ref, number, menu),
+    )
+    .exhaustive();
 
 export function createTmuxDesk(deps: TmuxDeskDeps): TmuxDesk {
   const typing = createAsyncMutex();
-  let watched = NOTHING_WATCHED;
-  let failedAs = '';
   const isPrivate = (chatId: number): boolean => deps.chatIds.includes(chatId);
 
   return {
@@ -363,17 +409,7 @@ export function createTmuxDesk(deps: TmuxDeskDeps): TmuxDesk {
       // Two at once would move the mark under each other.
       const release = await typing.acquire();
       try {
-        return await match(pressed)
-          .with({ kind: 'all' }, async () => {
-            await showAll(deps, chatId);
-            return SHOWN;
-          })
-          .with({ kind: 'look' }, ({ ref }) => look(deps, chatId, ref))
-          .with({ kind: 'write' }, ({ ref }) => askForText(deps, chatId, ref))
-          .with({ kind: 'answer' }, ({ ref, number, menu }) =>
-            giveAnswer(deps, chatId, ref, number, menu),
-          )
-          .exhaustive();
+        return await act(deps, chatId, pressed);
       } catch (thrown) {
         console.error(`[tmux] “${pressed.kind}” did not work: ${errorMessage(thrown)}`);
         return NOT_SHOWN;
@@ -398,30 +434,6 @@ export function createTmuxDesk(deps: TmuxDeskDeps): TmuxDesk {
         release();
       }
     },
-    round: async () => {
-      const panes = await deps.tmux.panes();
-      if (!panes.ok) {
-        // Once for each reason: a machine without tmux would fill the log.
-        const why = describeTmuxFailure(panes.error);
-        if (why !== failedAs) console.warn(`[tmux] The agents are not watched: ${why}`);
-        failedAs = why;
-        return;
-      }
-      failedAs = '';
-      const seen = await Promise.all(panes.value.map((pane) => see(deps.tmux, pane)));
-      const looked = watch(watched, seen, deps.now());
-      watched = looked.watched;
-      for (const notice of looked.notices) {
-        try {
-          for (const chatId of deps.chatIds) {
-            await show(deps, chatId, notice.seen, noticeNote(notice));
-          }
-          watched = told(watched, notice);
-          console.info(`[tmux] Told that pane ${notice.seen.pane.id} ${notice.about.kind}`);
-        } catch (thrown) {
-          console.error(`[tmux] A notice was not sent, and comes again: ${errorMessage(thrown)}`);
-        }
-      }
-    },
+    round: createRound(deps),
   };
 }

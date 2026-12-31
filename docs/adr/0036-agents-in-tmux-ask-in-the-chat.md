@@ -47,7 +47,7 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
 
 ## Rejected alternatives
 
-- **Hooks of each agent** (`Notification` in Claude). They exist for Claude alone, have to be set up in each, and still leave the answer to the
+- **A hook in each agent** that says it waits. Such hooks exist for Claude alone, have to be set up in each, and still leave the answer to the
   screen.
 - **Offer every answer.** One tap on a phone would grant more than the user has read.
 - **Leave out what is known to grant more.** Words that are new would get a button.

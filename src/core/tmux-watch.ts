@@ -8,9 +8,9 @@ import { type PaneRef, type SeenPane, menuOf } from './tmux-pane.js';
 
 const MINUTE_MS = 60_000;
 /** A question that stands this long is not being answered at the computer. */
-export const ASKS_FOR_MS = MINUTE_MS;
+export const ASKS_FOR_MS = 60_000;
 /** An agent can go on by itself shortly after a turn, such as when a command in the background ends. */
-export const RESTS_FOR_MS = MINUTE_MS;
+export const RESTS_FOR_MS = 60_000;
 /** What ends after less than this is awaited by somebody who sits there. */
 export const LONG_WORK_MS = 10 * MINUTE_MS;
 
