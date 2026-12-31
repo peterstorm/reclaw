@@ -4,7 +4,6 @@
 // of them types into it (ADR 0033). Every message about a pane names it in its second
 // line, and every button in its data, so nothing about them is stored.
 
-import { basename } from 'node:path';
 import { match } from 'ts-pattern';
 import { z } from 'zod';
 import { cut, visibleLine } from './mail-text.js';
@@ -180,8 +179,10 @@ function nameOf({ title, directory, command }: Pane): string {
   return cut(NO_NAMES.has(name) ? placeOf(directory) : name, MAX_NAME_LENGTH);
 }
 
+/** The last part of a path, which is enough to tell projects apart. */
 const placeOf = (directory: string): string =>
-  cut(visibleLine(basename(directory)), MAX_NAME_LENGTH) || '/';
+  cut(visibleLine(directory.split('/').findLast((part) => part !== '') ?? ''), MAX_NAME_LENGTH) ||
+  '/';
 
 const whereOf = ({ command, directory }: Pane): string =>
   `${cut(visibleLine(command), MAX_NAME_LENGTH)} in ${placeOf(directory)}`;

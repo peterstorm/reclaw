@@ -49,10 +49,12 @@ describe.skipIf(spawnSync('tmux', ['-V']).error !== undefined)('a real tmux', ()
     );
   };
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // Shows what it is sent, with control characters made visible.
     own('new-session', '-d', '-s', 'ein Büro', '-x', '80', '-y', '20', '-c', dir, 'cat -v');
     own('select-pane', '-T', '✳ A name');
+    // tmux starts it through a shell, which is what runs in the pane until then.
+    await vi.waitFor(async () => expect((await only()).command).toBe('cat'), { timeout: 5_000 });
   });
   afterAll(() => {
     own('kill-server');

@@ -52,7 +52,7 @@ function run(
       const said = Buffer.concat(errors).toString('utf8').trim();
       resolve(err(failureOf(said || `it ended with ${signal ?? code}`)));
     });
-    // unread-failure: a tmux that ended before it read its input says why by its exit code
+    // A tmux that ended before it read its input says why by its exit code.
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
