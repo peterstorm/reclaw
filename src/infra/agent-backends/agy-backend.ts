@@ -70,6 +70,8 @@ type Grants = Readonly<{
   web: boolean;
   /** Whether the run may use the configured skills. */
   skills: boolean;
+  /** Whether the run may use cortex memory. */
+  memory: boolean;
 }>;
 
 function grantsFor({ allowedTools, hostAccess }: LaunchOptions): Grants {
@@ -80,15 +82,25 @@ function grantsFor({ allowedTools, hostAccess }: LaunchOptions): Grants {
     commands: !tools.has('run_command') ? 'none' : hostAccess ? 'host' : 'sandbox',
     web: names.has('WebSearch') || names.has('WebFetch'),
     skills: names.has('Skill'),
+    memory: names.has('recall'),
   };
 }
 
 // ─── Launch ───────────────────────────────────────────────────────────────────
 
+export const CORTEX_MEMORY_CONTEXT_PATH = '.claude/cortex-memory.local.md';
+
+const SHELL_SAFE_WORD = /^[A-Za-z0-9_/.@%+=:,-]+$/;
+
+/** Pure: quote a value for a POSIX shell command when it contains anything but safe word chars. */
+export function shellWord(value: string): string {
+  return SHELL_SAFE_WORD.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 const AGENT = 'reclaw';
+const SCHEDULED_AGENT = 'reclaw-scheduled';
 /** The agent a run can delegate to. agy has none of its own, and calls only those the main one names. */
 const HELPER = 'helper';
-const PLUGIN = `.agents/plugins/${AGENT}`;
 const SETTINGS = 'settings.json';
 const PROMPT = 'prompt.md';
 
@@ -114,41 +126,62 @@ const COMMAND_NOTES: Readonly<Record<Commands, readonly string[]>> = {
 
 const contextSection = ({ path, text }: ContextFile): string => `# From ${path}\n\n${text.trim()}`;
 
-function instructions({ appendSystemPrompt, context }: LaunchOptions, grants: Grants): string {
+/**
+ * Cortex memory reaches the model in one place only: through the turn-1 hook when
+ * it is active, through the static prompt as a fallback when it is not, and never
+ * without the `recall` grant.
+ */
+function contextForInstructions(
+  context: readonly ContextFile[],
+  grants: Grants,
+  cortexAgyHookScript: string | null,
+): readonly ContextFile[] {
+  const keepMemory = grants.memory && cortexAgyHookScript === null;
+  return keepMemory ? context : context.filter(({ path }) => path !== CORTEX_MEMORY_CONTEXT_PATH);
+}
+
+function instructions(
+  { appendSystemPrompt, context, cortexAgyHookScript }: LaunchOptions,
+  grants: Grants,
+): string {
   return [
     appendSystemPrompt ?? "Do what the user's message asks.",
     ...COMMAND_NOTES[grants.commands],
-    ...context.map(contextSection),
+    ...contextForInstructions(context, grants, cortexAgyHookScript).map(contextSection),
   ].join('\n\n');
 }
 
 /** What sets the main agent and its helper apart. */
-const ROLES = {
-  main: [`name: ${AGENT}`, 'description: Reclaw', 'mainAgent: true', 'subagent: false'],
-  helper: [
-    `name: ${HELPER}`,
-    'description: Does one task you describe in full, in a context of its own, and reports back.',
-    'mainAgent: false',
-    'subagent: true',
-  ],
-} as const;
+function roleFields(role: 'main' | 'helper', agentName: string): readonly string[] {
+  return role === 'main'
+    ? [`name: ${agentName}`, 'description: Reclaw', 'mainAgent: true', 'subagent: false']
+    : [
+        `name: ${HELPER}`,
+        'description: Does one task you describe in full, in a context of its own, and reports back.',
+        'mainAgent: false',
+        'subagent: true',
+      ];
+}
 
 /** An agent file: a JSON value is also a YAML value, so nothing needs escaping by hand. */
 function agentFile(
-  role: keyof typeof ROLES,
+  role: 'main' | 'helper',
+  agentName: string,
   body: string,
   grants: Grants,
   skills: readonly string[],
+  hooksFile: string | null,
 ): string {
   return [
     '---',
-    ...ROLES[role],
+    ...roleFields(role, agentName),
     `tools: ${JSON.stringify([...grants.tools])}`,
     ...(grants.tools.has('invoke_subagent') ? [`agents: ${JSON.stringify([HELPER])}`] : []),
     // Skills are announced by the default components. Without skills those only cost tokens.
     ...(skills.length > 0
       ? [`skills: ${JSON.stringify(skills)}`]
       : ['excludeDefaultComponents: true']),
+    ...(hooksFile !== null ? [`hooks: ${JSON.stringify([hooksFile])}`] : []),
     // Nothing from the working directory or ~/.gemini joins in: only what this file names.
     'inheritCustomizations: false',
     'inheritMcp: false',
@@ -161,12 +194,44 @@ function agentFile(
   ].join('\n');
 }
 
+/** Cortex's per-turn recall hook, when the run has the grant and the script exists. */
+function cortexHook(
+  opts: LaunchOptions,
+  grants: Grants,
+  plugin: string,
+): Readonly<{ file: string; contents: string; path: string }> | null {
+  if (!grants.memory || opts.cortexAgyHookScript === null) return null;
+  return {
+    file: `${plugin}/hooks.json`,
+    contents: JSON.stringify({
+      cortex: {
+        PreInvocation: [
+          {
+            type: 'command',
+            command: `bash ${shellWord(opts.cortexAgyHookScript)} pre-invocation`,
+            timeout: 35,
+          },
+        ],
+      },
+    }),
+    path: join(opts.runDirectory, plugin, 'hooks.json'),
+  };
+}
+
 /**
  * What runs without asking; headless agy refuses the rest. There is deliberately no `command(…)`
  * rule while the sandbox is on: agy's docs let a command that matches one leave it.
  */
-function settingsFile(grants: Grants, promptPath: string | null): string {
+function settingsFile(
+  grants: Grants,
+  promptPath: string | null,
+  cwd: string,
+  gitDirectories: readonly string[],
+): string {
   const { tools, commands, web } = grants;
+  // `write_file(*)` opens non-workspace paths only: the workspace and its git directories need
+  // their own rules, while the run directory (`--add-dir`) must stay read-only.
+  const writablePaths = [...new Set([cwd, ...gitDirectories].filter((path) => path !== ''))];
   return JSON.stringify({
     // Empty on purpose. Without this key a headless run is in auto mode, where another model
     // approves leaving the sandbox.
@@ -182,7 +247,9 @@ function settingsFile(grants: Grants, promptPath: string | null): string {
         ...(commands === 'sandbox' ? ['read_file(/nix/store)'] : []),
         // Without the sandbox a headless run refuses every command that no rule allows.
         ...(commands === 'host' ? ['command(*)'] : []),
-        ...(tools.has('write_file') || tools.has('edit_file') ? ['write_file(*)'] : []),
+        ...(tools.has('write_file') || tools.has('edit_file')
+          ? ['write_file(*)', ...writablePaths.map((path) => `write_file(${path})`)]
+          : []),
         ...(web ? ['read_url(*)'] : []),
       ],
       deny: [],
@@ -190,7 +257,7 @@ function settingsFile(grants: Grants, promptPath: string | null): string {
   });
 }
 
-function commandLine(opts: LaunchOptions): readonly string[] {
+function commandLine(opts: LaunchOptions, agentName: string): readonly string[] {
   const { runDirectory, modelSelection, resumeSessionId } = opts;
   return [
     'agy',
@@ -209,7 +276,7 @@ function commandLine(opts: LaunchOptions): readonly string[] {
     '--add-dir',
     runDirectory,
     '--agent',
-    AGENT,
+    agentName,
     '--settings',
     join(runDirectory, SETTINGS),
     ...(modelSelection?.model ? ['--model', modelSelection.model] : []),
@@ -218,7 +285,10 @@ function commandLine(opts: LaunchOptions): readonly string[] {
 }
 
 function planLaunch(opts: LaunchOptions): LaunchPlan {
-  const { prompt, runDirectory } = opts;
+  const { prompt, runDirectory, cwd, gitDirectories } = opts;
+  // Chat runs keep the `reclaw` agent; scheduled jobs get their own so cortex can tell them apart.
+  const agentName = opts.sessionKind === 'scheduled' ? SCHEDULED_AGENT : AGENT;
+  const plugin = `.agents/plugins/${agentName}`;
   const promptPath =
     Buffer.byteLength(prompt, 'utf8') > MAX_MESSAGE_BYTES ? join(runDirectory, PROMPT) : null;
   const grants = grantsFor(opts);
@@ -231,6 +301,7 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
       ? prompt
       : `My message is too long to send here. Read all of ${promptPath}, in parts if needed, and do what it says.`;
   const skills = grants.skills ? opts.skillDirectories : [];
+  const hook = cortexHook(opts, grants, plugin);
   const body = instructions(opts, agentGrants);
   // The helper has the same tools and limits, and cannot delegate further.
   const helperGrants: Grants = {
@@ -239,15 +310,32 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
   };
 
   return {
-    argv: commandLine(opts),
+    argv: commandLine(opts, agentName),
     stdin: `${JSON.stringify({ event: 'user', message: { content: message } })}\n`,
     files: {
-      [`${PLUGIN}/plugin.json`]: JSON.stringify({ name: AGENT }),
-      [`${PLUGIN}/agents/${AGENT}.md`]: agentFile('main', body, agentGrants, skills),
+      [`${plugin}/plugin.json`]: JSON.stringify({ name: agentName }),
+      [`${plugin}/agents/${agentName}.md`]: agentFile(
+        'main',
+        agentName,
+        body,
+        agentGrants,
+        skills,
+        hook?.path ?? null,
+      ),
       ...(agentGrants.tools.has('invoke_subagent')
-        ? { [`${PLUGIN}/agents/${HELPER}.md`]: agentFile('helper', body, helperGrants, skills) }
+        ? {
+            [`${plugin}/agents/${HELPER}.md`]: agentFile(
+              'helper',
+              agentName,
+              body,
+              helperGrants,
+              skills,
+              null,
+            ),
+          }
         : {}),
-      [SETTINGS]: settingsFile(grants, promptPath),
+      ...(hook !== null ? { [hook.file]: hook.contents } : {}),
+      [SETTINGS]: settingsFile(grants, promptPath, cwd, gitDirectories),
       ...(promptPath !== null ? { [PROMPT]: prompt } : {}),
     },
   };
@@ -406,7 +494,7 @@ export const agyBackend: FileBackend = {
   startsFrom: 'files',
   // agy reads neither file by itself: Claude's instructions for the workspace, and the memories
   // cortex keeps ready for a new session, which its hooks give Claude and Pi.
-  contextFiles: ['CLAUDE.md', '.claude/cortex-memory.local.md'],
+  contextFiles: ['CLAUDE.md', CORTEX_MEMORY_CONTEXT_PATH],
   reportsFailureInOutput: true,
 
   planLaunch,

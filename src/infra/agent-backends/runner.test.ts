@@ -1,6 +1,17 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runAgent, runAgentStreaming } from './runner';
-import type { AgentBackend, AgentOptions, OnStreamChunk, SpawnFn, StreamChunk } from './types';
+import type {
+  AgentBackend,
+  AgentOptions,
+  FileBackend,
+  LaunchOptions,
+  OnStreamChunk,
+  SpawnFn,
+  StreamChunk,
+} from './types';
 
 // ─── Test Helpers ─────────────────────────────────────────────────────────────
 
@@ -121,6 +132,26 @@ function baseOptions(overrides: Partial<AgentOptions> = {}): AgentOptions {
     timeoutMs: 5000,
     _spawn: mockSpawn('hello world\n'),
     ...overrides,
+  };
+}
+
+/** A FileBackend that records the launch options it is planned with. */
+function recordingFileBackend(
+  seen: LaunchOptions[],
+  name: 'claude' | 'agy' = 'claude',
+): FileBackend {
+  return {
+    name,
+    startsFrom: 'files',
+    contextFiles: [],
+    cleanEnv: (env) => env,
+    parseResult: (raw) => ({ text: raw.trim() || null, sessionId: 'mock-session' }),
+    extractStreamDelta: () => null,
+    extractSessionId: () => null,
+    planLaunch: (opts) => {
+      seen.push(opts);
+      return { argv: ['mock-cli'], stdin: opts.prompt, files: {} };
+    },
   };
 }
 
@@ -325,6 +356,52 @@ describe('runAgent', () => {
       allowedTools: ['Read', 'Write'],
       modelSelection: { provider: 'deepseek', model: 'deepseek-v4-flash' },
     });
+  });
+
+  it('gives a file backend the default chat session kind and no cortex hook', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'reclaw-runner-options-'));
+    try {
+      const seen: LaunchOptions[] = [];
+      const result = await runAgent(
+        recordingFileBackend(seen),
+        baseOptions({ cwd, _spawn: mockSpawn('hello world\n') }),
+      );
+      expect(result).toMatchObject({ ok: true, output: 'hello world' });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        prompt: 'test prompt',
+        cwd,
+        gitDirectories: [],
+        sessionKind: 'chat',
+        cortexAgyHookScript: null,
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the scheduled session kind and cortex hook to a file backend', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'reclaw-runner-options-'));
+    try {
+      const seen: LaunchOptions[] = [];
+      await runAgent(
+        recordingFileBackend(seen, 'agy'),
+        baseOptions({
+          cwd,
+          _spawn: mockSpawn('hello world\n'),
+          sessionKind: 'scheduled',
+          cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
+        }),
+      );
+      expect(seen[0]).toMatchObject({
+        cwd,
+        gitDirectories: [],
+        sessionKind: 'scheduled',
+        cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 
   it('calls backend.cleanEnv', async () => {

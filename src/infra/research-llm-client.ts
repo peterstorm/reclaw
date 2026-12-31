@@ -277,6 +277,7 @@ export function parseDiscoveredUrlsFromOutput(output: string): Result<readonly s
         const url = new URL(u);
         return url.protocol === 'http:' || url.protocol === 'https:';
       } catch {
+        // unread-failure: a string that does not parse as a URL is not a valid source.
         return false;
       }
     });
@@ -335,9 +336,16 @@ export function createResearchLLMAdapter(
   runFn: (options: AgentOptions) => Promise<AgentResult>,
 ): ResearchLLMAdapter {
   const agents: ResearchAgents = {
-    plain: (prompt) => runFn({ cwd, allowedTools: [], timeoutMs, prompt }),
+    plain: (prompt) =>
+      runFn({ cwd, allowedTools: [], timeoutMs, prompt, sessionKind: 'scheduled' }),
     webSearch: (prompt) =>
-      runFn({ cwd, allowedTools: ['WebSearch(*)'], timeoutMs: webSearchTimeoutMs, prompt }),
+      runFn({
+        cwd,
+        allowedTools: ['WebSearch(*)'],
+        timeoutMs: webSearchTimeoutMs,
+        prompt,
+        sessionKind: 'scheduled',
+      }),
   };
 
   return {

@@ -45,6 +45,8 @@ export type PromptContext = {
   readonly locationName?: string;
   readonly workspacePath?: string;
   readonly scriptsDir?: string;
+  readonly mergeDeskList?: string;
+  readonly evolveDigestPath?: string;
 };
 
 // ─── Pure Functions ───────────────────────────────────────────────────────────
@@ -53,7 +55,8 @@ export type PromptContext = {
  * Interpolate a skill prompt template with context variables.
  * Variables are in {{variable}} format. Supported: date, dayOfWeek,
  * scheduledPreamble, userMessage, latitude, longitude, timezone,
- * locationName, workspacePath (also exposed as `cwd`), scriptsDir.
+ * locationName, workspacePath (also exposed as `cwd`), scriptsDir,
+ * mergeDeskList, evolveDigestPath.
  * Unknown variables are left unchanged. There is no `personality` variable:
  * the personality is a system prompt (scheduledRunInstructions), and the skill
  * parser rejects a template that still names it.
@@ -85,6 +88,12 @@ export function buildPrompt(template: string, context: PromptContext): string {
   }
   if (context.scriptsDir !== undefined) {
     vars.scriptsDir = context.scriptsDir;
+  }
+  if (context.mergeDeskList !== undefined) {
+    vars.mergeDeskList = context.mergeDeskList;
+  }
+  if (context.evolveDigestPath !== undefined) {
+    vars.evolveDigestPath = context.evolveDigestPath;
   }
 
   return template.replace(/\{\{(\w+)\}\}/g, (match, key: string) => {

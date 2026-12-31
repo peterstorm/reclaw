@@ -22,6 +22,7 @@ import type {
   runAgentStreaming,
 } from './infra/agent-backends/index.js';
 import type { AppConfig } from './infra/config.js';
+import type { HostInputResolver } from './infra/host-inputs.js';
 import type {
   NotebookLMAdapter,
   NotebookLMCredentials,
@@ -80,6 +81,8 @@ export type BootstrapDeps = {
   readonly runAgentFn?: typeof runAgent;
   /** The backend runner every chat (streaming) run reaches after backend and model resolution. */
   readonly runAgentStreamingFn?: typeof runAgentStreaming;
+  /** Resolves the cortex agy hook script path; defaults to the live-checkout lookup. */
+  readonly resolveCortexAgyHookScriptFn?: () => string | null;
   readonly createNotebookLMAdapterFn?: typeof createNotebookLMAdapter;
   readonly handleChatJobFn?: typeof handleChatJob;
   readonly handleScheduledJobFn?: typeof handleScheduledJob;
@@ -212,7 +215,15 @@ export async function bootstrap(injected: BootstrapDeps = {}): Promise<() => Pro
   const fatal = createFatalErrorRelay();
   const components = await buildComponents(config, injected, factories, fatal.onFatalError);
   const notebookHandlers = await createNotebookJobHandlers(config, components, agents, jobs);
-  const workers = createJobWorkers(config, components, agents, jobs, notebookHandlers);
+  const { createHostInputResolver } = await import('./infra/host-inputs.js');
+  const workers = createJobWorkers(
+    config,
+    components,
+    agents,
+    jobs,
+    notebookHandlers,
+    createHostInputResolver(),
+  );
   routeTelegramMessages(config, components);
   const pollings = await startServices(config, components, workers);
   return superviseProcess(() => stopServices(components, workers, pollings), fatal);
@@ -303,7 +314,10 @@ type AgentRunnerConfig = Pick<
   | 'piScheduledModel'
   | 'chatFallback'
 >;
-type InjectedAgentRunners = Pick<BootstrapDeps, 'runAgentFn' | 'runAgentStreamingFn'>;
+type InjectedAgentRunners = Pick<
+  BootstrapDeps,
+  'runAgentFn' | 'runAgentStreamingFn' | 'resolveCortexAgyHookScriptFn'
+>;
 
 async function createAgentRuntime(
   config: AgentRunnerConfig,
@@ -322,14 +336,15 @@ async function createAgentRunners(
   const { resolveBackend, runAgent, runAgentStreaming } = await import(
     './infra/agent-backends/index.js'
   );
+  const cortexAgyHookScript = await resolveAgyHookScriptPath(injected.resolveCortexAgyHookScriptFn);
   console.info(`[main] Agent backend: ${resolveBackend(config).name}`);
   console.info(describeContainment(config.agentContainment));
   console.info(describeChatFallback(config.agentBackend, config.chatFallback));
 
   // Resolve the backend first, then the model for THAT backend — the Pi defaults must never
   // reach a Claude run (a per-skill `backend: claude` would otherwise get `--model <vLLM id>`).
-  // Every agent run (chat, scheduled, research) passes through here, so this is
-  // also where each run gets the service's containment and the skills agy cannot find itself.
+  // Every agent run (chat, scheduled, research) passes through here, so this is also where each
+  // run gets the service's containment, the skills agy cannot find itself, and cortex's agy hook.
   const forBackend =
     (defaults: ServiceModelSelections) =>
     (opts: AgentOptions): [AgentBackend, AgentOptions] => {
@@ -340,6 +355,7 @@ async function createAgentRunners(
         ...rest,
         containment: config.agentContainment,
         skillDirectories: config.agySkills,
+        ...(backend === 'agy' && cortexAgyHookScript !== null ? { cortexAgyHookScript } : {}),
       };
       return [
         resolveBackend({ agentBackend: backend }),
@@ -358,6 +374,14 @@ async function createAgentRunners(
       runStreaming(...forBackend(serviceSelections)(opts), onChunk),
     ),
   };
+}
+
+async function resolveAgyHookScriptPath(
+  injectedFn: BootstrapDeps['resolveCortexAgyHookScriptFn'],
+): Promise<string | null> {
+  if (injectedFn !== undefined) return injectedFn();
+  const { resolveCortexAgyHookScript } = await import('./infra/cortex-extract.js');
+  return resolveCortexAgyHookScript();
 }
 
 /**
@@ -784,6 +808,7 @@ function createJobWorkers(
   >,
   jobs: Omit<JobRuntime, 'handleResearchJobFn' | 'handlePodcastJobFn'>,
   notebookHandlers: NotebookJobHandlers,
+  resolveHostInputs: HostInputResolver,
 ): Workers {
   const { telegram, sessionStore, queues, skillWatcher, scripts, scheduler } = components;
   const { triggerCortexExtraction } = agents;
@@ -810,6 +835,7 @@ function createJobWorkers(
         sessionStore,
         recordSkillQuality: agents.recordSkillQuality,
         importScriptModule: scripts.importModule,
+        resolveHostInputs,
         completionMode: 'durable',
       }),
     reminderHandler: (job) => jobs.handleReminderJobFn(job, { telegram }),
@@ -872,6 +898,7 @@ function rememberResearchSummary(
       prompt: `Store this research summary in memory for future recall:\n\n${text}`,
       allowedTools: [],
       timeoutMs: 30_000,
+      sessionKind: 'scheduled',
     });
     if (!result.ok) {
       console.warn(

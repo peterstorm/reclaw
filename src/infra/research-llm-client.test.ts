@@ -421,6 +421,24 @@ describe('createResearchLLMAdapter', () => {
     expect(mock.calls).toHaveLength(1);
     expect(mock.calls[0]?.allowedTools).toEqual([]);
     expect(mock.calls[0]?.timeoutMs).toBe(5_000);
+    expect(mock.calls[0]?.sessionKind).toBe('scheduled');
+  });
+
+  it('marks every agent call as a scheduled run, not a chat', async () => {
+    const { adapter, mock } = createMockAdapter('[]');
+    await adapter.deriveTopic('topic');
+    await adapter.generateQuestions('topic', []);
+    await adapter.reformulateQuery('topic', 'error');
+    await adapter.rephraseQuestion('question?', []);
+    await adapter.discoverSourceUrls('topic');
+    expect(mock.calls).toHaveLength(5);
+    expect(mock.calls.map((call) => call.sessionKind)).toEqual([
+      'scheduled',
+      'scheduled',
+      'scheduled',
+      'scheduled',
+      'scheduled',
+    ]);
   });
 
   it('deriveTopic returns an err naming the subprocess failure', async () => {

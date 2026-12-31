@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -7,14 +8,20 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agyBackend } from './agy-backend.js';
-import { resolveStorePath } from './run-directory.js';
+import {
+  openRunDirectory,
+  parseGitDirPointer,
+  resolveGitDirectories,
+  resolveStorePath,
+} from './run-directory.js';
 import { runAgent, runAgentStreaming } from './runner.js';
-import type { AgentOptions, FileBackend, SpawnFn } from './types.js';
+import type { AgentOptions, FileBackend, LaunchOptions, SpawnFn } from './types.js';
 
 const HAS_STORE = existsSync('/nix/store');
 const storeDirectory = (): string => {
@@ -286,5 +293,168 @@ describe('resolveStorePath', () => {
     const target = storeDirectory();
     await symlink(target, join(cwd, 'bin'));
     expect(await resolveStorePath(`${join(cwd, 'bin')}:${target}:${cwd}`)).toBe(`${target}:${cwd}`);
+  });
+});
+
+// ─── Git directories ─────────────────────────────────────────────────────────
+
+describe('parseGitDirPointer', () => {
+  it('reads the path from a gitdir line, trimming surrounding whitespace', () => {
+    expect(parseGitDirPointer('gitdir: /repo/.git/worktrees/linked\n')).toBe(
+      '/repo/.git/worktrees/linked',
+    );
+    expect(parseGitDirPointer('  gitdir:   /repo/.git/worktrees/linked  \r\n')).toBe(
+      '/repo/.git/worktrees/linked',
+    );
+  });
+
+  it('returns null when the gitdir line is missing or empty', () => {
+    expect(parseGitDirPointer('')).toBeNull();
+    expect(parseGitDirPointer('not a gitdir pointer\n')).toBeNull();
+    expect(parseGitDirPointer('gitdir:\n')).toBeNull();
+    expect(parseGitDirPointer('gitdir:   \n')).toBeNull();
+  });
+
+  it('round-trips any path on a gitdir line', () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1 }).filter((s) => !/[\r\n]/.test(s) && s.trim() === s),
+        fc.constantFrom('\n', '\r\n', ''),
+        (path, eol) => {
+          expect(parseGitDirPointer(`gitdir: ${path}${eol}`)).toBe(path);
+        },
+      ),
+    );
+  });
+
+  it('returns null for content without any gitdir line', () => {
+    fc.assert(
+      fc.property(
+        fc.string().filter((content) => !content.includes('gitdir:')),
+        (content) => {
+          expect(parseGitDirPointer(content)).toBeNull();
+        },
+      ),
+    );
+  });
+});
+
+describe('resolveGitDirectories', () => {
+  const tempDirs: string[] = [];
+
+  const makeTempDir = async (prefix: string): Promise<string> => {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  };
+
+  const git = (args: readonly string[], repo: string): string =>
+    execFileSync('git', [...args], { cwd: repo, encoding: 'utf8' }).trim();
+
+  const initRepo = async (): Promise<{ base: string; repo: string }> => {
+    const base = await makeTempDir('reclaw-git-');
+    const repo = join(base, 'repo');
+    await mkdir(repo);
+    git(['init', '-q'], repo);
+    git(['config', 'user.email', 'reclaw@example.test'], repo);
+    git(['config', 'user.name', 'Reclaw Test'], repo);
+    await writeFile(join(repo, 'file.txt'), 'hello\n');
+    git(['add', 'file.txt'], repo);
+    git(['commit', '-q', '-m', 'init'], repo);
+    return { base, repo };
+  };
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  it('returns no git directories outside a repository', async () => {
+    const dir = await makeTempDir('reclaw-not-git-');
+    expect(await resolveGitDirectories(dir)).toEqual([]);
+  });
+
+  it('finds the repository .git directory from the root and a subdirectory', async () => {
+    const { repo } = await initRepo();
+    const gitDir = join(repo, '.git');
+    const expected = [...new Set([gitDir, await realpath(gitDir)])];
+    expect(await resolveGitDirectories(repo)).toEqual(expected);
+    const nested = join(repo, 'a', 'b');
+    await mkdir(nested, { recursive: true });
+    expect(await resolveGitDirectories(nested)).toEqual(expected);
+  });
+
+  it('finds the worktree gitdir and the common gitdir of a linked worktree', async () => {
+    const { base, repo } = await initRepo();
+    const linked = join(base, 'linked');
+    git(['worktree', 'add', '-q', linked, '-b', 'linked'], repo);
+    const pointer = parseGitDirPointer(await readFile(join(linked, '.git'), 'utf8'));
+    expect(pointer).not.toBeNull();
+    if (pointer === null) return;
+    const worktreeGitDir = resolve(linked, pointer);
+    const commonDirContent = await readFile(join(worktreeGitDir, 'commondir'), 'utf8');
+    const commonGitDir = resolve(worktreeGitDir, commonDirContent.trim());
+    const found = await resolveGitDirectories(linked);
+    expect(found).toEqual(expect.arrayContaining([worktreeGitDir, commonGitDir]));
+    expect(new Set(found).size).toBe(found.length);
+    const nested = join(linked, 'nested');
+    await mkdir(nested);
+    expect(await resolveGitDirectories(nested)).toEqual(found);
+  });
+
+  it('rethrows a .git lookup failure other than absence', async () => {
+    const dir = await makeTempDir('reclaw-git-error-');
+    const inner = join(dir, 'inner');
+    await mkdir(inner);
+    chmodSync(inner, 0o000);
+    try {
+      await expect(resolveGitDirectories(inner)).rejects.toMatchObject({ code: 'EACCES' });
+    } finally {
+      chmodSync(inner, 0o700);
+    }
+  });
+});
+
+describe('openRunDirectory', () => {
+  it('passes cwd, git directories, session kind and cortex hook to planLaunch', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'reclaw-open-run-'));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      const seen: LaunchOptions[] = [];
+      const backend: FileBackend = {
+        name: 'agy',
+        startsFrom: 'files',
+        contextFiles: ['CLAUDE.md'],
+        cleanEnv: (env) => env,
+        parseResult: () => ({ text: null, sessionId: null }),
+        extractStreamDelta: () => null,
+        extractSessionId: () => null,
+        planLaunch: (opts) => {
+          seen.push(opts);
+          return { argv: ['agy'], stdin: '', files: {} };
+        },
+      };
+      const opened = await openRunDirectory(backend, repo, {
+        prompt: 'the prompt',
+        allowedTools: [],
+        skillDirectories: [],
+        hostAccess: false,
+        sessionKind: 'scheduled',
+        cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
+      });
+      await opened.remove();
+      const gitDir = join(repo, '.git');
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        prompt: 'the prompt',
+        cwd: repo,
+        sessionKind: 'scheduled',
+        cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
+        context: [],
+      });
+      expect(new Set(seen[0]?.gitDirectories)).toEqual(new Set([gitDir, await realpath(gitDir)]));
+      expect(seen[0]?.runDirectory).toEqual(expect.any(String));
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   });
 });

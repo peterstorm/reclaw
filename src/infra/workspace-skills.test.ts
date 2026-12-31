@@ -53,6 +53,16 @@ describe('the workspace skills', () => {
     expect(onHost).toEqual(['homelab-watchdog.yaml', 'skill-quality-monitor.yaml']);
   });
 
+  it('gives hostInputs only to the skills that need host-collected data', () => {
+    const declared = promptSkills
+      .filter(({ skill }) => skill.hostInputs !== undefined && skill.hostInputs.length > 0)
+      .map(({ file, skill }) => [file, skill.hostInputs] as const);
+    expect(declared).toEqual([
+      ['morning-briefing.yaml', ['merge-desk-list']],
+      ['reclaw-evolve.yaml', ['evolve-digest']],
+    ]);
+  });
+
   it('lets no agent read what strangers wrote on dotslash.dev', () => {
     const readers = promptSkills
       .filter(({ prompt }) => /contacts\.jsonl|dotslash-contacts/.test(prompt))

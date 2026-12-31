@@ -284,6 +284,7 @@ describe('bootstrap', () => {
   let handleResearchJobMock: ReturnType<typeof vi.fn>;
   let runAgentMock: Mock<typeof runAgent>;
   let runAgentStreamingMock: Mock<typeof runAgentStreaming>;
+  let resolveCortexAgyHookScriptMock: Mock<() => string | null>;
   let handleChatJobMock: ReturnType<typeof vi.fn>;
   let processExitSpy: MockInstance<typeof process.exit>;
   let processOnceSpy: MockInstance<typeof process.once>;
@@ -321,6 +322,7 @@ describe('bootstrap', () => {
     handleResearchJobMock = vi.fn().mockResolvedValue({ hubPath: null, topic: 'test' });
     runAgentMock = vi.fn<typeof runAgent>().mockResolvedValue(AGENT_SUCCESS);
     runAgentStreamingMock = vi.fn<typeof runAgentStreaming>().mockResolvedValue(AGENT_SUCCESS);
+    resolveCortexAgyHookScriptMock = vi.fn<() => string | null>().mockReturnValue(null);
     handleChatJobMock = vi.fn().mockResolvedValue({ ok: true, response: '' });
 
     processExitSpy = vi.spyOn(process, 'exit').mockImplementation((code): never => {
@@ -359,6 +361,7 @@ describe('bootstrap', () => {
       importScriptModuleFn: importScriptModuleMock,
       runAgentFn: runAgentMock,
       runAgentStreamingFn: runAgentStreamingMock,
+      resolveCortexAgyHookScriptFn: resolveCortexAgyHookScriptMock,
       handleChatJobFn: handleChatJobMock,
       handleScheduledJobFn: handleScheduledJobMock,
       handleReminderJobFn: vi.fn().mockResolvedValue({ ok: true, response: '' }),
@@ -1192,6 +1195,7 @@ describe('bootstrap', () => {
         prompt: expect.stringContaining('summary of findings'),
         modelSelection: { provider: 'vllm', model: 'chat-model' },
         containment: { kind: 'none' },
+        sessionKind: 'scheduled',
       });
     });
 
@@ -1216,12 +1220,59 @@ describe('bootstrap', () => {
         modelSelection: { model: 'gemini-helium-high' },
         skillDirectories: ['/skills/vault'],
       });
+      expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('cortexAgyHookScript');
 
       runAgentMock.mockClear();
       handleScheduledJobMock.mockClear();
       await runScheduledAgent(config, { backend: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
+    });
+
+    it('passes the resolved cortex agy hook script to agy runs, and to no other backend', async () => {
+      const hookScript = '/opt/cortex/hooks/scripts/agy-hook.sh';
+      const resolveHook = vi.fn<() => string | null>().mockReturnValue(hookScript);
+      await bootstrap({
+        ...makeDepsWithConfig({ ...mockConfig, agentBackend: 'agy' }),
+        resolveCortexAgyHookScriptFn: resolveHook,
+      });
+      await capturedWorkerDeps().scheduledHandler(SCHEDULED_JOB);
+      const handlerDeps = handleScheduledJobMock.mock.calls[0]?.[1] as Parameters<
+        typeof handleScheduledJob
+      >[1];
+      const base: AgentOptions = {
+        cwd: '/workspace',
+        prompt: 'briefing',
+        allowedTools: [],
+        timeoutMs: 1_000,
+      };
+
+      await handlerDeps.runAgent(base);
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'agy' });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        cortexAgyHookScript: hookScript,
+      });
+
+      runAgentMock.mockClear();
+      await handlerDeps.runAgent({ ...base, backend: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('cortexAgyHookScript');
+      expect(resolveHook).toHaveBeenCalledOnce();
+    });
+
+    it('wires the host-input resolver into scheduled jobs', async () => {
+      await bootstrap(makeDeps());
+      await capturedWorkerDeps().scheduledHandler(SCHEDULED_JOB);
+      const handlerDeps = handleScheduledJobMock.mock.calls[0]?.[1] as Parameters<
+        typeof handleScheduledJob
+      >[1];
+      if (handlerDeps.resolveHostInputs === undefined) {
+        throw new Error('bootstrap wired no resolveHostInputs');
+      }
+
+      await expect(
+        handlerDeps.resolveHostInputs([], { workspacePath: '/workspace', now: new Date() }),
+      ).resolves.toEqual({});
     });
 
     it('runs Claude on the service model unless the run pins its own', async () => {

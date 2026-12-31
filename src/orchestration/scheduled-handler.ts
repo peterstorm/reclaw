@@ -24,6 +24,7 @@ import {
 import { makeAgentSessionId } from '../core/types.js';
 import type { AgentOptions, AgentResult } from '../infra/agent-backends/index.js';
 import type { AppConfig } from '../infra/config.js';
+import type { HostInputResolver } from '../infra/host-inputs.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
 import { type FallbackRun, runWithFallback } from './fallback-run.js';
@@ -52,6 +53,8 @@ export type ScheduledDeps = {
   readonly scriptStateRoot?: string;
   /** Clock for script skills; defaults to the system clock. */
   readonly scriptNow?: () => Date;
+  /** Host-collected inputs (merge-desk list, evolve digest) declared by a skill. */
+  readonly resolveHostInputs?: HostInputResolver;
 };
 
 export type ScheduledActivityFailure =
@@ -208,7 +211,20 @@ async function runSkill(
     await loadPersonality(deps.config.personalityPath),
     skill.id,
   );
-  const prompt = buildPrompt(skill.promptTemplate, promptVariables(deps.config, now));
+  const basePromptVariables = promptVariables(deps.config, now);
+  const hostInputValues =
+    skill.hostInputs !== undefined &&
+    skill.hostInputs.length > 0 &&
+    deps.resolveHostInputs !== undefined
+      ? await deps.resolveHostInputs(skill.hostInputs, {
+          workspacePath: deps.config.workspacePath,
+          now,
+        })
+      : {};
+  const prompt = buildPrompt(skill.promptTemplate, {
+    ...basePromptVariables,
+    ...hostInputValues,
+  });
   return runWithFallback({
     primary: primaryTarget(skill, deps.config.agentBackend),
     chain: skill.fallback ?? NO_FALLBACK,
@@ -350,6 +366,7 @@ function skillRunner(
       timeoutMs: skill.timeout ? skill.timeout * 1000 : deps.config.scheduledTimeoutMs,
       ...(Object.keys(environment).length > 0 ? { env: environment } : {}),
       backend: target.backend,
+      sessionKind: 'scheduled',
       ...(modelSelection !== undefined ? { modelSelection } : {}),
     });
   };

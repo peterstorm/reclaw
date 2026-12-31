@@ -1,6 +1,11 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { MAX_MESSAGE_BYTES, agyBackend } from './agy-backend.js';
+import {
+  CORTEX_MEMORY_CONTEXT_PATH,
+  MAX_MESSAGE_BYTES,
+  agyBackend,
+  shellWord,
+} from './agy-backend.js';
 import type { LaunchOptions, LaunchPlan } from './types.js';
 
 const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
@@ -11,11 +16,16 @@ const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
     context: [],
     skillDirectories: [],
     hostAccess: false,
+    cwd: '/workspace',
+    gitDirectories: [],
+    sessionKind: 'chat',
+    cortexAgyHookScript: null,
     ...over,
   });
 
 const AGENT_FILE = '.agents/plugins/reclaw/agents/reclaw.md';
 const HELPER_FILE = '.agents/plugins/reclaw/agents/helper.md';
+const CORTEX_HOOK = '/home/user/dev/cortex/hooks/scripts/agy-hook.sh';
 const agentFile = (launch: LaunchPlan, path = AGENT_FILE): string => launch.files[path] ?? '';
 
 /** The frontmatter as a map: every value the backend writes is JSON or a bare word. */
@@ -139,14 +149,20 @@ describe('agyBackend.planLaunch', () => {
     [[], [], false],
     [['Read'], ['read_file(*)'], true],
     [['Glob'], ['read_file(*)'], true],
-    [['Write'], ['write_file(*)'], true],
-    [['Edit'], ['write_file(*)'], false],
+    [['Write'], ['write_file(*)', 'write_file(/workspace)'], true],
+    [['Edit'], ['write_file(*)', 'write_file(/workspace)'], false],
     // Without the store, a sandbox on NixOS has no loader and starts no program.
     [['Bash'], ['read_file(/nix/store)'], false],
     [['WebFetch'], ['read_url(*)'], false],
     [
       ['Read', 'Write', 'Bash', 'WebSearch(*)'],
-      ['read_file(*)', 'read_file(/nix/store)', 'write_file(*)', 'read_url(*)'],
+      [
+        'read_file(*)',
+        'read_file(/nix/store)',
+        'write_file(*)',
+        'write_file(/workspace)',
+        'read_url(*)',
+      ],
       true,
     ],
   ] as const)('opens exactly what %j needs', (allowedTools, allow, allowNonWorkspaceAccess) => {
@@ -262,6 +278,246 @@ describe('agyBackend.planLaunch', () => {
   it('gives the agent the context files agy does not read itself', () => {
     const file = agentFile(plan({ context: [{ path: 'CLAUDE.md', text: 'Be brief.\n' }] }));
     expect(file).toContain('# From CLAUDE.md\n\nBe brief.');
+  });
+
+  it('reads cortex memory as a context file so the no-hook fallback still works', () => {
+    expect(agyBackend.contextFiles).toEqual(['CLAUDE.md', CORTEX_MEMORY_CONTEXT_PATH]);
+  });
+
+  it('opens the workspace and its git directories for writing, never the run directory', () => {
+    const launch = plan({
+      allowedTools: ['Write'],
+      cwd: '/home/u/repo/sub',
+      gitDirectories: [
+        '/home/u/repo/.git',
+        '/home/u/repo/.git',
+        '',
+        '/home/u/repo/.git/worktrees/x',
+      ],
+      runDirectory: '/run-dir',
+    });
+    expect(settings(launch).permissions.allow).toEqual([
+      'write_file(*)',
+      'write_file(/home/u/repo/sub)',
+      'write_file(/home/u/repo/.git)',
+      'write_file(/home/u/repo/.git/worktrees/x)',
+    ]);
+  });
+
+  it('emits no write_file rule when the run cannot write or edit files', () => {
+    for (const allowedTools of [[], ['Read'], ['Bash']]) {
+      const launch = plan({
+        allowedTools,
+        cwd: '/workspace',
+        gitDirectories: ['/workspace/.git'],
+      });
+      expect(
+        settings(launch).permissions.allow.filter((rule: string) => rule.startsWith('write_file(')),
+      ).toEqual([]);
+    }
+  });
+
+  it('emits one write_file rule per unique non-empty workspace path', () => {
+    const anyPath = fc.oneof(
+      fc.constant(''),
+      fc.string({ maxLength: 12 }).map((part) => `/workspace/${part}`),
+    );
+    fc.assert(
+      fc.property(
+        fc.constantFrom('Write', 'Edit'),
+        anyPath,
+        fc.array(anyPath, { maxLength: 6 }),
+        (allowedTools, workspaceCwd, gitDirectories) => {
+          const launch = plan({
+            allowedTools: [allowedTools],
+            cwd: workspaceCwd,
+            gitDirectories: [...gitDirectories, workspaceCwd],
+          });
+          const writeRules = settings(launch).permissions.allow.filter((rule: string) =>
+            rule.startsWith('write_file('),
+          );
+          const expectedPaths = [
+            ...new Set([workspaceCwd, ...gitDirectories].filter((path) => path !== '')),
+          ];
+          expect(writeRules).toEqual([
+            'write_file(*)',
+            ...expectedPaths.map((path) => `write_file(${path})`),
+          ]);
+          expect(writeRules).not.toContain('write_file(/run-dir)');
+          expect(new Set(writeRules).size).toBe(writeRules.length);
+        },
+      ),
+    );
+  });
+
+  it('runs chats under the reclaw agent', () => {
+    const launch = plan();
+    expect(valueAfter(launch.argv, '--agent')).toBe('reclaw');
+    expect(JSON.parse(launch.files['.agents/plugins/reclaw/plugin.json'] ?? '')).toEqual({
+      name: 'reclaw',
+    });
+    expect(frontmatter(launch).name).toBe('reclaw');
+    expect(Object.keys(launch.files).filter((path) => path.includes('reclaw-scheduled'))).toEqual(
+      [],
+    );
+  });
+
+  it('runs scheduled jobs under the reclaw-scheduled agent', () => {
+    const launch = plan({ sessionKind: 'scheduled', allowedTools: ['Read', 'Task'] });
+    expect(valueAfter(launch.argv, '--agent')).toBe('reclaw-scheduled');
+    expect(JSON.parse(launch.files['.agents/plugins/reclaw-scheduled/plugin.json'] ?? '')).toEqual({
+      name: 'reclaw-scheduled',
+    });
+    const main = '.agents/plugins/reclaw-scheduled/agents/reclaw-scheduled.md';
+    const helper = '.agents/plugins/reclaw-scheduled/agents/helper.md';
+    expect(frontmatter(launch, main)).toMatchObject({
+      name: 'reclaw-scheduled',
+      mainAgent: 'true',
+    });
+    expect(frontmatter(launch, helper).name).toBe('helper');
+    expect(
+      Object.keys(launch.files).filter((path) => path.startsWith('.agents/plugins/reclaw/')),
+    ).toEqual([]);
+  });
+
+  it('names the agent, plugin, agent file and --agent flag after the session kind', () => {
+    fc.assert(
+      fc.property(fc.constantFrom<'chat' | 'scheduled'>('chat', 'scheduled'), (sessionKind) => {
+        const launch = plan({ sessionKind, allowedTools: ['Task'] });
+        const expected = sessionKind === 'scheduled' ? 'reclaw-scheduled' : 'reclaw';
+        expect(valueAfter(launch.argv, '--agent')).toBe(expected);
+        expect(JSON.parse(launch.files[`.agents/plugins/${expected}/plugin.json`] ?? '')).toEqual({
+          name: expected,
+        });
+        const main = `.agents/plugins/${expected}/agents/${expected}.md`;
+        expect(launch.files[main]).toBeDefined();
+        expect(frontmatter(launch, main).name).toBe(expected);
+        expect(launch.files[`.agents/plugins/${expected}/agents/helper.md`]).toBeDefined();
+      }),
+    );
+  });
+
+  it('wires cortex PreInvocation as a per-turn hook when recall is granted and the hook exists', () => {
+    const launch = plan({
+      allowedTools: ['Read', 'recall'],
+      cortexAgyHookScript: CORTEX_HOOK,
+    });
+    expect(JSON.parse(launch.files['.agents/plugins/reclaw/hooks.json'] ?? '')).toEqual({
+      cortex: {
+        PreInvocation: [
+          {
+            type: 'command',
+            command: `bash ${CORTEX_HOOK} pre-invocation`,
+            timeout: 35,
+          },
+        ],
+      },
+    });
+    expect(frontmatter(launch).hooks).toBe(
+      JSON.stringify(['/run-dir/.agents/plugins/reclaw/hooks.json']),
+    );
+  });
+
+  it('quotes the hook path in the generated command', () => {
+    const launch = plan({
+      allowedTools: ['recall'],
+      cortexAgyHookScript: "/home/u/my 'hooks'/agy-hook.sh",
+    });
+    const hooks = JSON.parse(launch.files['.agents/plugins/reclaw/hooks.json'] ?? '');
+    expect(hooks.cortex.PreInvocation[0].command).toBe(
+      `bash '/home/u/my '\\''hooks'\\''/agy-hook.sh' pre-invocation`,
+    );
+  });
+
+  it('wires the hook into the scheduled agent plugin when the run is scheduled', () => {
+    const launch = plan({
+      sessionKind: 'scheduled',
+      allowedTools: ['recall'],
+      cortexAgyHookScript: CORTEX_HOOK,
+    });
+    expect(launch.files['.agents/plugins/reclaw-scheduled/hooks.json']).toBeDefined();
+    expect(
+      frontmatter(launch, '.agents/plugins/reclaw-scheduled/agents/reclaw-scheduled.md').hooks,
+    ).toBe(JSON.stringify(['/run-dir/.agents/plugins/reclaw-scheduled/hooks.json']));
+  });
+
+  it('emits no hook when recall is not granted or the hook script is unavailable', () => {
+    const withoutRecall = plan({ allowedTools: ['Read'], cortexAgyHookScript: CORTEX_HOOK });
+    expect(withoutRecall.files['.agents/plugins/reclaw/hooks.json']).toBeUndefined();
+    expect(frontmatter(withoutRecall).hooks).toBeUndefined();
+
+    const withoutScript = plan({ allowedTools: ['Read', 'recall'], cortexAgyHookScript: null });
+    expect(withoutScript.files['.agents/plugins/reclaw/hooks.json']).toBeUndefined();
+    expect(frontmatter(withoutScript).hooks).toBeUndefined();
+  });
+
+  it('gives the hook only to the main agent, never its helper', () => {
+    const launch = plan({
+      allowedTools: ['Read', 'recall', 'Task'],
+      cortexAgyHookScript: CORTEX_HOOK,
+    });
+    expect(frontmatter(launch).hooks).toBeDefined();
+    expect(frontmatter(launch, HELPER_FILE).hooks).toBeUndefined();
+  });
+
+  it.each([
+    ['hook active', ['Read', 'recall', 'Task'], CORTEX_HOOK, false, true],
+    ['recall granted without hook', ['Read', 'recall'], null, true, false],
+    ['recall not granted with a hook', ['Read'], CORTEX_HOOK, false, false],
+    ['recall not granted without a hook', ['Read'], null, false, false],
+  ] as const)(
+    'includes cortex memory only as fallback (%s)',
+    (_, allowedTools, cortexAgyHookScript, memoryInPrompt, hasHook) => {
+      const launch = plan({
+        allowedTools: [...allowedTools],
+        context: [
+          { path: 'CLAUDE.md', text: 'Workspace rules.' },
+          { path: CORTEX_MEMORY_CONTEXT_PATH, text: 'RECALLED MEMORY SURFACE' },
+        ],
+        cortexAgyHookScript,
+      });
+      const main = agentFile(launch);
+      expect(main).toContain('Workspace rules.');
+      expect(main.includes('RECALLED MEMORY SURFACE')).toBe(memoryInPrompt);
+      expect(frontmatter(launch).hooks !== undefined).toBe(hasHook);
+      if (hasHook) {
+        expect(launch.files[HELPER_FILE]).toBeDefined();
+        expect(agentFile(launch, HELPER_FILE)).not.toContain('RECALLED MEMORY SURFACE');
+      }
+    },
+  );
+});
+
+describe('shellWord', () => {
+  it('leaves safe paths bare', () => {
+    expect(shellWord('/nix/store/abc-cortex/hooks/scripts/agy-hook.sh')).toBe(
+      '/nix/store/abc-cortex/hooks/scripts/agy-hook.sh',
+    );
+    expect(shellWord('/home/u/.config/cortex/hook.sh')).toBe('/home/u/.config/cortex/hook.sh');
+  });
+
+  it('quotes paths with spaces and shell metacharacters', () => {
+    expect(shellWord('/home/u/my hooks/agy-hook.sh')).toBe("'/home/u/my hooks/agy-hook.sh'");
+    expect(shellWord('$(rm -rf /)')).toBe("'$(rm -rf /)'");
+  });
+
+  it('escapes single quotes inside the quoted word', () => {
+    expect(shellWord("/tmp/it's a hook.sh")).toBe("'/tmp/it'\\''s a hook.sh'");
+  });
+
+  it('is the identity on words made only of safe characters, and quotes everything else', () => {
+    fc.assert(
+      fc.property(fc.string(), (value) => {
+        const word = shellWord(value);
+        if (/^[A-Za-z0-9_/.@%+=:,-]+$/.test(value)) {
+          expect(word).toBe(value);
+          return;
+        }
+        expect(word.startsWith("'")).toBe(true);
+        expect(word.endsWith("'")).toBe(true);
+        expect(word.slice(1, -1).replaceAll("'\\''", "'")).toBe(value);
+      }),
+    );
   });
 });
 

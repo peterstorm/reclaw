@@ -25,6 +25,10 @@ export type AgentSessionId = string & { readonly __brand: 'AgentSessionId' };
 export const AGENT_BACKEND_NAMES = ['claude', 'pi', 'agy'] as const;
 export type AgentBackendName = (typeof AGENT_BACKEND_NAMES)[number];
 
+/** Every host-collected input a skill can ask for before its run. */
+export const HOST_INPUT_NAMES = ['merge-desk-list', 'evolve-digest'] as const;
+export type HostInputName = (typeof HOST_INPUT_NAMES)[number];
+
 /** Monotonic epoch for one Telegram chat's selected conversation lineage. */
 export type ConversationGeneration = number & { readonly __brand: 'ConversationGeneration' };
 /** Monotonic session-commit revision within one generation. */
@@ -693,6 +697,8 @@ export type SkillConfig = SkillAgent &
     readonly timeout?: number; // seconds; omit to inherit SCHEDULED_TIMEOUT_MS (20 min default)
     /** Service environment values explicitly granted to this trusted scheduled skill. */
     readonly environment: readonly SkillEnvironmentVariable[];
+    /** Host-collected data fetched before the run, interpolated as typed prompt variables. */
+    readonly hostInputs?: readonly HostInputName[];
     readonly dependsOn: SkillId | null; // skill that must complete before this one runs
     /**
      * The body: a `promptTemplate` for an agent-subprocess run, or a `script` —

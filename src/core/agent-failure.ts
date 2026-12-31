@@ -151,10 +151,14 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
       'usage limit',
       'weekly limit',
       'out of extra usage',
-      // agy's words, from its 1.6.1 binary and changelog. None was seen live: see ADR 0028.
+      // agy's quota wording, including the space-separated and sentence forms from its 1.6.1
+      // binary strings and changelog (ADR 0028). Not yet observed live on a depleted quota window.
       'quota reached',
+      'quota limit',
       'quota_exceeded',
       'quota_exhausted',
+      'quota exhausted',
+      'exhausted your quota',
       'exhausted your capacity',
     ]),
   },
@@ -180,6 +184,9 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
       'credit balance',
       'insufficient credit',
       'billing limit',
+      // agy 1.6.1 billing wording, from its binary.
+      'spending limit',
+      'prepaid balance is insufficient',
       'payment required',
       'payment is past due',
       "can't use your claude subscription",
