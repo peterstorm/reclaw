@@ -1,0 +1,10 @@
+name: Food Plan
+# Suggests a dish for Saturday and Sunday and burgers for Friday, with prices and delivery times at nemlig.com.
+# Runs the in-process script below, no LLM. On Thursday: a delivery on Friday afternoon must be ordered before
+# midnight. It fills no basket; the user answers the message, and chat runs `scripts/meals.ts fill`.
+# About 20 requests, one a second, and more when a dish is left out by the note.
+schedule: "0 9 * * 4"
+permissionProfile: scheduled
+script: food-plan.ts
+validityWindowMinutes: 600
+timeout: 120

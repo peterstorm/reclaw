@@ -234,3 +234,18 @@ skills `grocery-prices` (daily) and `food-week` (Sunday). Decision: `docs/adr/00
 | **Good price** | A fifth and two kroner a piece below the usual price, today, in a shop of the note. | An offer, which may be dearer than usual |
 | **Running low** | Used up within a week at the usual pace, by the receipts. | A stock: nobody counts what is left |
 | **Trip** | The one shop, or two, for what is running low. | A purchase in the bank ledger |
+
+### Food plan (recipes at nemlig.com → a filled basket)
+
+Code: `src/core/{meals,food-plan,food-plan-note,nemlig-meals,dish-history}.ts`,
+`src/infra/{nemlig-meals,dish-history,food-plan-note}.ts`, `src/orchestration/food-plan.ts`, `scripts/meals.ts`,
+skill `food-plan` (Thursday). Decision: `docs/adr/0030-food-plan-and-the-nemlig-basket.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Dish** | What can be chosen, by its name and number at the store. | A recipe, which is a dish with its products for a number of portions |
+| **Rotation** | The order in which dishes are offered: new each week, those had lately last. | — |
+| **Packs** | How many of a product a recipe needs. | Portions, which is how many dinners it gives |
+| **At home** | Not bought, because it probably is: salt, spices and what the note lists. Always named. | Left out, which the user asked for |
+| **Fill** | Make sure the basket has at least what the dishes need. A repeat adds nothing. | An order, which only the user places |
+| **Short** | What the basket has less of than was asked for, after filling. | Unavailable, which the store had none of beforehand |

@@ -1,6 +1,6 @@
 # ADR 0022: nemlig.com Orders Are Read as the Website Reads Them
 
-- Status: Accepted
+- Status: Accepted; ADR 0030 adds recipes and filling the basket
 - Date: 2026-12-30
 - Deciders: Reclaw maintainers
 
@@ -14,7 +14,8 @@ Several open-source clients read the JSON behind its order pages with a plain HT
 
 - **A script body reads the user's own orders once a day** (`workspace/skills/grocery-sync.ts`) into a local
   SQLite **grocery ledger**. No model takes part. `scripts/groceries.ts` answers questions from it.
-- **Only orders are read.** The adapter has no call that orders, or changes the basket.
+- **Only orders are read.** The adapter has no call that orders, or changes the basket. (Since ADR 0030
+  another adapter can fill the basket. Nothing can order.)
 - **The user logs in, in a terminal.** The command refuses to ask for a password without one, so it cannot
   come through Telegram. Only the session cookies are kept (about a year), in a file of the owner's.
 - **One request at a time, one order a second at most.** After the first sync a day costs two or three
