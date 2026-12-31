@@ -106,10 +106,10 @@ describe('an agent that asks', () => {
   });
 });
 
+const says = (text: string) => `● ${text}\n\n✻ Worked for 20s · done 1:42 PM\n\n${box('')}`;
+const ASKS = says('Shall I go on?');
+
 describe('an agent whose answer ends with a question', () => {
-  const says = (text: string, took = '20s') =>
-    `● ${text}\n\n✻ Worked for ${took} · done 1:42 PM\n\n${box('')}`;
-  const ASKS = says('Shall I go on?');
   const IN_WORDS = { kind: 'asks-in-words' };
 
   it('is told of once, however short it worked', () => {
@@ -201,6 +201,49 @@ describe('an agent whose answer ends with a question', () => {
         [60 * M, ASKS],
       ]),
     ).toEqual([]);
+  });
+
+  it('is not told of again after a look at which its answer was not to be seen, or not all of it', () => {
+    const long = says('All is done.\n  Shall I go on?');
+    for (const odd of [box(''), RESTS, ASKS]) {
+      expect(
+        run([
+          [0, works('5s')],
+          [M, long],
+          [2 * M, long],
+          [3 * M, odd],
+          [5 * M, odd],
+          [6 * M, long],
+          [9 * M, long],
+        ]),
+      ).toEqual([[2 * M, IN_WORDS]]);
+    }
+  });
+
+  it('gives its question a minute of its own', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [M, says('All is done.')],
+        [9 * M, ASKS],
+        [9 * M + 59 * S, ASKS],
+        [10 * M, ASKS],
+      ]),
+    ).toEqual([[10 * M, IN_WORDS]]);
+  });
+
+  it('is told of as done once, whatever changes on its screen', () => {
+    const count = (n: number) => says(`Up for ${n} s.`);
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, count(1)],
+        [12 * M + 30 * S, count(2)],
+        [13 * M, count(3)],
+        [14 * M, count(4)],
+        [16 * M, count(5)],
+      ]),
+    ).toEqual([[13 * M, { kind: 'done', workedMs: 12 * M + 5 * S }]]);
   });
 
   it('is not told of again when its pane changes its size', () => {
@@ -323,6 +366,9 @@ describe('watch', () => {
       works('5s'),
       works('20m'),
       claudePermission,
+      ASKS,
+      says('And shall I push it?'),
+      says('All is done.'),
       null,
     );
     const looks = fc.array(fc.tuple(fc.integer({ min: 0, max: 20 * M }), screen), {
@@ -336,14 +382,14 @@ describe('watch', () => {
           return [at, shown] as const;
         });
         const notices = run(timed);
-        for (const [i, [when, about]] of notices.entries()) {
+        for (const [i, [when]] of notices.entries()) {
           const before = notices[i - 1];
-          if (before?.[1].kind !== about.kind) continue;
+          if (before === undefined) continue;
+          const known = timed.find(([t]) => t === before[0])?.[1];
           const between = timed
             .filter(([t]) => t >= before[0] && t <= when)
             .map(([, shown]) => shown);
-          const isOther = (shown: string | null) =>
-            shown !== null && shown !== (about.kind === 'asks' ? claudePermission : RESTS);
+          const isOther = (shown: string | null) => shown !== null && shown !== known;
           expect(between.some(isOther)).toBe(true);
         }
       }),

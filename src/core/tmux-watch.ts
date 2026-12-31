@@ -8,7 +8,7 @@
 import { match } from 'ts-pattern';
 import type { MenuId } from './tmux-menu.js';
 import type { PaneRef, SeenPane } from './tmux-pane.js';
-import { asksInWords } from './tmux-screen.js';
+import { type Ending, asksInWords, isSameEnding } from './tmux-screen.js';
 
 const MINUTE_MS = 60_000;
 /** A question that stands this long is not being answered at the computer. */
@@ -33,8 +33,11 @@ type Watched =
       readonly kind: 'rests';
       readonly since: number;
       readonly workedMs: number;
-      /** How its answer ends. Another one means a turn that was over before anybody looked. */
-      readonly ending: string;
+      /**
+       * How its answer ended when that was last seen. Another one means a turn that nobody saw at work,
+       * or an answer that was not all drawn yet.
+       */
+      readonly ending: Ending;
       /** Also when it is known already, or somebody writes there. */
       readonly isTold: boolean;
     };
@@ -90,20 +93,25 @@ function next(before: Watched | undefined, seen: SeenPane, now: number): Watched
     return { kind: 'works', since: Math.min(since ?? now, now - lengthOf(shows.activity.time)) };
   }
   const isWrittenTo = shows.input.kind !== 'empty';
-  const ending = withoutSpaces(shows.ending);
+  const { ending } = shows;
   if (before?.kind !== 'rests') {
     // What rested before the first look is old, and what the user opened a menu in is known.
     const workedMs = since === null ? 0 : now - since;
     return { kind: 'rests', since: now, workedMs, ending, isTold: since === null || isWrittenTo };
   }
-  if (before.ending === ending) return isWrittenTo ? { ...before, isTold: true } : before;
-  // The first look after long work can come before all of the answer is drawn.
-  const workedMs = before.isTold ? 0 : before.workedMs;
-  return { kind: 'rests', since: now, workedMs, ending, isTold: isWrittenTo };
+  // An ending that is not to be seen says nothing about the one that was.
+  if (ending.kind === 'unknown' || isSameEnding(before.ending, ending)) {
+    return isWrittenTo ? { ...before, isTold: true } : before;
+  }
+  return {
+    kind: 'rests',
+    // Only a question has to stand for a while: anything else that changes does not put off that it is done.
+    since: asksInWords(ending) ? now : before.since,
+    workedMs: before.isTold ? 0 : before.workedMs,
+    ending,
+    isTold: isWrittenTo,
+  };
 }
-
-/** A pane that changes its size breaks the lines elsewhere. */
-const withoutSpaces = (text: string): string => text.replace(/\s+/g, '');
 
 const noticeOf = (watched: Watched, seen: SeenPane, now: number): Notice | null => {
   if (watched.kind === 'works' || watched.isTold || seen.shows.kind !== 'agent') return null;

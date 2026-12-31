@@ -27,7 +27,15 @@ import {
   piShell,
   piWorks,
 } from './__fixtures__/tmux-screens.js';
-import { type Agent, agentNamed, asksInWords, readAgentScreen, screenText } from './tmux-screen.js';
+import {
+  type Agent,
+  type Ending,
+  agentNamed,
+  asksInWords,
+  isSameEnding,
+  readAgentScreen,
+  screenText,
+} from './tmux-screen.js';
 
 const agentOf = (command: string): Agent => {
   const agent = agentNamed(command);
@@ -238,16 +246,23 @@ describe('what it did last', () => {
   });
 });
 
+const said = (text: string): Ending => ({ kind: 'said', text });
+const UNKNOWN: Ending = { kind: 'unknown' };
+
 describe('how its answer ends', () => {
   const DONE = '✻ Worked for 20s · done 1:42 PM';
-  const ending = (above: string, box = '❯ '): string =>
-    readAgentScreen(claude(above, box), CLAUDE).ending;
-  const plain = (above: string, agent = PI): string =>
-    readAgentScreen(claude(above, agent === PI ? '' : '> '), agent).ending;
+  /** What it said last; null when that is not known. */
+  const endingOn = (screen: string, agent: Agent): string | null => {
+    const { ending } = readAgentScreen(screen, agent);
+    return ending.kind === 'said' ? ending.text : null;
+  };
+  const ending = (above: string) => endingOn(claude(above, '❯ '), CLAUDE);
+  const plain = (above: string, agent = PI) =>
+    endingOn(claude(above, agent === PI ? '' : '> '), agent);
 
   it('is the last paragraph, on one line', () => {
     expect(ending(`● Is it?\n\n  All is\n  done.\n\n${DONE}`)).toBe('All is done.');
-    expect(ending(`● Shall I go on?\n\n${DONE}`)).toContain('Shall I go on?');
+    expect(ending(`● Shall I go on?\n\n${DONE}`)).toBe('Shall I go on?');
     expect(plain(' Say it\n\n Done.\n\n Shall I go on?\n')).toBe('Shall I go on?');
     expect(plain('> Say it\n\n  Done.\n\n  Shall I go on?\n└ Tip: Ask?', AGY)).toBe(
       'Shall I go on?',
@@ -255,15 +270,35 @@ describe('how its answer ends', () => {
   });
 
   it('is read from the screens of real agents', () => {
-    expect(readAgentScreen(claudeAsksInWords, CLAUDE).ending).toBe('Shall I also update the docs?');
-    expect(readAgentScreen(piAsksInWords, PI).ending).toBe('Shall I also update the docs?');
+    expect(endingOn(claudeAsksInWords, CLAUDE)).toBe('Shall I also update the docs?');
+    expect(endingOn(piAsksInWords, PI)).toBe('Shall I also update the docs?');
   });
 
-  it('has the paragraph above a list with it', () => {
-    const list = '  1. The first\n\n  2. The second';
-    expect(ending(`● Done.\n\n  Which one?\n\n${list}\n\n${DONE}`)).toBe(
-      'Which one? 1. The first 2. The second',
+  it.each([
+    ['numbers', '  1. The first\n\n  2. The second'],
+    ['numbers in brackets', '  1) The first\n\n  2) The second'],
+    ['dashes', '  - The first\n\n  - The second'],
+    ['dots', '  • The first\n\n  • The second'],
+    ['stars', '  * The first\n\n  * The second'],
+    ['items of two paragraphs', '  1. The first\n\n     It is quick.\n\n  2. The second'],
+  ])('has the paragraph above a list with it, with %s', (_, list) => {
+    const said = ending(`● Done.\n\n  Which one?\n\n${list}\n\n${DONE}`);
+    expect(said).toMatch(/^Which one\? .*The first .*The second$/);
+  });
+
+  it('is the paragraph below a list when that is no part of it', () => {
+    expect(ending(`● Why?\n\n  - One\n\n  - Two\n\n  All is done.\n\n${DONE}`)).toBe(
+      'All is done.',
     );
+    expect(ending(`● - One?\n\n${DONE}`)).toBe('- One?');
+  });
+
+  it('is read when something still runs in the background', () => {
+    for (const more of [' · 1 shell still running', ' · done 6:40 PM · 1 monitor still running']) {
+      expect(ending(`● Hi.\n\n  Shall I go on?\n\n✻ Cooked for 1m 3s${more}`)).toBe(
+        'Shall I go on?',
+      );
+    }
   });
 
   it.each([
@@ -271,8 +306,7 @@ describe('how its answer ends', () => {
     ['how it is doing', '● How is Claude doing this session? (optional)'],
     ['its tokens', '        45489 tokens'],
   ])('leaves out %s under it', (_, below) => {
-    expect(ending(`● All is done.\n\n${DONE}\n\n${below}`)).toContain('All is done.');
-    expect(ending(`● All is done.\n\n${DONE}\n\n${below}`)).not.toContain('?');
+    expect(ending(`● All is done.\n\n${DONE}\n\n${below}`)).toBe('All is done.');
   });
 
   it.each([
@@ -284,15 +318,15 @@ describe('how its answer ends', () => {
     ['it works', '● Shall I go on?\n\n✶ Grooving… (3s)'],
     ['the last is what a tool gave', `● Bash(cat x)\n  ⎿  Really?\n\n${DONE}`],
     ['nothing is there', ''],
-  ])('is empty when %s', (_, above) => {
-    expect(ending(above)).toBe('');
+  ])('is unknown when %s', (_, above) => {
+    expect(ending(above)).toBeNull();
   });
 
-  it('is empty under a menu, at work, and when only the user said something', () => {
+  it('is unknown under a menu, at work, and when only the user said something', () => {
     const menu = '❯ 1. Yes\n  2. No\n  esc to cancel';
-    expect(readAgentScreen(`● Shall I?\n\n${DONE}\n\n${menu}`, CLAUDE).ending).toBe('');
-    expect(readAgentScreen(piWorks, PI).ending).toBe('');
-    expect(plain('> what is this?', AGY)).toBe('');
+    expect(endingOn(`● Shall I?\n\n${DONE}\n\n${menu}`, CLAUDE)).toBeNull();
+    expect(endingOn(piWorks, PI)).toBeNull();
+    expect(plain('> what is this?', AGY)).toBeNull();
   });
 });
 
@@ -302,16 +336,42 @@ describe('asksInWords', () => {
     'Shall I do that, or do you want all? To see them, send /tmux.',
     'Is it “done?” or not',
     'Which one? 1. The first 2. The second',
-  ])('is true of “%s”', (said) => {
-    expect(asksInWords(said)).toBe(true);
+  ])('is true of “%s”', (text) => {
+    expect(asksInWords(said(text))).toBe(true);
   });
 
   it.each(['All is done.', '', 'See https://example.com/?page=2 for it.', 'It reads a?.b now.'])(
     'is false of “%s”',
-    (said) => {
-      expect(asksInWords(said)).toBe(false);
+    (text) => {
+      expect(asksInWords(said(text))).toBe(false);
     },
   );
+
+  it('is false of an ending that is not known', () => {
+    expect(asksInWords(UNKNOWN)).toBe(false);
+  });
+});
+
+describe('isSameEnding', () => {
+  const words = fc.array(fc.stringMatching(/^[a-z?.]{1,8}$/), { minLength: 1, maxLength: 12 });
+
+  it('is true wherever the lines are broken, and when only the end is in sight', () => {
+    fc.assert(
+      fc.property(words, fc.nat(), (all, cut) => {
+        const whole = said(all.join(' '));
+        const end = said(all.slice(cut % all.length).join('\n  '));
+        expect(isSameEnding(whole, end)).toBe(true);
+        expect(isSameEnding(end, whole)).toBe(true);
+      }),
+    );
+  });
+
+  it('is false of other words, and of one that is not known', () => {
+    expect(isSameEnding(said('Shall I go on?'), said('Shall I push it?'))).toBe(false);
+    expect(isSameEnding(said('Shall I go on?'), UNKNOWN)).toBe(false);
+    expect(isSameEnding(UNKNOWN, said('Shall I go on?'))).toBe(false);
+    expect(isSameEnding(UNKNOWN, UNKNOWN)).toBe(true);
+  });
 });
 
 describe('the text', () => {
