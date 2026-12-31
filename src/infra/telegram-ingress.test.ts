@@ -237,7 +237,7 @@ describe('receiveText', () => {
         reply_to_message: { message_id: 42, text: 'Merge this?', from: { id: 1, is_bot: true } },
       },
     });
-    const replying = (answer: string | undefined | Error) => {
+    const replying = (answer: string | null | undefined | Error) => {
       const ingress = makeIngress();
       const handler = vi.fn<IncomingHandler>();
       ingress.lifecycle.setHandler(handler);
@@ -254,6 +254,13 @@ describe('receiveText', () => {
       const to = { messageId: 42, text: 'Merge this?' };
       expect(takeReply).toHaveBeenCalledExactlyOnceWith(CHAT, to, 'The title is wrong');
       expect(sendMessage).toHaveBeenCalledExactlyOnceWith(CHAT, 'Rejected.');
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('that was answered already gets no other answer, and does not reach the handler', async () => {
+      const { deps, handler, sendMessage } = replying(null);
+      await receiveText(deps, replyUpdate());
+      expect(sendMessage).not.toHaveBeenCalled();
       expect(handler).not.toHaveBeenCalled();
     });
 

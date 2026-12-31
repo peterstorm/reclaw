@@ -113,6 +113,19 @@ Code: `src/core/fugue-review.ts`, `src/infra/{fugue-client,shown-reviews}.ts`,
 | **Review token** | The random name of a shown review in its buttons. | `FUGUE_TOKEN`, the team's credential |
 | **Round** | One pass: ask what is open, show what is new, bring the rest up to date. | A recall round (learning) |
 
+## tmux in the chat (/tmux)
+
+Code: `src/core/tmux-{screen,pane}.ts`, `src/infra/tmux.ts`, `src/orchestration/tmux-desk.ts`.
+Decision: `docs/adr/0033-tmux-in-the-chat.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Pane** | One terminal inside a tmux window, with the program that runs in it now. | A window, which can have several |
+| **Pane reference** | tmux's id of a pane together with the process that tmux started in it. It names one pane for good, not the agent that runs there. | The number in the overview, which counts anew each time |
+| **Agent** | A program that can be written to: `claude`, `pi` or `agy` in a pane. | The agent that reclaw runs for a chat message |
+| **Input box** | Where an agent takes text: empty, with something in it, in shell mode, or closed (a menu or a question takes the keys). | — |
+| **Overview** | Every pane with its number and what it is at. | — |
+
 ## Mail search (/mail)
 
 Code: `src/core/mail-{search,message,answer,text}.ts`, `src/core/mailbox.ts` (ports),

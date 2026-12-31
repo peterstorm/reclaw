@@ -102,12 +102,15 @@ export type IngressDeps = {
 /** The message that a text replies to. `text` is undefined for one without, such as a photo. */
 export type RepliedTo = { readonly messageId: number; readonly text: string | undefined };
 
-/** The message that answers a reply; undefined passes the text on to the message handler. */
+/**
+ * The message that answers a reply. Null: the handler dealt with it and answered itself. Undefined
+ * passes the text on to the message handler.
+ */
 export type ReplyHandler = (
   chatId: number,
   to: RepliedTo,
   said: string,
-) => Promise<string | undefined>;
+) => Promise<string | null | undefined>;
 
 type TelegramReplyMessage = {
   readonly message_id: number;
@@ -458,6 +461,7 @@ export async function receiveText(deps: IngressDeps, ctx: TextUpdate): Promise<v
     if (reply !== undefined) {
       const to = { messageId: reply.message_id, text: reply.text };
       const answer = await deps.takeReply(chatId, to, text);
+      if (answer === null) return;
       if (answer !== undefined) return sendAnswer(deps, chatId, answer);
     }
     await handler(incomingMessage(accepted, text, reply, {}));
