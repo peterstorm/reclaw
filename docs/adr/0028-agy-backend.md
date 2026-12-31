@@ -94,10 +94,11 @@ assumptions. What follows was measured on agy 1.6.1.
 - `--no-server` is required: a shared agy server would run the commands outside the run's scope (ADR 0013).
 - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is in the binary and not in the docs. If a later agy drops it, runs fail as
   `provider-authentication` and fall back, and `credential-health` reports the login.
-- **Quota and billing errors are classified from the 1.6.1 binary.** `DIAGNOSTIC_RULES` covers the full agy 1.6.1 quota
-  and billing error strings (`quota limit`, `quota exhausted`, `exhausted your quota`, `spending limit`,
-  `prepaid balance is insufficient`, alongside the earlier terms). Live verification against an actual depleted quota
-  window remains pending (#61): a wording that is still missing makes the run a task failure, which does not fall back.
+- **Quota and billing errors are classified from the 1.6.1 binary.** `DIAGNOSTIC_RULES` covers the agy 1.6.1 quota
+  and billing error strings found in the binary (`quota limit`, `quota exhausted`, `exhausted your quota`,
+  `spending limit`, `prepaid balance is insufficient`, alongside the earlier terms). Live verification against an
+  actual depleted quota window remains pending (#61): a wording that is still missing makes the run a task failure,
+  which does not fall back.
 - When cortex's agy hook script is absent, `recall`-holding agy runs still receive the static
   .claude/cortex-memory.local.md (`CORTEX_MEMORY_CONTEXT_PATH`), but live recall and surface injection do not run in
   that mode.

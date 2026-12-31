@@ -351,6 +351,50 @@ describe('analyzeTranscripts', () => {
     ]);
   });
 
+  it('does not clear a pending recall on whitespace-only assistant text', () => {
+    const raw = jsonl(
+      {
+        type: 'attachment',
+        attachment: { hookEvent: 'UserPromptSubmit', content: recallBlock(SUMMARY_A) },
+      },
+      { type: 'assistant', message: { content: [{ type: 'text', text: '  \n\t ' }] } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: ASSISTANT_TEXT }] } },
+    );
+    expect(analyzeTranscripts(only('claude', raw)).useful).toEqual([
+      { summary: SUMMARY_A, score: 1 },
+    ]);
+  });
+
+  it('clears a pending recall after the first non-empty assistant turn so later turns cannot match it', () => {
+    const raw = jsonl(
+      { source: 'SYSTEM_SDK', type: 'SYSTEM_MESSAGE', content: recallBlock(SUMMARY_A) },
+      { type: 'PLANNER_RESPONSE', content: 'unrelated initial response tokens' },
+      { type: 'PLANNER_RESPONSE', content: ASSISTANT_TEXT },
+    );
+    expect(analyzeTranscripts(only('agy', raw)).useful).toEqual([]);
+  });
+
+  it('includes a summary at the exact 0.1 overlap threshold and drops one just below it', () => {
+    // 1 shared token out of 10 unique tokens => Jaccard = 0.10 exactly.
+    const exactSummary = 'shared tok1 tok2 tok3 tok4 tok5';
+    const exactReply = 'shared rep1 rep2 rep3 rep4';
+    // 1 shared token out of 11 unique tokens => Jaccard = 1/11 < 0.10.
+    const belowSummary = 'shared tok1 tok2 tok3 tok4 tok5 tok6';
+    const raw = jsonl(
+      {
+        type: 'attachment',
+        attachment: {
+          hookEvent: 'UserPromptSubmit',
+          content: recallBlock(exactSummary, belowSummary),
+        },
+      },
+      { type: 'assistant', message: { content: [{ type: 'text', text: exactReply }] } },
+    );
+    expect(analyzeTranscripts(only('claude', raw)).useful).toEqual([
+      { summary: exactSummary, score: 0.1 },
+    ]);
+  });
+
   it('drops summaries below the overlap threshold', () => {
     const raw = jsonl(
       {
@@ -616,12 +660,18 @@ describe('parseDivergenceState', () => {
     expect(parseDivergenceState('[]')).toBeNull();
   });
 
-  it('rejects wrong field types and unknown backends', () => {
+  it('rejects wrong field types, unknown backends, and inconsistent recall-dead pairs', () => {
     expect(parseDivergenceState(JSON.stringify({ streak: 'x' }))).toBeNull();
     expect(
       parseDivergenceState(JSON.stringify({ ...state, dead_backends: ['not-a-backend'] })),
     ).toBeNull();
     expect(parseDivergenceState(JSON.stringify({ ...state, last_match_date: 42 }))).toBeNull();
+    expect(
+      parseDivergenceState(JSON.stringify({ recall_dead_streak: 3, dead_backends: [] })),
+    ).toBeNull();
+    expect(
+      parseDivergenceState(JSON.stringify({ recall_dead_streak: 0, dead_backends: ['pi'] })),
+    ).toBeNull();
   });
 
   it('fills absent fields from the default state', () => {

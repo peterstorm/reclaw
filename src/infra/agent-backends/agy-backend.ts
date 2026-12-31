@@ -12,6 +12,7 @@
 
 import { join } from 'node:path';
 import { type UnknownRecord, isRecord } from '../../core/is-record.js';
+import { AGY_CHAT_AGENT_NAME, AGY_SCHEDULED_AGENT_NAME } from '../../core/transcript-records.js';
 import { assertNever } from '../../core/types.js';
 import { parseJsonLine } from './json-line.js';
 import type {
@@ -97,8 +98,8 @@ export function shellWord(value: string): string {
   return SHELL_SAFE_WORD.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-const AGENT = 'reclaw';
-const SCHEDULED_AGENT = 'reclaw-scheduled';
+const AGENT = AGY_CHAT_AGENT_NAME;
+const SCHEDULED_AGENT = AGY_SCHEDULED_AGENT_NAME;
 /** The agent a run can delegate to. agy has none of its own, and calls only those the main one names. */
 const HELPER = 'helper';
 const SETTINGS = 'settings.json';
@@ -127,7 +128,7 @@ const COMMAND_NOTES: Readonly<Record<Commands, readonly string[]>> = {
 const contextSection = ({ path, text }: ContextFile): string => `# From ${path}\n\n${text.trim()}`;
 
 /**
- * Cortex memory reaches the model in one place only: through the turn-1 hook when
+ * Cortex memory reaches the model in one place only: through the per-turn hook when
  * it is active, through the static prompt as a fallback when it is not, and never
  * without the `recall` grant.
  */
@@ -151,10 +152,15 @@ function instructions(
   ].join('\n\n');
 }
 
+/** Discriminated role for an agy agent file; only the main agent carries a custom name and hooks. */
+type AgentFileRole =
+  | Readonly<{ kind: 'main'; name: string; hooksFile: string | null }>
+  | Readonly<{ kind: 'helper' }>;
+
 /** What sets the main agent and its helper apart. */
-function roleFields(role: 'main' | 'helper', agentName: string): readonly string[] {
-  return role === 'main'
-    ? [`name: ${agentName}`, 'description: Reclaw', 'mainAgent: true', 'subagent: false']
+function roleFields(role: AgentFileRole): readonly string[] {
+  return role.kind === 'main'
+    ? [`name: ${role.name}`, 'description: Reclaw', 'mainAgent: true', 'subagent: false']
     : [
         `name: ${HELPER}`,
         'description: Does one task you describe in full, in a context of its own, and reports back.',
@@ -165,16 +171,15 @@ function roleFields(role: 'main' | 'helper', agentName: string): readonly string
 
 /** An agent file: a JSON value is also a YAML value, so nothing needs escaping by hand. */
 function agentFile(
-  role: 'main' | 'helper',
-  agentName: string,
+  role: AgentFileRole,
   body: string,
   grants: Grants,
   skills: readonly string[],
-  hooksFile: string | null,
 ): string {
+  const hooksFile = role.kind === 'main' ? role.hooksFile : null;
   return [
     '---',
-    ...roleFields(role, agentName),
+    ...roleFields(role),
     `tools: ${JSON.stringify([...grants.tools])}`,
     ...(grants.tools.has('invoke_subagent') ? [`agents: ${JSON.stringify([HELPER])}`] : []),
     // Skills are announced by the default components. Without skills those only cost tokens.
@@ -229,8 +234,9 @@ function settingsFile(
   gitDirectories: readonly string[],
 ): string {
   const { tools, commands, web } = grants;
-  // `write_file(*)` opens non-workspace paths only: the workspace and its git directories need
-  // their own rules, while the run directory (`--add-dir`) must stay read-only.
+  // `write_file(*)` opens non-workspace paths only; agy treats both `cwd` and `--add-dir` as
+  // workspace roots (mounted read-only unless explicitly listed), so listing `cwd` and its git
+  // directories unlocks them while leaving the `--add-dir` run directory read-only.
   const writablePaths = [...new Set([cwd, ...gitDirectories].filter((path) => path !== ''))];
   return JSON.stringify({
     // Empty on purpose. Without this key a headless run is in auto mode, where another model
@@ -286,7 +292,7 @@ function commandLine(opts: LaunchOptions, agentName: string): readonly string[] 
 
 function planLaunch(opts: LaunchOptions): LaunchPlan {
   const { prompt, runDirectory, cwd, gitDirectories } = opts;
-  // Chat runs keep the `reclaw` agent; scheduled jobs get their own so cortex can tell them apart.
+  // Chat runs keep the `reclaw` agent; scheduled jobs get their own so transcript consumers can tell them apart.
   const agentName = opts.sessionKind === 'scheduled' ? SCHEDULED_AGENT : AGENT;
   const plugin = `.agents/plugins/${agentName}`;
   const promptPath =
@@ -315,22 +321,18 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
     files: {
       [`${plugin}/plugin.json`]: JSON.stringify({ name: agentName }),
       [`${plugin}/agents/${agentName}.md`]: agentFile(
-        'main',
-        agentName,
+        { kind: 'main', name: agentName, hooksFile: hook?.path ?? null },
         body,
         agentGrants,
         skills,
-        hook?.path ?? null,
       ),
       ...(agentGrants.tools.has('invoke_subagent')
         ? {
             [`${plugin}/agents/${HELPER}.md`]: agentFile(
-              'helper',
-              agentName,
+              { kind: 'helper' },
               body,
               helperGrants,
               skills,
-              null,
             ),
           }
         : {}),

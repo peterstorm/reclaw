@@ -425,7 +425,7 @@ describe('runCortexUsefulness', () => {
     });
   });
 
-  it('logs an unreadable store instead of swallowing it, and still matches the readable one', async () => {
+  it('skips an absent optional store while still matching the present one, and throws on a corrupt store', async () => {
     const at = new Date('2026-12-31T06:00:00.000Z');
     createMemoryDb(globalDb(), [{ id: 'g-1', summary: SUMMARY_CLAUDE }]);
     writeTranscript(
@@ -433,20 +433,65 @@ describe('runCortexUsefulness', () => {
       jsonl(claudeRecallAndAssistant(SUMMARY_CLAUDE)),
       at.getTime() - 60_000,
     );
+    expect(await runAt(at)).toEqual({ kind: 'silent' });
+    expect(readMemory(globalDb(), 'g-1').access_count).toBe(2);
+    expect(readJson(join(runDir(), 'matched.json'))).toEqual([{ db: globalDb(), id: 'g-1' }]);
+
+    // A corrupt database file must fail loudly instead of silently hiding behind the other store.
+    mkdirSync(dirname(projectDb()), { recursive: true });
+    writeFileSync(projectDb(), 'not a sqlite database');
+    await expect(runAt(at)).rejects.toThrow();
+  });
+
+  it('recovers from a corrupt divergence state file and logs an error', async () => {
+    const at = new Date('2026-12-31T06:00:00.000Z');
+    createMemoryDb(projectDb(), []);
+    createMemoryDb(globalDb(), []);
+    mkdirSync(dirname(divergencePath()), { recursive: true });
+    writeFileSync(divergencePath(), '{corrupt json');
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(await runAt(at)).toEqual({ kind: 'silent' });
       expect(logged).toHaveBeenCalledWith(
-        'store not readable, skipped:',
-        projectDb(),
-        expect.any(String),
+        'divergence state not in the expected format, starting fresh:',
+        divergencePath(),
       );
     } finally {
       logged.mockRestore();
     }
+    expect(readJson(divergencePath())).toEqual({
+      streak: 0,
+      last_divergence_date: null,
+      last_match_date: null,
+      recall_dead_streak: 0,
+      last_recall_dead_date: null,
+      last_recall_date: '2026-12-31',
+      dead_backends: [],
+    });
+  });
 
-    expect(readMemory(globalDb(), 'g-1').access_count).toBe(2);
-    expect(readJson(join(runDir(), 'matched.json'))).toEqual([{ db: globalDb(), id: 'g-1' }]);
+  it('scans nested Pi session subdirectories recursively', async () => {
+    const at = new Date('2026-12-31T06:00:00.000Z');
+    createMemoryDb(projectDb(), [{ id: 'p-nested', summary: SUMMARY_CLAUDE }]);
+    createMemoryDb(globalDb(), []);
+    writeTranscript(
+      join(piDir(), 'nested', '2026-12-31T05-00-00Z_p-nested.jsonl'),
+      jsonl(piRecallAndAssistant(SUMMARY_CLAUDE)),
+      at.getTime() - 60_000,
+    );
+
+    expect(await runAt(at)).toEqual({ kind: 'silent' });
+    expect(readMemory(projectDb(), 'p-nested').access_count).toBe(2);
+  });
+
+  it('fails loudly when agy conversation_summaries.db is corrupt', async () => {
+    const at = new Date('2026-12-31T06:00:00.000Z');
+    createMemoryDb(projectDb(), []);
+    createMemoryDb(globalDb(), []);
+    mkdirSync(paths.agyRoot, { recursive: true });
+    writeFileSync(join(paths.agyRoot, 'conversation_summaries.db'), 'not a sqlite db');
+
+    await expect(runAt(at)).rejects.toThrow();
   });
 
   it('matches a store summary against an HTML-escaped recall surface', async () => {

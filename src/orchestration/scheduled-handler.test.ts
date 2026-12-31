@@ -10,6 +10,7 @@ vi.mock('node:fs/promises', () => ({
 import fs from 'node:fs/promises';
 import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
 import { parseFileGrants } from '../core/file-grants.js';
+import type { HostInputResolver } from '../core/host-inputs.js';
 import type { ClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import type { ScheduledJob, ScheduledOutcome, SkillConfig, SkillRegistry } from '../core/types.js';
@@ -21,7 +22,6 @@ import type {
 import { makeAppConfig as makeConfig } from '../infra/__fixtures__/app-config.js';
 import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { AgentResult } from '../infra/agent-backends/index.js';
-import type { HostInputResolver } from '../infra/host-inputs.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
 import {
@@ -386,21 +386,30 @@ describe('handleScheduledJob', () => {
     }
   });
 
-  it('leaves host-input placeholders when the skill declares them but no resolver is wired', async () => {
+  it('fails loudly when a skill declares hostInputs but no resolver is wired', async () => {
     const skill = makeSkillConfig({
       hostInputs: ['merge-desk-list'],
       promptTemplate: 'Left alone: {{mergeDeskList}}',
     });
     const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
 
-    await handleScheduledJob(makeScheduledJob(), {
+    const outcome = await handleScheduledJob(makeScheduledJob(), {
       runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
       telegram: makeTelegram(),
       skillRegistry: makeRegistry([skill]),
       config: makeConfig(),
+      completionMode: 'durable',
     });
 
-    expect(runAgent.mock.calls[0]?.[0].prompt).toBe('Left alone: {{mergeDeskList}}');
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(outcome).toEqual({
+      kind: 'failed',
+      cause: {
+        kind: 'orchestration',
+        message:
+          'skill "morning-briefing" requires hostInputs (merge-desk-list) but no host-input resolver is configured',
+      },
+    });
   });
 
   it('interpolates date and dayOfWeek into the prompt, and sends the personality as the system prompt', async () => {
@@ -1332,12 +1341,24 @@ describe('handleScheduledJob', () => {
 
   // ─── Script skills (in-process, no agent) ────────────────────────────
 
-  const makeScriptSkillConfig = (overrides: Partial<SkillConfig> = {}): SkillConfig =>
-    makeSkillConfig({
-      promptTemplate: undefined,
-      script: 'watcher.ts',
-      ...overrides,
-    });
+  const makeScriptSkillConfig = (
+    overrides: Partial<{
+      readonly id: SkillConfig['id'];
+      readonly environment: SkillConfig['environment'];
+      readonly script: string;
+    }> = {},
+  ): SkillConfig => ({
+    id: makeSkillId('morning-briefing'),
+    name: 'Morning Briefing',
+    schedule: '0 7 * * *',
+    permissionProfile: 'scheduled',
+    script: 'watcher.ts',
+    validityWindowMinutes: 60,
+    timeout: 300,
+    environment: [],
+    dependsOn: null,
+    ...overrides,
+  });
 
   it('runs a script skill in-process: no agent, no session, durable outcome', async () => {
     const job = makeScheduledJob();

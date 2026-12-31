@@ -5,17 +5,27 @@
 // sample them deterministically, and mine correction signals and tool trigrams.
 
 import { type UnknownRecord, isRecord } from './is-record.js';
-import { assertNever } from './types.js';
+import {
+  AGY_CHAT_AGENT_NAME,
+  extractAssistantText,
+  parseJsonlRecords,
+  recordField,
+  stringField,
+  textBlocks,
+} from './transcript-records.js';
+import { type AgentBackendName, assertNever } from './types.js';
 
-export type EvolveBackend = 'claude' | 'pi' | 'agy';
+export type EvolveBackend = AgentBackendName;
 
-export type RawTranscriptSession = Readonly<{
-  backend: EvolveBackend;
+type BaseTranscriptSession = Readonly<{
   id: string;
   file: string;
   rawJsonl: string;
-  agyAgentName?: string;
 }>;
+
+export type RawTranscriptSession =
+  | (BaseTranscriptSession & Readonly<{ backend: 'claude' | 'pi' }>)
+  | (BaseTranscriptSession & Readonly<{ backend: 'agy'; agyAgentName: string }>);
 
 export type UserTurn = Readonly<{
   ts: string;
@@ -49,6 +59,7 @@ export type EvolveDigest = Readonly<{
   sampledUserTurnCount: number;
   corrections: readonly CorrectionSignal[];
   trigrams: readonly ToolTrigram[];
+  scanWarnings: readonly string[];
 }>;
 
 const MAX_SAMPLED_USER_TURNS = 200;
@@ -59,71 +70,17 @@ const PERSONA_MARKER = 'You are a personal AI assistant';
 const SCHEDULED_MARKER = 'Reclaw scheduled skill run:';
 const LEGACY_SEPARATOR = '---\n\n';
 
-// ─── Parsing helpers ──────────────────────────────────────────────────────────
+type ParsedSession = Readonly<{
+  session: RawTranscriptSession;
+  records: readonly UnknownRecord[];
+}>;
 
-const stringField = (record: UnknownRecord, key: string): string | null => {
-  const value = record[key];
-  return typeof value === 'string' ? value : null;
-};
-
-const recordField = (record: UnknownRecord, key: string): UnknownRecord | null => {
-  const value = record[key];
-  return isRecord(value) ? value : null;
-};
-
-const parseRecords = (rawJsonl: string): readonly UnknownRecord[] => {
-  const records: UnknownRecord[] = [];
-  for (const line of rawJsonl.split('\n')) {
-    if (line === '') continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      // unread-failure: one malformed JSONL line is skipped; the rest of the session is mined.
-      continue;
-    }
-    if (isRecord(parsed)) records.push(parsed);
-  }
-  return records;
-};
-
-const textBlocks = (content: unknown, blockType: string | null, separator: string): string => {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  const blocks: readonly unknown[] = content;
-  return blocks
-    .flatMap((block) => {
-      if (!isRecord(block)) return [];
-      if (blockType !== null && block.type !== blockType) return [];
-      const text = stringField(block, 'text');
-      return text === null ? [] : [text];
-    })
-    .join(separator);
-};
+const parseSession = (session: RawTranscriptSession): ParsedSession => ({
+  session,
+  records: parseJsonlRecords(session.rawJsonl),
+});
 
 // ─── Backend record readers ───────────────────────────────────────────────────
-
-const assistantTextOf = (backend: EvolveBackend, record: UnknownRecord): string | null => {
-  switch (backend) {
-    case 'claude': {
-      if (record.type !== 'assistant') return null;
-      const message = recordField(record, 'message');
-      return message === null ? null : textBlocks(message.content, null, ' ');
-    }
-    case 'pi': {
-      if (record.type !== 'message') return null;
-      const message = recordField(record, 'message');
-      if (message === null || message.role !== 'assistant') return null;
-      return textBlocks(message.content, null, ' ');
-    }
-    case 'agy': {
-      if (record.type !== 'PLANNER_RESPONSE') return null;
-      return stringField(record, 'content') ?? '';
-    }
-    default:
-      return assertNever(backend);
-  }
-};
 
 const AGY_REQUEST_OPEN = '<USER_REQUEST>';
 const AGY_REQUEST_CLOSE = '</USER_REQUEST>';
@@ -196,11 +153,11 @@ const userTurnOf = (
   return { ts, sid, file: session.file, backend: session.backend, text };
 };
 
-const sessionSteps = (session: RawTranscriptSession): readonly SessionStep[] => {
+const sessionStepsFromParsed = ({ session, records }: ParsedSession): readonly SessionStep[] => {
   const steps: SessionStep[] = [];
   let firstUser = true;
-  for (const record of parseRecords(session.rawJsonl)) {
-    const assistant = assistantTextOf(session.backend, record);
+  for (const record of records) {
+    const assistant = extractAssistantText(session.backend, record);
     if (assistant !== null) {
       steps.push({ kind: 'assistant', text: assistant });
       continue;
@@ -213,10 +170,13 @@ const sessionSteps = (session: RawTranscriptSession): readonly SessionStep[] => 
   return steps;
 };
 
-export const extractUserTurns = (sessions: readonly RawTranscriptSession[]): readonly UserTurn[] =>
-  sessions.flatMap((session) =>
-    sessionSteps(session).flatMap((step) => (step.kind === 'user' ? [step.turn] : [])),
+const extractUserTurnsFromParsed = (parsed: readonly ParsedSession[]): readonly UserTurn[] =>
+  parsed.flatMap((entry) =>
+    sessionStepsFromParsed(entry).flatMap((step) => (step.kind === 'user' ? [step.turn] : [])),
   );
+
+export const extractUserTurns = (sessions: readonly RawTranscriptSession[]): readonly UserTurn[] =>
+  extractUserTurnsFromParsed(sessions.map(parseSession));
 
 // ─── Session classification ───────────────────────────────────────────────────
 
@@ -266,31 +226,24 @@ const firstRawUserText = (
 const isLegacyPersonaTurn = (text: string): boolean =>
   text.includes(PERSONA_MARKER) && text.includes('---');
 
-export const isConversationalSession = (session: RawTranscriptSession): boolean => {
-  const records = parseRecords(session.rawJsonl);
+const isConversationalParsed = ({ session, records }: ParsedSession): boolean => {
+  const first = firstRawUserText(session, records);
+  if (first === null || first === '' || isInternalCortexPrompt(first)) return false;
   switch (session.backend) {
-    case 'claude': {
-      const first = firstRawUserText(session, records);
-      if (first === null || first === '') return false;
-      if (isInternalCortexPrompt(first)) return false;
-      if (records.some(isClaudePromptSnapshot)) return true;
-      return isLegacyPersonaTurn(first);
-    }
-    case 'pi': {
-      const first = firstRawUserText(session, records);
-      if (first === null || first === '') return false;
-      if (isInternalCortexPrompt(first)) return false;
-      if (records.some(isPiSystemMessage)) return true;
-      return isLegacyPersonaTurn(first);
-    }
-    case 'agy': {
-      if (session.agyAgentName !== 'reclaw') return false;
-      const first = firstRawUserText(session, records);
-      return first !== null && first !== '' && !isInternalCortexPrompt(first);
-    }
+    case 'claude':
+      return records.some(isClaudePromptSnapshot) || isLegacyPersonaTurn(first);
+    case 'pi':
+      return records.some(isPiSystemMessage) || isLegacyPersonaTurn(first);
+    case 'agy':
+      return session.agyAgentName === AGY_CHAT_AGENT_NAME;
     default:
-      return assertNever(session.backend);
+      return assertNever(session);
   }
+};
+
+export const isConversationalSession = (session: RawTranscriptSession): boolean => {
+  if (session.backend === 'agy' && session.agyAgentName !== AGY_CHAT_AGENT_NAME) return false;
+  return isConversationalParsed(parseSession(session));
 };
 
 // ─── Session-stratified sampling ──────────────────────────────────────────────
@@ -359,9 +312,11 @@ const CORRECTION_SHOULD_RE = /you should(?:'ve| have| not have)/i;
 const CORRECTION_NOISY_RE = /\b(no|stop|never)\b/i;
 const CORRECTION_DIRECTIVE_RE = /\b(you|your|should|always|instead)\b/i;
 
+const isHighPrecisionCorrection = (text: string): boolean =>
+  CORRECTION_HIGH_PRECISION_RE.test(text) || CORRECTION_SHOULD_RE.test(text);
+
 export const isCorrectionTurn = (text: string): boolean =>
-  CORRECTION_HIGH_PRECISION_RE.test(text) ||
-  CORRECTION_SHOULD_RE.test(text) ||
+  isHighPrecisionCorrection(text) ||
   (CORRECTION_NOISY_RE.test(text) && CORRECTION_DIRECTIVE_RE.test(text));
 
 const baseTurnKey = (turn: UserTurn): string =>
@@ -376,16 +331,17 @@ const countTurns = (turns: readonly UserTurn[]): Map<string, number> => {
   return counts;
 };
 
-export const mineCorrections = (
-  sessions: readonly RawTranscriptSession[],
+const mineCorrectionsFromParsed = (
+  parsed: readonly ParsedSession[],
   turns?: readonly UserTurn[],
 ): readonly CorrectionSignal[] => {
   const selected = turns === undefined ? null : countTurns(turns);
-  const corrections: CorrectionSignal[] = [];
+  const highPrecision: CorrectionSignal[] = [];
+  const noisyDirective: CorrectionSignal[] = [];
 
-  for (const session of sessions) {
+  for (const entry of parsed) {
     let priorAssistantText: string | null = null;
-    for (const step of sessionSteps(session)) {
+    for (const step of sessionStepsFromParsed(entry)) {
       if (step.kind === 'assistant') {
         if (step.text.trim() === '') continue;
         priorAssistantText = step.text;
@@ -400,31 +356,38 @@ export const mineCorrections = (
         else selected.set(key, remaining - 1);
       }
       if (!isCorrectionTurn(turn.text)) continue;
-      corrections.push({
+      const signal: CorrectionSignal = {
         ts: turn.ts,
         sid: turn.sid,
         file: turn.file,
         backend: turn.backend,
         userText: turn.text,
         priorAssistantText,
-      });
-      if (corrections.length >= MAX_CORRECTIONS) return corrections;
+      };
+      if (isHighPrecisionCorrection(turn.text)) highPrecision.push(signal);
+      else noisyDirective.push(signal);
     }
   }
 
-  return corrections;
+  return [...highPrecision, ...noisyDirective].slice(0, MAX_CORRECTIONS);
 };
+
+export const mineCorrections = (
+  sessions: readonly RawTranscriptSession[],
+  turns?: readonly UserTurn[],
+): readonly CorrectionSignal[] => mineCorrectionsFromParsed(sessions.map(parseSession), turns);
 
 // ─── Tool trigrams ────────────────────────────────────────────────────────────
 
 const toolNamesFromBlocks = (
   content: unknown,
-  blockType: 'tool_use' | 'toolCall',
+  blockType: 'tool_use' | 'toolCall' | null,
 ): readonly string[] => {
   if (!Array.isArray(content)) return [];
   const blocks: readonly unknown[] = content;
   return blocks.flatMap((block) => {
-    if (!isRecord(block) || block.type !== blockType) return [];
+    if (!isRecord(block)) return [];
+    if (blockType !== null && block.type !== blockType) return [];
     const name = stringField(block, 'name');
     return name === null ? [] : [name.toLowerCase()];
   });
@@ -443,17 +406,8 @@ const toolNamesOfRecord = (backend: EvolveBackend, record: UnknownRecord): reado
       if (message === null || message.role !== 'assistant') return [];
       return toolNamesFromBlocks(message.content, 'toolCall');
     }
-    case 'agy': {
-      if (record.type !== 'PLANNER_RESPONSE') return [];
-      const calls = record.tool_calls;
-      if (!Array.isArray(calls)) return [];
-      const entries: readonly unknown[] = calls;
-      return entries.flatMap((entry) => {
-        if (!isRecord(entry)) return [];
-        const name = stringField(entry, 'name');
-        return name === null ? [] : [name.toLowerCase()];
-      });
-    }
+    case 'agy':
+      return record.type === 'PLANNER_RESPONSE' ? toolNamesFromBlocks(record.tool_calls, null) : [];
     default:
       return assertNever(backend);
   }
@@ -479,13 +433,11 @@ const compareSequences = (a: string, b: string): number => (a < b ? -1 : a > b ?
 
 type TrigramStats = { count: number; sessions: Set<string> };
 
-export const mineToolTrigrams = (
-  sessions: readonly RawTranscriptSession[],
-): readonly ToolTrigram[] => {
+const mineToolTrigramsFromParsed = (parsed: readonly ParsedSession[]): readonly ToolTrigram[] => {
   const stats = new Map<string, TrigramStats>();
-  for (const session of sessions) {
+  for (const { session, records } of parsed) {
     const names: string[] = [];
-    for (const record of parseRecords(session.rawJsonl)) {
+    for (const record of records) {
       names.push(...toolNamesOfRecord(session.backend, record));
     }
     const collapsed = collapseRuns(names);
@@ -510,24 +462,37 @@ export const mineToolTrigrams = (
     .slice(0, MAX_TRIGRAMS);
 };
 
+export const mineToolTrigrams = (
+  sessions: readonly RawTranscriptSession[],
+): readonly ToolTrigram[] => mineToolTrigramsFromParsed(sessions.map(parseSession));
+
 // ─── Digest ───────────────────────────────────────────────────────────────────
 
 export const buildEvolveDigest = (
   sessions: readonly RawTranscriptSession[],
-  options: { readonly generatedAt: string; readonly windowDays: number },
+  options: {
+    readonly generatedAt: string;
+    readonly windowDays: number;
+    readonly scanWarnings?: readonly string[];
+  },
 ): EvolveDigest => {
-  const conversational = sessions.filter(isConversationalSession);
+  const conversational: ParsedSession[] = [];
+  for (const session of sessions) {
+    if (session.backend === 'agy' && session.agyAgentName !== AGY_CHAT_AGENT_NAME) continue;
+    const parsed = parseSession(session);
+    if (isConversationalParsed(parsed)) conversational.push(parsed);
+  }
   const backendCount = (backend: EvolveBackend): number =>
-    conversational.filter((session) => session.backend === backend).length;
+    conversational.filter(({ session }) => session.backend === backend).length;
   const byBackend: Readonly<Record<EvolveBackend, number>> = {
     claude: backendCount('claude'),
     pi: backendCount('pi'),
     agy: backendCount('agy'),
   };
-  const allTurns = extractUserTurns(conversational);
+  const allTurns = extractUserTurnsFromParsed(conversational);
   const sampledTurns = sampleUserTurns(allTurns);
-  const corrections = mineCorrections(conversational, sampledTurns);
-  const trigrams = mineToolTrigrams(conversational);
+  const corrections = mineCorrectionsFromParsed(conversational, sampledTurns);
+  const trigrams = mineToolTrigramsFromParsed(conversational);
   return {
     generatedAt: options.generatedAt,
     windowDays: options.windowDays,
@@ -537,5 +502,6 @@ export const buildEvolveDigest = (
     sampledUserTurnCount: sampledTurns.length,
     corrections,
     trigrams,
+    scanWarnings: options.scanWarnings ?? [],
   };
 };

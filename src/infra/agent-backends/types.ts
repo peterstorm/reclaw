@@ -60,8 +60,8 @@ export type AgentOptions = {
   readonly backend?: AgentBackendName;
   /** Chat when omitted; scheduled runs get their own agy agent name. */
   readonly sessionKind?: AgentSessionKind;
-  /** Resolved host path to cortex's `hooks/scripts/agy-hook.sh`, or null when unavailable. */
-  readonly cortexAgyHookScript?: string | null;
+  /** Resolved host path to cortex's `hooks/scripts/agy-hook.sh`; omit when unavailable. */
+  readonly cortexAgyHookScript?: string;
   /**
    * Where the run's process tree lives and how it is killed. Defaults to
    * `none` (signal the agent process only). Production sets `systemd-scope`,
@@ -187,9 +187,9 @@ export type LaunchOptions = BuildArgsOptions &
     skillDirectories: readonly string[];
     /** Run commands on the host, not in the CLI's own sandbox. */
     hostAccess: boolean;
-    /** The workspace the run works in. */
+    /** Resolved workspace path (lexical). */
     cwd: string;
-    /** The enclosing git directories the run may write to in its sandbox. */
+    /** Additional canonical workspace paths (e.g. realpath when cwd traverses a symlink) plus enclosing git dirs. */
     gitDirectories: readonly string[];
     sessionKind: AgentSessionKind;
     /** Resolved host path to cortex's agy hook, or null when unavailable. */

@@ -401,6 +401,37 @@ describe('resolveGitDirectories', () => {
     expect(await resolveGitDirectories(nested)).toEqual(found);
   });
 
+  it('returns the worktree gitdir without throwing when commondir is missing', async () => {
+    const { base, repo } = await initRepo();
+    const linked = join(base, 'linked-no-common');
+    git(['worktree', 'add', '-q', linked, '-b', 'linked-no-common'], repo);
+    const pointer = parseGitDirPointer(await readFile(join(linked, '.git'), 'utf8'));
+    if (pointer === null) throw new Error('expected gitdir pointer');
+    const worktreeGitDir = resolve(linked, pointer);
+    await rm(join(worktreeGitDir, 'commondir'));
+
+    const found = await resolveGitDirectories(linked);
+    expect(found).toEqual([...new Set([worktreeGitDir, await realpath(worktreeGitDir)])]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'rethrows when a linked worktree commondir file is unreadable',
+    async () => {
+      const { base, repo } = await initRepo();
+      const linked = join(base, 'linked-unreadable-common');
+      git(['worktree', 'add', '-q', linked, '-b', 'linked-unreadable-common'], repo);
+      const pointer = parseGitDirPointer(await readFile(join(linked, '.git'), 'utf8'));
+      if (pointer === null) throw new Error('expected gitdir pointer');
+      const commonFile = join(resolve(linked, pointer), 'commondir');
+      chmodSync(commonFile, 0o000);
+      try {
+        await expect(resolveGitDirectories(linked)).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        chmodSync(commonFile, 0o600);
+      }
+    },
+  );
+
   it('rethrows a .git lookup failure other than absence', async () => {
     const dir = await makeTempDir('reclaw-git-error-');
     const inner = join(dir, 'inner');
@@ -455,6 +486,43 @@ describe('openRunDirectory', () => {
       expect(seen[0]?.runDirectory).toEqual(expect.any(String));
     } finally {
       await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards canonical realpath of a symlinked cwd alongside the lexical cwd', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'reclaw-open-symlink-'));
+    try {
+      const target = join(base, 'real-ws');
+      const link = join(base, 'link-ws');
+      await mkdir(target);
+      await symlink(target, link);
+      const seen: LaunchOptions[] = [];
+      const backend: FileBackend = {
+        name: 'agy',
+        startsFrom: 'files',
+        contextFiles: [],
+        cleanEnv: (env) => env,
+        parseResult: () => ({ text: null, sessionId: null }),
+        extractStreamDelta: () => null,
+        extractSessionId: () => null,
+        planLaunch: (opts) => {
+          seen.push(opts);
+          return { argv: ['agy'], stdin: '', files: {} };
+        },
+      };
+      const opened = await openRunDirectory(backend, link, {
+        prompt: 'hi',
+        allowedTools: ['Write'],
+        skillDirectories: [],
+        hostAccess: false,
+        sessionKind: 'chat',
+        cortexAgyHookScript: null,
+      });
+      await opened.remove();
+      expect(seen[0]?.cwd).toBe(link);
+      expect(seen[0]?.gitDirectories).toContain(await realpath(target));
+    } finally {
+      await rm(base, { recursive: true, force: true });
     }
   });
 });

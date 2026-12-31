@@ -1,3 +1,4 @@
+import type { HostInputValues } from './host-inputs.js';
 import type { StoredUpload } from './stored-upload.js';
 import type { ReplyAuthor, ReplyContext } from './types.js';
 
@@ -35,7 +36,7 @@ const REPLY_AUTHOR_LABELS: Record<ReplyAuthor, string> = {
   other: 'another participant',
 };
 
-export type PromptContext = {
+export type PromptContext = HostInputValues & {
   readonly date: string;
   readonly dayOfWeek: string;
   readonly userMessage?: string; // for chat jobs
@@ -45,8 +46,6 @@ export type PromptContext = {
   readonly locationName?: string;
   readonly workspacePath?: string;
   readonly scriptsDir?: string;
-  readonly mergeDeskList?: string;
-  readonly evolveDigestPath?: string;
 };
 
 // ─── Pure Functions ───────────────────────────────────────────────────────────

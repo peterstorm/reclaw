@@ -414,6 +414,7 @@ describe('createHostInputResolver', () => {
         { sequence: 'bash read edit', count: 3, sessionCount: 3 },
         { sequence: 'run_command read_file write_file', count: 1, sessionCount: 1 },
       ],
+      scanWarnings: [],
     });
   });
 
@@ -434,6 +435,50 @@ describe('createHostInputResolver', () => {
       sampledUserTurnCount: 0,
       corrections: [],
       trigrams: [],
+      scanWarnings: [],
+    });
+  });
+
+  it('formats distinct stdout and stderr from a nonzero merge-desk exit without duplicating stderr', async () => {
+    const stubBin = join(paths.root, 'stub-bin');
+    mkdirSync(stubBin, { recursive: true });
+    const stub = join(stubBin, 'merge-desk');
+    writeFileSync(stub, '#!/bin/sh\necho "stdout context"\necho "stderr reason" >&2\nexit 2\n', {
+      mode: 0o755,
+    });
+    vi.stubEnv('PATH', `${stubBin}:/bin:/usr/bin`);
+    const result = await resolver()(['merge-desk-list'], {
+      workspacePath: paths.workspacePath,
+      now: NOW,
+    });
+    expect(result.mergeDeskList).toBe('(merge-desk list failed: stderr reason — stdout context)');
+  });
+
+  it('records scanWarnings and still digests Claude/Pi when agy conversation_summaries.db is corrupt', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeTimedTranscript(
+      join(claudeDir(), 'c-good.jsonl'),
+      jsonl(claudeConversation([PERSONA])),
+      RECENT_MS,
+    );
+    writeTimedTranscript(
+      join(piDir(), '2026-12-31T11-00-00Z_p-good.jsonl'),
+      jsonl(piConversation(PERSONA)),
+      RECENT_MS,
+    );
+    mkdirSync(paths.agyRoot, { recursive: true });
+    writeFileSync(join(paths.agyRoot, 'conversation_summaries.db'), 'corrupt sqlite bytes');
+
+    const result = await resolver()(['evolve-digest'], {
+      workspacePath: paths.workspacePath,
+      now: NOW,
+    });
+    if (result.evolveDigestPath === undefined) throw new Error('expected digest path');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('agy conversation index'));
+    expect(readJson(result.evolveDigestPath)).toMatchObject({
+      byBackend: { claude: 1, pi: 1, agy: 0 },
+      sessionCount: 2,
+      scanWarnings: [expect.stringContaining('agy conversation index')],
     });
   });
 

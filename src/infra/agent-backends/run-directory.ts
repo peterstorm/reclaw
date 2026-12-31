@@ -8,11 +8,8 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { errorMessage } from '../../core/error-message.js';
+import { isMissingPath } from '../transcript-store.js';
 import type { ContextFile, FileBackend, LaunchOptions, LaunchPlan } from './types.js';
-
-function isMissingPath(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
-}
 
 /**
  * Pure: the git directory named by a `.git` pointer file's `gitdir:` line, or
@@ -129,10 +126,18 @@ export async function openRunDirectory(
   cwd: string,
   options: Omit<LaunchOptions, 'runDirectory' | 'context' | 'cwd' | 'gitDirectories'>,
 ): Promise<OpenRunDirectory> {
-  const [contextFiles, gitDirectories] = await Promise.all([
+  const resolvedCwd = resolve(cwd);
+  // unread-failure: an unresolved real path keeps the lexical workspace path alone.
+  const canonicalCwdPromise = realpath(resolvedCwd).catch(() => null);
+  const [contextFiles, gitDirectories, canonicalCwd] = await Promise.all([
     Promise.all(backend.contextFiles.map((path) => readContextFile(cwd, path))),
-    resolveGitDirectories(cwd),
+    resolveGitDirectories(resolvedCwd),
+    canonicalCwdPromise,
   ]);
+  const writableExtras = [
+    ...(canonicalCwd !== null && canonicalCwd !== resolvedCwd ? [canonicalCwd] : []),
+    ...gitDirectories,
+  ];
   const context = contextFiles.flat();
   // mkdtemp makes it private to the user: the files hold the prompt and the personality.
   const runDirectory = await mkdtemp(join(tmpdir(), `reclaw-${backend.name}-`));
@@ -146,8 +151,8 @@ export async function openRunDirectory(
       ...options,
       runDirectory,
       context,
-      cwd,
-      gitDirectories,
+      cwd: resolvedCwd,
+      gitDirectories: writableExtras,
     });
     for (const [name, contents] of Object.entries(plan.files)) {
       const path = join(runDirectory, name);

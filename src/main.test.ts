@@ -1229,9 +1229,13 @@ describe('bootstrap', () => {
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
     });
 
-    it('passes the resolved cortex agy hook script to agy runs, and to no other backend', async () => {
+    it('resolves the cortex agy hook script per agy launch, and never passes it to other backends', async () => {
       const hookScript = '/opt/cortex/hooks/scripts/agy-hook.sh';
-      const resolveHook = vi.fn<() => string | null>().mockReturnValue(hookScript);
+      const resolveHook = vi
+        .fn<() => string | null>()
+        .mockReturnValueOnce(hookScript)
+        .mockReturnValueOnce(hookScript)
+        .mockReturnValueOnce(null);
       await bootstrap({
         ...makeDepsWithConfig({ ...mockConfig, agentBackend: 'agy' }),
         resolveCortexAgyHookScriptFn: resolveHook,
@@ -1253,11 +1257,17 @@ describe('bootstrap', () => {
         cortexAgyHookScript: hookScript,
       });
 
+      // When the hook disappears on disk later, the next agy launch omits it so the static fallback applies.
+      runAgentMock.mockClear();
+      await handlerDeps.runAgent(base);
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'agy' });
+      expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('cortexAgyHookScript');
+
       runAgentMock.mockClear();
       await handlerDeps.runAgent({ ...base, backend: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('cortexAgyHookScript');
-      expect(resolveHook).toHaveBeenCalledOnce();
+      expect(resolveHook).toHaveBeenCalledTimes(3);
     });
 
     it('wires the host-input resolver into scheduled jobs', async () => {

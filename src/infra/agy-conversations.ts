@@ -62,8 +62,17 @@ export function parseSummaryTimestampMs(raw: string): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+const conversationIdSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (id) =>
+      !id.includes('/') && !id.includes('\\') && !id.includes('\0') && id !== '.' && id !== '..',
+    'conversation_id must be a single safe path segment',
+  );
+
 const summaryRowSchema = z.object({
-  conversation_id: z.string(),
+  conversation_id: conversationIdSchema,
   workspace_uris: z.string(),
   agent_name: z.string(),
   last_modified_time: z.string(),
@@ -78,9 +87,13 @@ export function listAgyConversations(
 
   const agentNames = options.agentNames === undefined ? null : new Set(options.agentNames);
   const records: AgyConversationRecord[] = [];
+  let badSchemaRows = 0;
+  let badWorkspaceRows = 0;
+  let badTimestampRows = 0;
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    db.exec('PRAGMA busy_timeout = 5000');
     const rows: readonly unknown[] = db
       .prepare(
         'SELECT conversation_id, workspace_uris, agent_name, last_modified_time FROM conversation_summaries',
@@ -89,16 +102,29 @@ export function listAgyConversations(
     for (const raw of rows) {
       const parsed = summaryRowSchema.safeParse(raw);
       if (!parsed.success) {
-        // unread-failure: a malformed summary row names no usable conversation; skip it.
+        // unread-failure: malformed summary row count is logged after the scan.
+        badSchemaRows += 1;
         continue;
       }
       const row = parsed.data;
       if (agentNames !== null && !agentNames.has(row.agent_name)) continue;
-      if (!matchesWorkspaceUri(parseWorkspaceUris(row.workspace_uris), options.workspacePath)) {
+      const uris = parseWorkspaceUris(row.workspace_uris);
+      if (
+        uris.length === 0 &&
+        row.workspace_uris.trim() !== '' &&
+        row.workspace_uris.trim() !== '[]'
+      ) {
+        badWorkspaceRows += 1;
+      }
+      if (!matchesWorkspaceUri(uris, options.workspacePath)) {
         continue;
       }
       const lastModifiedMs = parseSummaryTimestampMs(row.last_modified_time);
-      if (lastModifiedMs === null || lastModifiedMs < options.sinceMs) continue;
+      if (lastModifiedMs === null) {
+        if (row.last_modified_time.trim() !== '') badTimestampRows += 1;
+        continue;
+      }
+      if (lastModifiedMs < options.sinceMs) continue;
       const transcriptPath = join(
         agyRoot,
         'brain',
@@ -117,6 +143,11 @@ export function listAgyConversations(
     }
   } finally {
     db.close();
+  }
+  if (badSchemaRows > 0 || badWorkspaceRows > 0 || badTimestampRows > 0) {
+    console.warn(
+      `[agy-conversations] skipped malformed summary rows in ${dbPath} (schema=${badSchemaRows}, workspace_uris=${badWorkspaceRows}, timestamp=${badTimestampRows})`,
+    );
   }
   return records;
 }

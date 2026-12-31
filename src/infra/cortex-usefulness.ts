@@ -4,10 +4,10 @@
 // what was used, bumps matched active memories in both cortex stores, and keeps
 // the divergence tracker and observability files under ~/.cache/reclaw/.
 
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
@@ -25,53 +25,57 @@ import {
 } from '../core/cortex-usefulness.js';
 import { errorMessage } from '../core/error-message.js';
 import type { ScriptOutcome } from '../core/script-skill.js';
+import { AGY_CHAT_AGENT_NAME, AGY_SCHEDULED_AGENT_NAME } from '../core/transcript-records.js';
 import { listAgyConversations } from './agy-conversations.js';
-import { mangleCwd, manglePiCwd } from './cortex-extract.js';
+import {
+  findRecentJsonlFiles,
+  isMissingPath,
+  resolveTranscriptDirectories,
+  writeFileAtomic,
+} from './transcript-store.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const AGY_AGENT_NAMES = ['reclaw', 'reclaw-scheduled'] as const;
+const AGY_AGENT_NAMES = [AGY_CHAT_AGENT_NAME, AGY_SCHEDULED_AGENT_NAME] as const;
 
 export type CortexUsefulnessOptions = Readonly<{
   workspacePath: string;
   homeDir?: string;
   xdgDataHome?: string;
+  piSessionDir?: string;
   agyRoot?: string;
   now?: () => Date;
 }>;
 
-const isEnoent = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
-
 // ─── Transcripts ──────────────────────────────────────────────────────────────
 
-const readTranscriptFiles = (directory: string, sinceMs: number): readonly string[] => {
-  let names: readonly string[];
-  try {
-    names = readdirSync(directory);
-  } catch (error) {
-    if (isEnoent(error)) return [];
-    throw error;
-  }
+const readTranscriptFiles = async (
+  directory: string,
+  sinceMs: number,
+  recursive: boolean,
+): Promise<readonly string[]> => {
+  const files = await findRecentJsonlFiles(directory, {
+    sinceMs,
+    recursive,
+    rethrowDirectoryErrors: true,
+    onWarning: (message) => console.error(`[cortex-usefulness] ${message}`),
+  });
   const raws: string[] = [];
-  for (const name of names.filter((entry) => entry.endsWith('.jsonl')).sort()) {
-    const path = join(directory, name);
+  for (const path of files) {
     try {
-      const stats = statSync(path);
-      if (!stats.isFile() || stats.mtimeMs < sinceMs) continue;
-      raws.push(readFileSync(path, 'utf8'));
+      raws.push(await readFile(path, 'utf8'));
     } catch (error) {
-      if (isEnoent(error)) continue;
+      if (isMissingPath(error)) continue;
       console.error('transcript not readable, skipped:', path, errorMessage(error));
     }
   }
   return raws;
 };
 
-const readAgyTranscripts = (options: {
+const readAgyTranscripts = async (options: {
   readonly workspacePath: string;
   readonly sinceMs: number;
   readonly agyRoot: string;
-}): readonly string[] => {
+}): Promise<readonly string[]> => {
   const conversations = listAgyConversations({
     workspacePath: options.workspacePath,
     sinceMs: options.sinceMs,
@@ -81,9 +85,9 @@ const readAgyTranscripts = (options: {
   const raws: string[] = [];
   for (const conversation of conversations) {
     try {
-      raws.push(readFileSync(conversation.transcriptPath, 'utf8'));
+      raws.push(await readFile(conversation.transcriptPath, 'utf8'));
     } catch (error) {
-      if (isEnoent(error)) continue;
+      if (isMissingPath(error)) continue;
       console.error(
         'transcript not readable, skipped:',
         conversation.transcriptPath,
@@ -98,21 +102,22 @@ const readAgyTranscripts = (options: {
 
 const memoryRowSchema = z.object({ id: z.string(), summary: z.string() });
 
+/**
+ * Load active memories from one optional SQLite store. An absent database file
+ * returns null; corruption, locks, permission errors, and schema drift throw so
+ * a broken store is never hidden behind the other store's matches.
+ */
 const readActiveMemories = (path: string): MemoryStoreSnapshot | null => {
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
   try {
-    const db = new DatabaseSync(path, { readOnly: true });
-    try {
-      const rows = z
-        .array(memoryRowSchema)
-        .parse(db.prepare("SELECT id, summary FROM memories WHERE status = 'active'").all());
-      return { db: path, byExact: new Map(rows.map((row) => [row.summary, row.id])) };
-    } finally {
-      db.close();
-    }
-  } catch (error) {
-    // Said out loud: a store that silently fails to open is how this step matched nothing for weeks.
-    console.error('store not readable, skipped:', path, errorMessage(error));
-    return null;
+    db.exec('PRAGMA busy_timeout = 5000');
+    const rows = z
+      .array(memoryRowSchema)
+      .parse(db.prepare("SELECT id, summary FROM memories WHERE status = 'active'").all());
+    return { db: path, byExact: new Map(rows.map((row) => [row.summary, row.id])) };
+  } finally {
+    db.close();
   }
 };
 
@@ -126,10 +131,22 @@ const bumpMatchedMemories = (matched: readonly MatchedMemory[], nowIso: string):
   for (const [path, ids] of idsByDb) {
     const db = new DatabaseSync(path);
     try {
-      const update = db.prepare(
-        `UPDATE memories SET access_count = access_count + ${ACCESS_BUMP}, last_accessed_at = ?, updated_at = ? WHERE id = ?`,
-      );
-      for (const id of ids) update.run(nowIso, nowIso, id);
+      db.exec('PRAGMA busy_timeout = 5000');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const update = db.prepare(
+          `UPDATE memories SET access_count = access_count + ${ACCESS_BUMP}, last_accessed_at = ?, updated_at = ? WHERE id = ?`,
+        );
+        for (const id of ids) update.run(nowIso, nowIso, id);
+        db.exec('COMMIT');
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // unread-failure: the original error is rethrown below.
+        }
+        throw error;
+      }
     } finally {
       db.close();
     }
@@ -137,13 +154,6 @@ const bumpMatchedMemories = (matched: readonly MatchedMemory[], nowIso: string):
 };
 
 // ─── Observability and tracker ────────────────────────────────────────────────
-
-const writeFileAtomic = (path: string, contents: string): void => {
-  mkdirSync(dirname(path), { recursive: true });
-  const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tempPath, contents, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tempPath, path);
-};
 
 const scanJson = (scan: BackendScan): Record<string, number> => ({
   files: scan.files,
@@ -169,12 +179,12 @@ const step1Contents = (analysis: TranscriptAnalysis): string =>
     2,
   );
 
-const readDivergenceState = (path: string): DivergenceState | null => {
+const readDivergenceState = async (path: string): Promise<DivergenceState | null> => {
   let raw: string;
   try {
-    raw = readFileSync(path, 'utf8');
+    raw = await readFile(path, 'utf8');
   } catch (error) {
-    if (!isEnoent(error)) {
+    if (!isMissingPath(error)) {
       console.error('divergence state not readable, starting fresh:', path, errorMessage(error));
     }
     return null;
@@ -188,7 +198,9 @@ const readDivergenceState = (path: string): DivergenceState | null => {
 
 // ─── The run ──────────────────────────────────────────────────────────────────
 
-export const runCortexUsefulness = (options: CortexUsefulnessOptions): Promise<ScriptOutcome> => {
+export const runCortexUsefulness = async (
+  options: CortexUsefulnessOptions,
+): Promise<ScriptOutcome> => {
   const homeDir = options.homeDir ?? homedir();
   const envXdgDataHome = process.env.XDG_DATA_HOME;
   const xdgDataHome =
@@ -205,24 +217,24 @@ export const runCortexUsefulness = (options: CortexUsefulnessOptions): Promise<S
 
   const runDir = join(homeDir, '.cache', 'reclaw', 'cortex-usefulness');
   const divergencePath = join(homeDir, '.cache', 'reclaw', 'cortex-usefulness-divergence.json');
+  const { claudeDir, piDir } = resolveTranscriptDirectories({
+    workspacePath: options.workspacePath,
+    homeDir,
+    ...(options.piSessionDir !== undefined ? { piSessionDir: options.piSessionDir } : {}),
+  });
 
-  const analysis = analyzeTranscripts({
-    claude: readTranscriptFiles(
-      join(homeDir, '.claude', 'projects', mangleCwd(options.workspacePath)),
-      sinceMs,
-    ),
-    pi: readTranscriptFiles(
-      join(homeDir, '.pi', 'agent', 'sessions', manglePiCwd(options.workspacePath)),
-      sinceMs,
-    ),
-    agy: readAgyTranscripts({
+  const [claude, pi, agy] = await Promise.all([
+    readTranscriptFiles(claudeDir, sinceMs, false),
+    readTranscriptFiles(piDir, sinceMs, true),
+    readAgyTranscripts({
       workspacePath: options.workspacePath,
       sinceMs,
       agyRoot,
     }),
-  });
+  ]);
+  const analysis = analyzeTranscripts({ claude, pi, agy });
 
-  writeFileAtomic(join(runDir, 'step1.json'), step1Contents(analysis));
+  await writeFileAtomic(join(runDir, 'step1.json'), step1Contents(analysis));
 
   const storePaths = [
     join(options.workspacePath, '.memory', 'cortex.db'),
@@ -237,18 +249,18 @@ export const runCortexUsefulness = (options: CortexUsefulnessOptions): Promise<S
     analysis.useful.map(({ summary }) => summary),
     stores,
   );
-  writeFileAtomic(join(runDir, 'matched.json'), JSON.stringify(match.matched));
+  await writeFileAtomic(join(runDir, 'matched.json'), JSON.stringify(match.matched));
 
   bumpMatchedMemories(match.matched, nowIso);
 
-  const state = updateDivergenceState(readDivergenceState(divergencePath), {
+  const state = updateDivergenceState(await readDivergenceState(divergencePath), {
     today,
     usefulCount: analysis.useful.length,
     matchedCount: match.matched.length,
     deadBackends: analysis.deadBackends,
   });
-  writeFileAtomic(divergencePath, JSON.stringify(state, null, 2));
+  await writeFileAtomic(divergencePath, JSON.stringify(state, null, 2));
 
   const alert = formatUsefulnessAlert(state);
-  return Promise.resolve(alert === null ? { kind: 'silent' } : { kind: 'message', text: alert });
+  return alert === null ? { kind: 'silent' } : { kind: 'message', text: alert };
 };

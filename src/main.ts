@@ -6,6 +6,7 @@ import { formatAgentFailure } from './core/agent-failure.js';
 import { createAsyncMutex } from './core/async-mutex.js';
 import { describeChatFallback, skillsWithInertFallback } from './core/backend-fallback.js';
 import type { FugueAccess, ShownReviews } from './core/fugue-review.js';
+import type { HostInputResolver } from './core/host-inputs.js';
 import {
   type ServiceModelSelections,
   resolveModelSelection,
@@ -22,7 +23,6 @@ import type {
   runAgentStreaming,
 } from './infra/agent-backends/index.js';
 import type { AppConfig } from './infra/config.js';
-import type { HostInputResolver } from './infra/host-inputs.js';
 import type {
   NotebookLMAdapter,
   NotebookLMCredentials,
@@ -336,8 +336,18 @@ async function createAgentRunners(
   const { resolveBackend, runAgent, runAgentStreaming } = await import(
     './infra/agent-backends/index.js'
   );
-  const cortexAgyHookScript = await resolveAgyHookScriptPath(injected.resolveCortexAgyHookScriptFn);
+  const resolveAgyHook = await loadAgyHookResolver(injected.resolveCortexAgyHookScriptFn);
+  const initialAgyHook = resolveAgyHook();
   console.info(`[main] Agent backend: ${resolveBackend(config).name}`);
+  if (config.agentBackend === 'agy') {
+    if (initialAgyHook !== null) {
+      console.info(`[main] Cortex agy PreInvocation hook enabled: ${initialAgyHook}`);
+    } else {
+      console.warn(
+        '[main] Cortex agy PreInvocation hook not found — agy runs will fall back to static .claude/cortex-memory.local.md',
+      );
+    }
+  }
   console.info(describeContainment(config.agentContainment));
   console.info(describeChatFallback(config.agentBackend, config.chatFallback));
 
@@ -345,17 +355,20 @@ async function createAgentRunners(
   // reach a Claude run (a per-skill `backend: claude` would otherwise get `--model <vLLM id>`).
   // Every agent run (chat, scheduled, research) passes through here, so this is also where each
   // run gets the service's containment, the skills agy cannot find itself, and cortex's agy hook.
+  // The hook path is resolved per launch so checkout updates/installs take effect without restart
+  // and a removed path falls back cleanly to the static memory file.
   const forBackend =
     (defaults: ServiceModelSelections) =>
     (opts: AgentOptions): [AgentBackend, AgentOptions] => {
       const backend = opts.backend ?? config.agentBackend;
       const { modelSelection: requested, ...rest } = opts;
       const modelSelection = resolveModelSelection(backend, requested, defaults);
+      const cortexAgyHookScript = backend === 'agy' ? resolveAgyHook() : null;
       const contained = {
         ...rest,
         containment: config.agentContainment,
         skillDirectories: config.agySkills,
-        ...(backend === 'agy' && cortexAgyHookScript !== null ? { cortexAgyHookScript } : {}),
+        ...(cortexAgyHookScript !== null ? { cortexAgyHookScript } : {}),
       };
       return [
         resolveBackend({ agentBackend: backend }),
@@ -376,12 +389,12 @@ async function createAgentRunners(
   };
 }
 
-async function resolveAgyHookScriptPath(
+async function loadAgyHookResolver(
   injectedFn: BootstrapDeps['resolveCortexAgyHookScriptFn'],
-): Promise<string | null> {
-  if (injectedFn !== undefined) return injectedFn();
+): Promise<() => string | null> {
+  if (injectedFn !== undefined) return injectedFn;
   const { resolveCortexAgyHookScript } = await import('./infra/cortex-extract.js');
-  return resolveCortexAgyHookScript();
+  return resolveCortexAgyHookScript;
 }
 
 /**

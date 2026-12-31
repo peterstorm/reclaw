@@ -4,6 +4,7 @@ import { type AgentFailure, formatAgentFailure } from '../core/agent-failure.js'
 import { sandboxInstructions } from '../core/agent-sandbox.js';
 import { fallbackNotice, primaryTarget, withFallbackNotice } from '../core/backend-fallback.js';
 import { localDate, localDayOfWeek } from '../core/clock.js';
+import type { HostInputResolver } from '../core/host-inputs.js';
 import { splitMessage } from '../core/message-splitter.js';
 import { type AgentTarget, NO_FALLBACK, requestedModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
@@ -24,7 +25,6 @@ import {
 import { makeAgentSessionId } from '../core/types.js';
 import type { AgentOptions, AgentResult } from '../infra/agent-backends/index.js';
 import type { AppConfig } from '../infra/config.js';
-import type { HostInputResolver } from '../infra/host-inputs.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
 import { type FallbackRun, runWithFallback } from './fallback-run.js';
@@ -139,7 +139,20 @@ export async function handleScheduledJob(
   }
 
   // 3–7b. Build the prompt and run the agent, with the skill's fallback.
-  const { result, target, primaryFailure } = await runSkill(job, skill, deps, now);
+  const hostInputs =
+    skill.permissionProfile !== 'web-reader' &&
+    skill.hostInputs !== undefined &&
+    skill.hostInputs.length > 0
+      ? skill.hostInputs
+      : null;
+  if (hostInputs !== null && deps.resolveHostInputs === undefined) {
+    const message = `skill "${skill.id}" requires hostInputs (${hostInputs.join(', ')}) but no host-input resolver is configured`;
+    emit('claude_error', 0, message);
+    return deps.completionMode === 'durable'
+      ? { kind: 'failed', cause: { kind: 'orchestration', message } }
+      : scheduledFailed(message);
+  }
+  const { result, target, primaryFailure } = await runSkill(job, skill, deps, now, hostInputs);
   const notice = primaryFailure === null ? null : fallbackNotice(primaryFailure, target);
 
   // 8. Handle failure — no user notification for scheduled (goes to dead letter)
@@ -201,11 +214,14 @@ async function runScriptScheduledJob(
  * the skill's fallback chain while the target tried cannot serve
  * (core/backend-fallback.ts).
  */
+type PromptSkillConfig = Extract<SkillConfig, { readonly promptTemplate: string }>;
+
 async function runSkill(
   job: ScheduledJob,
-  skill: SkillConfig & { readonly promptTemplate: string },
+  skill: PromptSkillConfig,
   deps: ScheduledDeps,
   now: Date,
+  hostInputs: readonly import('../core/types.js').HostInputName[] | null,
 ): Promise<FallbackRun> {
   const instructions = scheduledRunInstructions(
     await loadPersonality(deps.config.personalityPath),
@@ -213,10 +229,8 @@ async function runSkill(
   );
   const basePromptVariables = promptVariables(deps.config, now);
   const hostInputValues =
-    skill.hostInputs !== undefined &&
-    skill.hostInputs.length > 0 &&
-    deps.resolveHostInputs !== undefined
-      ? await deps.resolveHostInputs(skill.hostInputs, {
+    hostInputs !== null && deps.resolveHostInputs !== undefined
+      ? await deps.resolveHostInputs(hostInputs, {
           workspacePath: deps.config.workspacePath,
           now,
         })
@@ -343,7 +357,7 @@ type SkillRun = (target: AgentTarget) => Promise<AgentResult>;
  * instructions ride in the system prompt on every target, fallback included.
  */
 function skillRunner(
-  skill: SkillConfig,
+  skill: PromptSkillConfig,
   deps: ScheduledDeps,
   prompt: string,
   instructions: string,

@@ -135,8 +135,13 @@ function parsePermissions(
   named: readonly SkillAgent[],
 ): Result<SkillPermissions, string> {
   if (profile !== 'web-reader') {
+    const uniqueInputs = [...new Set(hostInputs)];
     return files === undefined
-      ? ok({ permissionProfile: profile, ...(hostAccess ? { hostAccess } : {}) })
+      ? ok({
+          permissionProfile: profile,
+          ...(hostAccess ? { hostAccess } : {}),
+          ...(uniqueInputs.length > 0 ? { hostInputs: uniqueInputs } : {}),
+        })
       : err('files: only a web-reader skill is sandboxed and takes file grants');
   }
   if (hostAccess) {
@@ -311,7 +316,6 @@ function assembleSkillConfig(
   data: z.output<typeof SkillConfigSchema>,
   filePath: string,
 ): Result<SkillConfig, string> {
-  const hostInputs = [...new Set(data.hostInputs)];
   const agent = parseSkillAgent(data.backend, data.model);
   if (!agent.ok) {
     return err(`Skill config validation failed in "${filePath}": ${agent.error}`);
@@ -328,11 +332,9 @@ function assembleSkillConfig(
   if (!body.ok) {
     return err(`Skill config validation failed in "${filePath}": ${body.error}`);
   }
-  return ok({
+  const shared = {
     ...agent.value,
-    ...permissions.value,
     ...(fallback.value !== undefined ? { fallback: fallback.value } : {}),
-    ...body.value,
     id,
     name: data.name,
     schedule: data.schedule,
@@ -341,8 +343,25 @@ function assembleSkillConfig(
     // explicit `undefined`, and an absent key is exactly what signals "inherit the default".
     ...(data.timeout !== undefined ? { timeout: data.timeout } : {}),
     environment: data.environment,
-    ...(hostInputs.length > 0 ? { hostInputs } : {}),
     dependsOn: dependsOnId,
+  };
+  if ('script' in body.value) {
+    // parseSkillBody already rejected web-reader for script skills.
+    if (permissions.value.permissionProfile === 'web-reader') {
+      return err(
+        `Skill config validation failed in "${filePath}": a script skill cannot use web-reader`,
+      );
+    }
+    return ok({
+      ...shared,
+      permissionProfile: permissions.value.permissionProfile,
+      script: body.value.script,
+    } satisfies SkillConfig);
+  }
+  return ok({
+    ...shared,
+    ...permissions.value,
+    promptTemplate: body.value.promptTemplate,
   } satisfies SkillConfig);
 }
 

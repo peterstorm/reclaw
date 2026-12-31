@@ -54,9 +54,11 @@ describe('the workspace skills', () => {
   });
 
   it('gives hostInputs only to the skills that need host-collected data', () => {
-    const declared = promptSkills
-      .filter(({ skill }) => skill.hostInputs !== undefined && skill.hostInputs.length > 0)
-      .map(({ file, skill }) => [file, skill.hostInputs] as const);
+    const declared = promptSkills.flatMap(({ file, skill }) =>
+      'hostInputs' in skill && skill.hostInputs !== undefined && skill.hostInputs.length > 0
+        ? [[file, skill.hostInputs] as const]
+        : [],
+    );
     expect(declared).toEqual([
       ['morning-briefing.yaml', ['merge-desk-list']],
       ['reclaw-evolve.yaml', ['evolve-digest']],

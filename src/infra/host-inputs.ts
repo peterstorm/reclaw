@@ -6,54 +6,34 @@
 // the prompt builder as typed variables.
 
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import {
-  type Dirent,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { match } from 'ts-pattern';
 import { errorMessage } from '../core/error-message.js';
+import { type RawTranscriptSession, buildEvolveDigest } from '../core/evolve-transcripts.js';
 import {
-  type EvolveBackend,
-  type EvolveDigest,
-  type RawTranscriptSession,
-  buildEvolveDigest,
-} from '../core/evolve-transcripts.js';
-import type { HostInputName } from '../core/types.js';
+  type HostInputContext,
+  type HostInputResolver,
+  type HostInputValues,
+  type MergeDeskListOutcome,
+  formatMergeDeskOutcome,
+} from '../core/host-inputs.js';
+import { AGY_CHAT_AGENT_NAME } from '../core/transcript-records.js';
 import { listAgyConversations } from './agy-conversations.js';
-import { mangleCwd, manglePiCwd } from './cortex-extract.js';
+import {
+  findRecentJsonlFiles,
+  resolveTranscriptDirectories,
+  writeFileAtomic,
+} from './transcript-store.js';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-export type HostInputValues = Readonly<{
-  readonly mergeDeskList?: string;
-  readonly evolveDigestPath?: string;
-}>;
-
-export type HostInputContext = Readonly<{
-  readonly workspacePath: string;
-  readonly now: Date;
-}>;
-
-export type HostInputResolver = (
-  inputs: readonly HostInputName[],
-  context: HostInputContext,
-) => Promise<HostInputValues>;
-
-export type MergeDeskListOutcome =
-  | { readonly ok: true; readonly stdout: string }
-  | { readonly ok: false; readonly detail: string };
+export type { HostInputContext, HostInputResolver, HostInputValues, MergeDeskListOutcome };
+export { formatMergeDeskOutcome };
 
 export type HostInputResolverOptions = Readonly<{
   readonly runMergeDeskList?: () => Promise<MergeDeskListOutcome>;
   readonly homeDir?: string;
+  readonly piSessionDir?: string;
   readonly agyRoot?: string;
   readonly evolveCacheDir?: string;
 }>;
@@ -62,15 +42,6 @@ export type HostInputResolverOptions = Readonly<{
 
 const MERGE_DESK_TIMEOUT_MS = 15_000;
 const MERGE_DESK_MAX_BUFFER = 4 * 1024 * 1024;
-const MAX_MERGE_DESK_DETAIL = 400;
-
-export function formatMergeDeskOutcome(result: MergeDeskListOutcome): string {
-  if (!result.ok) {
-    return `(merge-desk list failed: ${result.detail.trim().slice(0, MAX_MERGE_DESK_DETAIL)})`;
-  }
-  const trimmed = result.stdout.trim();
-  return trimmed.length > 0 ? trimmed : '(none — no open pull requests)';
-}
 
 const mergeDeskFailureDetail = (
   problem: { readonly message: string },
@@ -80,7 +51,7 @@ const mergeDeskFailureDetail = (
   const parts = [stderr, stdout, problem.message]
     .map((part) => part.trim())
     .filter((part) => part !== '');
-  // execFile's message embeds stderr; keep it only when it adds something new.
+  // Drop a later part whenever it already contains an earlier part (preferring raw stderr/stdout).
   const distinct = parts.filter(
     (part, index) => !parts.slice(0, index).some((earlier) => part.includes(earlier)),
   );
@@ -113,70 +84,14 @@ const defaultRunMergeDeskList = (): Promise<MergeDeskListOutcome> =>
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 7;
 
-const isEnoent = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
-
-type JsonlScanOptions = Readonly<{ readonly sinceMs: number; readonly recursive: boolean }>;
-
-const readDirectoryOrSkip = (directory: string): readonly Dirent[] | null => {
-  try {
-    return readdirSync(directory, { withFileTypes: true });
-  } catch (error) {
-    if (isEnoent(error)) return null;
-    console.warn(
-      `[host-inputs] transcript directory not readable, skipped: ${directory} (${errorMessage(error)})`,
-    );
-    return null;
-  }
-};
-
-const isRecentJsonlFile = (path: string, sinceMs: number): boolean => {
-  try {
-    const stats = statSync(path);
-    return stats.isFile() && stats.mtimeMs >= sinceMs;
-  } catch (error) {
-    console.warn(`[host-inputs] transcript stat failed, skipped: ${path} (${errorMessage(error)})`);
-    return false;
-  }
-};
-
-const compareDirents = (a: Dirent, b: Dirent): number =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-
-const findJsonlFiles = (directory: string, options: JsonlScanOptions): readonly string[] => {
-  const entries = readDirectoryOrSkip(directory);
-  if (entries === null) return [];
-  const files: string[] = [];
-  for (const entry of [...entries].sort(compareDirents)) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      if (options.recursive) files.push(...findJsonlFiles(path, options));
-      continue;
-    }
-    if (
-      entry.isFile() &&
-      entry.name.endsWith('.jsonl') &&
-      isRecentJsonlFile(path, options.sinceMs)
-    ) {
-      files.push(path);
-    }
-  }
-  return files;
-};
-
-const readTranscript = (
-  backend: EvolveBackend,
-  id: string,
+const readTextOrWarn = async (
   file: string,
-  agyAgentName?: string,
-): RawTranscriptSession | null => {
+  warn: (message: string) => void,
+): Promise<string | null> => {
   try {
-    const rawJsonl = readFileSync(file, 'utf8');
-    return { backend, id, file, rawJsonl, ...(agyAgentName !== undefined ? { agyAgentName } : {}) };
+    return await readFile(file, 'utf8');
   } catch (error) {
-    console.warn(
-      `[host-inputs] transcript not readable, skipped: ${file} (${errorMessage(error)})`,
-    );
+    warn(`transcript not readable, skipped: ${file} (${errorMessage(error)})`);
     return null;
   }
 };
@@ -188,44 +103,54 @@ const piSessionId = (file: string): string => {
   return separator === -1 ? name : name.slice(separator + 1);
 };
 
-const sessionsFromFiles = (
+const sessionsFromFiles = async (
   backend: 'claude' | 'pi',
   files: readonly string[],
-): readonly RawTranscriptSession[] =>
-  files.flatMap((file) => {
+  warn: (message: string) => void,
+): Promise<readonly RawTranscriptSession[]> => {
+  const sessions: RawTranscriptSession[] = [];
+  for (const file of files) {
+    const rawJsonl = await readTextOrWarn(file, warn);
+    if (rawJsonl === null) continue;
     const id = backend === 'claude' ? basename(file, '.jsonl') : piSessionId(file);
-    const session = readTranscript(backend, id, file);
-    return session === null ? [] : [session];
-  });
+    sessions.push({ backend, id, file, rawJsonl });
+  }
+  return sessions;
+};
 
-const agySessions = (options: {
-  readonly workspacePath: string;
-  readonly sinceMs: number;
-  readonly agyRoot: string;
-}): readonly RawTranscriptSession[] => {
+const agySessions = async (
+  options: {
+    readonly workspacePath: string;
+    readonly sinceMs: number;
+    readonly agyRoot: string;
+  },
+  warn: (message: string) => void,
+): Promise<readonly RawTranscriptSession[]> => {
   let conversations: ReturnType<typeof listAgyConversations>;
   try {
     conversations = listAgyConversations({
       workspacePath: options.workspacePath,
       sinceMs: options.sinceMs,
-      agentNames: ['reclaw'],
+      agentNames: [AGY_CHAT_AGENT_NAME],
       agyRoot: options.agyRoot,
     });
   } catch (error) {
-    console.warn(
-      `[host-inputs] agy conversation index not readable, skipped: ${errorMessage(error)}`,
-    );
+    warn(`agy conversation index not readable, skipped: ${errorMessage(error)}`);
     return [];
   }
-  return conversations.flatMap((conversation) => {
-    const session = readTranscript(
-      'agy',
-      conversation.conversationId,
-      conversation.transcriptPath,
-      conversation.agentName,
-    );
-    return session === null ? [] : [session];
-  });
+  const sessions: RawTranscriptSession[] = [];
+  for (const conversation of conversations) {
+    const rawJsonl = await readTextOrWarn(conversation.transcriptPath, warn);
+    if (rawJsonl === null) continue;
+    sessions.push({
+      backend: 'agy',
+      id: conversation.conversationId,
+      file: conversation.transcriptPath,
+      rawJsonl,
+      agyAgentName: conversation.agentName,
+    });
+  }
+  return sessions;
 };
 
 // ─── Evolve digest ────────────────────────────────────────────────────────────
@@ -234,42 +159,46 @@ type EvolveDigestOptions = Readonly<{
   readonly workspacePath: string;
   readonly now: Date;
   readonly homeDir: string;
+  readonly piSessionDir?: string;
   readonly agyRoot: string;
   readonly evolveCacheDir: string;
 }>;
 
-const writeDigestAtomic = (path: string, digest: EvolveDigest): void => {
-  mkdirSync(dirname(path), { recursive: true });
-  const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tempPath, JSON.stringify(digest, null, 2), { encoding: 'utf8', mode: 0o600 });
-  renameSync(tempPath, path);
-};
-
-const collectEvolveDigest = (options: EvolveDigestOptions): string => {
+const collectEvolveDigest = async (options: EvolveDigestOptions): Promise<string> => {
   const sinceMs = options.now.getTime() - WINDOW_DAYS * DAY_MS;
-  const claudeFiles = findJsonlFiles(
-    join(options.homeDir, '.claude', 'projects', mangleCwd(options.workspacePath)),
-    { sinceMs, recursive: false },
-  );
-  const piFiles = findJsonlFiles(
-    join(options.homeDir, '.pi', 'agent', 'sessions', manglePiCwd(options.workspacePath)),
-    { sinceMs, recursive: true },
-  );
-  const sessions = [
-    ...sessionsFromFiles('claude', claudeFiles),
-    ...sessionsFromFiles('pi', piFiles),
-    ...agySessions({
-      workspacePath: options.workspacePath,
-      sinceMs,
-      agyRoot: options.agyRoot,
-    }),
-  ];
-  const digest = buildEvolveDigest(sessions, {
+  const scanWarnings: string[] = [];
+  const warn = (message: string): void => {
+    console.warn(`[host-inputs] ${message}`);
+    scanWarnings.push(message);
+  };
+  const { claudeDir, piDir } = resolveTranscriptDirectories({
+    workspacePath: options.workspacePath,
+    homeDir: options.homeDir,
+    ...(options.piSessionDir !== undefined ? { piSessionDir: options.piSessionDir } : {}),
+  });
+  const [claudeFiles, piFiles] = await Promise.all([
+    findRecentJsonlFiles(claudeDir, { sinceMs, recursive: false, onWarning: warn }),
+    findRecentJsonlFiles(piDir, { sinceMs, recursive: true, onWarning: warn }),
+  ]);
+  const [claude, pi, agy] = await Promise.all([
+    sessionsFromFiles('claude', claudeFiles, warn),
+    sessionsFromFiles('pi', piFiles, warn),
+    agySessions(
+      {
+        workspacePath: options.workspacePath,
+        sinceMs,
+        agyRoot: options.agyRoot,
+      },
+      warn,
+    ),
+  ]);
+  const digest = buildEvolveDigest([...claude, ...pi, ...agy], {
     generatedAt: options.now.toISOString(),
     windowDays: WINDOW_DAYS,
+    scanWarnings,
   });
   const digestPath = join(options.evolveCacheDir, 'digest.json');
-  writeDigestAtomic(digestPath, digest);
+  await writeFileAtomic(digestPath, JSON.stringify(digest, null, 2));
   return digestPath;
 };
 
@@ -295,10 +224,11 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
         .with(
           'evolve-digest',
           async (): Promise<HostInputValues> => ({
-            evolveDigestPath: collectEvolveDigest({
+            evolveDigestPath: await collectEvolveDigest({
               workspacePath: context.workspacePath,
               now: context.now,
               homeDir,
+              ...(options.piSessionDir !== undefined ? { piSessionDir: options.piSessionDir } : {}),
               agyRoot,
               evolveCacheDir,
             }),

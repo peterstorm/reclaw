@@ -9,6 +9,7 @@ import {
   isCorrectionTurn,
   mineCorrections,
   mineToolTrigrams,
+  sampleUserTurns,
 } from './evolve-transcripts.js';
 
 const PERSONA = 'You are a personal AI assistant. Be concise.';
@@ -92,13 +93,13 @@ const agyAssistant = (
 const agySession = (
   id: string,
   records: readonly unknown[],
-  agentName?: string,
+  agentName = '',
 ): RawTranscriptSession => ({
   backend: 'agy',
   id,
   file: `${id}.jsonl`,
   rawJsonl: lines(...records),
-  ...(agentName === undefined ? {} : { agyAgentName: agentName }),
+  agyAgentName: agentName,
 });
 
 const options = { generatedAt: '2026-12-31T00:00:00Z', windowDays: 7 } as const;
@@ -341,6 +342,18 @@ describe('session-stratified sampling', () => {
     expect(second).toEqual(first);
   });
 
+  it('stratifies sampling proportionally across unbalanced sessions so small sessions survive', () => {
+    const big = claudeConversation('big', manyTurns(250));
+    const small = claudeConversation('small', manyTurns(5));
+    const all = extractUserTurns([big, small]);
+    const sampled = sampleUserTurns(all, 200);
+    expect(sampled).toHaveLength(200);
+    const bigCount = sampled.filter((turn) => turn.sid === 'big').length;
+    const smallCount = sampled.filter((turn) => turn.sid === 'small').length;
+    expect(smallCount).toBe(4);
+    expect(bigCount).toBe(196);
+  });
+
   it('keeps all turns when at most 200 exist', () => {
     const digest = buildEvolveDigest([claudeConversation('small', manyTurns(200))], options);
     expect(digest.userTurnCount).toBe(200);
@@ -460,6 +473,33 @@ describe('mineCorrections', () => {
     const corrections = mineCorrections([session], second === undefined ? [] : [second]);
     expect(corrections.map((correction) => correction.userText)).toEqual(['wrong two']);
     expect(corrections[0]?.priorAssistantText).toBe('A2');
+  });
+
+  it('matches each duplicate sampled turn at most as many times as selected', () => {
+    const session = claudeConversation('c-dup', [
+      claudeAssistant('A1', '2026-12-30T10:00:00Z'),
+      claudeUser('wrong answer', '2026-12-30T10:00:01Z'),
+      claudeAssistant('A2', '2026-12-30T10:00:02Z'),
+      claudeUser('wrong answer', '2026-12-30T10:00:01Z'),
+    ]);
+    const [first] = extractUserTurns([session]);
+    const corrections = mineCorrections([session], first === undefined ? [] : [first]);
+    expect(corrections).toHaveLength(1);
+    expect(corrections[0]?.priorAssistantText).toBe('A1');
+  });
+
+  it('ranks high-precision corrections ahead of noisy-directive matches before capping at 30', () => {
+    const records: unknown[] = [];
+    for (let index = 0; index < 32; index++) {
+      records.push(claudeAssistant(`noisy answer ${index}`, '2026-12-30T10:00:00Z'));
+      records.push(claudeUser(`no, you should change noisy ${index}`, '2026-12-30T10:00:01Z'));
+    }
+    records.push(claudeAssistant('exact answer', '2026-12-30T10:01:00Z'));
+    records.push(claudeUser('nope, use sqlite instead', '2026-12-30T10:01:01Z'));
+    const corrections = mineCorrections([claudeConversation('c-rank', records)]);
+    expect(corrections).toHaveLength(30);
+    expect(corrections[0]?.userText).toBe('nope, use sqlite instead');
+    expect(corrections[0]?.priorAssistantText).toBe('exact answer');
   });
 
   it('caps corrections at 30', () => {

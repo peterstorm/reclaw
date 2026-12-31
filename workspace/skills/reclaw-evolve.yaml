@@ -57,7 +57,8 @@ promptTemplate: |
     ],
     "trigrams": [
       { "sequence": "bash read edit", "count": 9, "sessionCount": 5 }
-    ]
+    ],
+    "scanWarnings": []
   }
   ```
 
@@ -66,8 +67,10 @@ promptTemplate: |
   Read the JSON file at `{{evolveDigestPath}}`. It is the complete result of the host's
   transcript scan — do not re-scan `~/.claude`, `~/.pi` or `~/.gemini` yourself.
 
-  If `sessionCount === 0`, emit `ALL_CLEAR` and stop — no signal to mine this week. Note the
-  `byBackend` counts so you know which backends contributed.
+  If `sessionCount === 0`, respond with exactly ALL_CLEAR — no backticks, no formatting, nothing
+  else — and stop; no signal to mine this week. Note the `byBackend` counts and any `scanWarnings`
+  so you know which backends contributed (if `scanWarnings` is non-empty, note the warning in the
+  proposal note or report it rather than silently treating an errored backend as idle).
 
   ## Step 2 — Review the user turns
 
@@ -271,8 +274,9 @@ promptTemplate: |
   - NEVER `/forget` a cortex memory. Suggest forgets in the proposal
     only.
   - If the digest reports `sessionCount === 0` (no conversational traffic
-    that week), `ALL_CLEAR`.
-  - If `corrections.length === 0` AND `trigrams.length === 0`, `ALL_CLEAR`.
+    that week), respond with bare ALL_CLEAR (no backticks or formatting).
+  - If `corrections.length === 0` AND `trigrams.length === 0`, respond with bare ALL_CLEAR
+    (no backticks or formatting).
   - Cap total runtime: the digest already samples user turns down to 200
     (`sampledUserTurnCount`) and caps corrections and trigrams at 30 each.
     Work from the digest instead of re-mining raw transcripts, and don't blow timeout.

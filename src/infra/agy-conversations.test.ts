@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   listAgyConversations,
   matchesWorkspaceUri,
@@ -219,5 +219,27 @@ describe('listAgyConversations', () => {
         (r) => r.conversationId,
       ),
     ).toEqual(['encoded']);
+  });
+
+  it('rejects path-traversal conversation ids and warns when malformed rows are skipped', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const db = createIndex();
+    const matchingUris = JSON.stringify([`file://${workspace}`]);
+    insert(db, { id: '../escape', uris: matchingUris, agent: 'reclaw', modified: recent });
+    insert(db, { id: 'bad-uris', uris: 'not json', agent: 'reclaw', modified: recent });
+    insert(db, { id: 'bad-time', uris: matchingUris, agent: 'reclaw', modified: 'not a time' });
+    insert(db, { id: 'valid', uris: matchingUris, agent: 'reclaw', modified: recent });
+    db.close();
+    addTranscript('valid');
+
+    try {
+      const results = listAgyConversations({ workspacePath: workspace, sinceMs, agyRoot });
+      expect(results.map((r) => r.conversationId)).toEqual(['valid']);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('schema=1, workspace_uris=1, timestamp=1'),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

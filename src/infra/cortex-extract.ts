@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord } from '../core/is-record.js';
+import { isMissingPath } from './transcript-store.js';
 
 // ─── Pure functions ──────────────────────────────────────────────────────────
 
@@ -54,10 +55,6 @@ export function matchPiTranscriptFilename(
   if (filename === undefined) return { kind: 'missing' };
   if (remaining.length === 0) return { kind: 'found', filename };
   return { kind: 'ambiguous', filenames: matches };
-}
-
-function isMissingPath(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
 }
 
 /**
@@ -181,7 +178,7 @@ function resolveLiveCortexRoot(home: string): string | null {
 
 /**
  * Resolve a cortex hook script under its live checkout first, then Claude's
- * frozen cache copy (which only serves as a fallback when the checkout is gone).
+ * frozen cache copy (used when the live checkout is absent or lacks the script).
  * Returns null if neither root has the script.
  */
 function resolveCortexScript(segments: readonly string[], home: string): string | null {

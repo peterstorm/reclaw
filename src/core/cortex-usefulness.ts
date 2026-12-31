@@ -5,10 +5,18 @@
 // reads the transcripts and stores, bumps the matched rows, and persists the tracker.
 
 import { z } from 'zod';
-import { type UnknownRecord, isRecord } from './is-record.js';
-import { assertNever } from './types.js';
+import type { UnknownRecord } from './is-record.js';
+import {
+  extractAssistantText,
+  parseJsonRecord,
+  recordField,
+  stringField,
+} from './transcript-records.js';
+import { AGENT_BACKEND_NAMES, type AgentBackendName, assertNever } from './types.js';
 
-export type TranscriptBackend = 'claude' | 'pi' | 'agy';
+export type TranscriptBackend = AgentBackendName;
+
+export { extractAssistantText };
 
 /** Calibrated 2026-05-07: catches ~1% of surfaced memories as used, mostly genuine. */
 export const RECALL_OVERLAP_THRESHOLD = 0.1;
@@ -19,30 +27,6 @@ export const DIVERGENCE_ALERT_STREAK = 3;
 export const ACCESS_BUMP = 2;
 
 // ─── Envelope readers ─────────────────────────────────────────────────────────
-
-const stringField = (record: UnknownRecord, key: string): string | null => {
-  const value = record[key];
-  return typeof value === 'string' ? value : null;
-};
-
-const recordField = (record: UnknownRecord, key: string): UnknownRecord | null => {
-  const value = record[key];
-  return isRecord(value) ? value : null;
-};
-
-const messageText = (message: UnknownRecord): string => {
-  const content = message.content;
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  const blocks: readonly unknown[] = content;
-  return blocks
-    .flatMap((block) => {
-      if (!isRecord(block)) return [];
-      const text = stringField(block, 'text');
-      return text === null ? [] : [text];
-    })
-    .join(' ');
-};
 
 /** The recall text of an envelope for `backend`, or null when the record is not one. */
 export function extractRecallContent(
@@ -62,33 +46,6 @@ export function extractRecallContent(
     }
     case 'agy': {
       if (record.source !== 'SYSTEM_SDK' || record.type !== 'SYSTEM_MESSAGE') return null;
-      return stringField(record, 'content') ?? '';
-    }
-    default:
-      return assertNever(backend);
-  }
-}
-
-/** The assistant's plain text for `backend`, or null when the record is not an assistant turn. */
-export function extractAssistantText(
-  backend: TranscriptBackend,
-  record: UnknownRecord,
-): string | null {
-  switch (backend) {
-    case 'claude': {
-      if (record.type !== 'assistant') return null;
-      const message = recordField(record, 'message');
-      return message === null ? null : messageText(message);
-    }
-    case 'pi': {
-      if (record.type !== 'message') return null;
-      const message = recordField(record, 'message');
-      if (message === null || message.role !== 'assistant') return null;
-      return messageText(message);
-    }
-    case 'agy': {
-      if (record.type !== 'PLANNER_RESPONSE') return null;
-      // Empty when the response is tool-only, so the caller skips it without clearing the recall.
       return stringField(record, 'content') ?? '';
     }
     default:
@@ -215,17 +172,6 @@ export type TranscriptAnalysis = Readonly<{
   useful: readonly UsefulSummary[];
 }>;
 
-const parseJsonRecord = (line: string): UnknownRecord | null => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    // unread-failure: one malformed JSONL line is skipped; the rest of the transcript is scanned.
-    return null;
-  }
-  return isRecord(parsed) ? parsed : null;
-};
-
 const scanText = (
   backend: TranscriptBackend,
   raw: string,
@@ -254,9 +200,9 @@ const scanText = (
     if (currentRecall === null) continue;
     const text = extractAssistantText(backend, record);
     if (text === null) continue;
-    // Skip tool-only / empty assistant turns but DON'T clear currentRecall —
+    // Skip tool-only / whitespace-only assistant turns but DON'T clear currentRecall —
     // attribute the recall to the next turn that actually has text.
-    if (text === '') continue;
+    if (text.trim() === '') continue;
 
     const assistantTokens = tokenize(text);
     for (const summary of currentRecall) {
@@ -317,7 +263,7 @@ export function analyzeTranscripts(
 // ─── Summary lookup ───────────────────────────────────────────────────────────
 
 export type MemoryStoreSnapshot = Readonly<{
-  /** The database file the snapshot was read from; pairs name it so Step 3 bumps there. */
+  /** The database file the snapshot was read from; MatchedMemory entries carry it so bumpMatchedMemories updates the right store. */
   db: string;
   /** Active memories of the store, keyed by their exact stored summary. */
   byExact: ReadonlyMap<string, string>;
@@ -395,17 +341,21 @@ const EMPTY_DIVERGENCE: DivergenceState = {
   dead_backends: [],
 };
 
-const backendSchema = z.enum(['claude', 'pi', 'agy']);
+const backendSchema = z.enum(AGENT_BACKEND_NAMES);
 
-const divergenceStateSchema = z.object({
-  streak: z.number().int().nonnegative().default(0),
-  last_divergence_date: z.string().nullable().default(null),
-  last_match_date: z.string().nullable().default(null),
-  recall_dead_streak: z.number().int().nonnegative().default(0),
-  last_recall_dead_date: z.string().nullable().default(null),
-  last_recall_date: z.string().nullable().default(null),
-  dead_backends: z.array(backendSchema).default([]),
-});
+const divergenceStateSchema = z
+  .object({
+    streak: z.number().int().nonnegative().default(0),
+    last_divergence_date: z.string().nullable().default(null),
+    last_match_date: z.string().nullable().default(null),
+    recall_dead_streak: z.number().int().nonnegative().default(0),
+    last_recall_dead_date: z.string().nullable().default(null),
+    last_recall_date: z.string().nullable().default(null),
+    dead_backends: z.array(backendSchema).default([]),
+  })
+  .refine((d) => (d.recall_dead_streak === 0) === (d.dead_backends.length === 0), {
+    message: 'recall_dead_streak and dead_backends must agree on whether a backend is dead',
+  });
 
 export function parseDivergenceState(raw: string | undefined): DivergenceState | null {
   if (raw === undefined) return null;
