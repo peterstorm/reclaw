@@ -48,7 +48,7 @@ Reclaw is a single Bun process (`bun src/main.ts`) running as a systemd `--user`
 5. **Skill watcher** — `chokidar` on `workspace/skills/*.yaml` → emits a `SkillRegistry` (`src/infra/skill-watcher.ts`).
 6. **Cron scheduler** — reconciles registry → arms `setTimeout` per skill cron, enqueues a `ScheduledJob` when fired (`src/orchestration/scheduler.ts`).
 7. **Workers** — one BullMQ `Worker` per queue, all `concurrency: 1`, each wrapping a typed handler.
-8. **Fugue reviews** — when configured, asks a Fugue host every five seconds which reviews wait, shows them with Approve and Reject, and sends the decision back (`src/orchestration/fugue-reviews.ts`).
+8. **Fugue reviews** — when configured, asks a Fugue host every five seconds which reviews wait, shows them with Approve and Reject, and sends the decision back. Reject asks why, and a reply to a review rejects it for that reason (`src/orchestration/fugue-reviews.ts`).
 9. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
 
 Two design rules to keep in mind:
@@ -423,7 +423,7 @@ redis-cli -p 6381 get "reclaw:nblm-quota:$(date -u +%Y-%m-%d)"
 
 ### Shown Fugue reviews — `reclaw:fugue-reviews`
 
-A hash with one entry for each Fugue review in the chat, by the token its buttons carry: which run and gate, the text, the messages, and what was decided. An entry is written before the first message is sent and removed when the run has ended, so a restart does not forget a review (ADR 0027).
+A hash with one entry for each Fugue review in the chat, by the token its buttons carry: which run and gate, the text, the messages, the questions why it is rejected, and what was decided. An entry is written before the first message is sent and removed when the run has ended, so a restart does not forget a review (ADRs 0027, 0031).
 
 ### Key reference (everything reclaw writes to Redis)
 
@@ -713,7 +713,7 @@ src/
   orchestration/              # glue between infra + core
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
-    fugue-reviews.ts          # shows Fugue's open reviews, sends decisions, follows the runs (ADR 0027)
+    fugue-reviews.ts          # shows Fugue's open reviews, sends decisions, follows the runs (ADRs 0027, 0031)
     polling.ts                # one thing over and over, without overlap, until stopped
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)

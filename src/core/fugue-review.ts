@@ -103,7 +103,10 @@ export const describeFugueFailure = (failure: FugueFailure): string =>
     .with({ kind: 'refused' }, ({ status, detail }) => `Fugue answered ${status}: ${detail}`)
     .exhaustive();
 
-export type Decision = 'approve' | 'reject';
+export type Decision =
+  | { readonly kind: 'approve' }
+  /** `reason`: what the user wrote; null when they did not say. */
+  | { readonly kind: 'reject'; readonly reason: string | null };
 
 /** Fugue, as the holder of one team's token reaches it. */
 export type Fugue = {
@@ -135,14 +138,18 @@ export function reviewTokenFrom(random: string): ReviewToken {
   return reviewTokenSchema.parse(random);
 }
 
-export type ReviewAction = Decision | 'show';
+const reviewActionSchema = z.enum([
+  'approve',
+  /** Asks why, and decides nothing. */
+  'reject',
+  /** Rejects without a reason. A button of its own, so that a second tap on Reject does not do it. */
+  'just-reject',
+  'show',
+]);
+export type ReviewAction = z.infer<typeof reviewActionSchema>;
 export type ReviewPress = { readonly action: ReviewAction; readonly token: ReviewToken };
 
-const pressSchema = z.tuple([
-  z.literal('fugue'),
-  z.enum(['approve', 'reject', 'show']),
-  reviewTokenSchema,
-]);
+const pressSchema = z.tuple([z.literal('fugue'), reviewActionSchema, reviewTokenSchema]);
 
 export const reviewCallbackData = (action: ReviewAction, token: ReviewToken): string =>
   `fugue:${action}:${token}`;
@@ -154,7 +161,44 @@ export function parseReviewPress(data: string): ReviewPress | null {
   return parsed.success ? { action: parsed.data[1], token: parsed.data[2] } : null;
 }
 
+// ─── A reply ──────────────────────────────────────────────────────────────────
+
+/** What the first press of Reject in a chat sends. */
+export const WHY_QUESTION =
+  'What has to change? Write it here: that rejects the review. Whoever can read the run in Fugue can read it.\n' +
+  'To reject it without a reason, press ❌ Just reject on the review.';
+
+type ReplyMeaning =
+  /** A command to reclaw, whatever it replies to. */
+  | { readonly kind: 'command' }
+  /** Taken for a reason it would do the opposite of what was meant, and words never approve. */
+  | { readonly kind: 'yes' }
+  | { readonly kind: 'reject'; readonly reason: string };
+
+/** A text of these words alone says yes. */
+export const YES_WORDS: ReadonlySet<string> = new Set([
+  ...['yes', 'y', 'yep', 'yeah', 'ja', 'ok', 'okay', 'sure', 'fine', 'go', 'ahead', 'do', 'it'],
+  ...['approve', 'approved', 'merge', 'ship', 'lgtm', 'looks', 'good', 'please', '👍', '✅'],
+]);
+
+/** What a text means that replies to a review, or to the question why it is rejected. */
+export function replyMeaning(said: string): ReplyMeaning {
+  const reason = said.trim();
+  if (reason.startsWith('/')) return { kind: 'command' };
+  const words = reason
+    .toLowerCase()
+    // A skin tone, and the mark that asks for the coloured form of a sign.
+    .replace(/\p{Emoji_Modifier}|\uFE0F/gu, '')
+    .replace(/\p{Extended_Pictographic}/gu, ' $& ')
+    .split(/[\s.,!]+/)
+    .filter((word) => word !== '');
+  const isYes = words.length > 0 && words.every((word) => YES_WORDS.has(word));
+  return isYes ? { kind: 'yes' } : { kind: 'reject', reason };
+}
+
 // ─── The shown review ─────────────────────────────────────────────────────────
+
+const placeSchema = z.object({ chatId: z.number().int(), messageId: z.number().int() }).readonly();
 
 const decidedPhaseSchema = z.enum(['approved', 'rejected', 'decided']);
 /** `approved` and `rejected`: with a button here. `decided`: somehow else, and reclaw does not know which way. */
@@ -188,6 +232,10 @@ const shownReviewSchema = z
         z.object({ chatId: z.number().int(), messageId: z.number().int().nullable() }).readonly(),
       )
       .readonly(),
+    /** Where it was asked why the review is rejected. One stored before there were such questions has none. */
+    questions: z.array(placeSchema).readonly().default([]),
+    /** The messages that “Show all” sent. One stored before they were kept has none. */
+    outputs: z.array(placeSchema).readonly().default([]),
     /** The chats that were already told that the run failed. */
     alarmed: z.array(z.number().int()).readonly(),
   })
@@ -203,6 +251,51 @@ export function parseShownReview(raw: unknown): ShownReview | null {
   const parsed = shownReviewSchema.safeParse(raw);
   // unread-failure: `all` of the store reports and drops it, and to `find` it is not there
   return parsed.success ? parsed.data : null;
+}
+
+/** Whether it was asked in this chat why the review is rejected. */
+export const isAskedIn = ({ questions }: Pick<ShownReview, 'questions'>, chatId: number): boolean =>
+  questions.some((question) => question.chatId === chatId);
+
+/** Whether the message shows the review or its output, or asks why it is rejected. */
+const isAbout = (
+  { messages, questions, outputs }: ShownReview,
+  chatId: number,
+  messageId: number,
+): boolean =>
+  [...messages, ...questions, ...outputs].some(
+    (one) => one.chatId === chatId && one.messageId === messageId,
+  );
+
+const REVIEW_TITLE = '📋 Review: ';
+
+/** Whether the text is that of a review, with or without a status above it, or of the question about one. */
+const isFromHere = (text: string | undefined): boolean =>
+  text !== undefined &&
+  (text === WHY_QUESTION || text.startsWith(REVIEW_TITLE) || text.includes(`\n\n${REVIEW_TITLE}`));
+
+export type ReplyPlan =
+  /** A command, or a reply to something else: for the agents. */
+  | { readonly kind: 'pass-on' }
+  /** It is about a review of which nothing is stored any more. */
+  | { readonly kind: 'forgotten' }
+  | { readonly kind: 'over' }
+  | { readonly kind: 'yes' }
+  | { readonly kind: 'reject'; readonly token: ReviewToken; readonly reason: string };
+
+/** What to do about a text that replies to the message `to`. A late reason is not passed on: an agent would take it for an order. */
+export function planReply(
+  shown: readonly ShownReview[],
+  chatId: number,
+  to: { readonly messageId: number; readonly text: string | undefined },
+  said: string,
+): ReplyPlan {
+  const meaning = replyMeaning(said);
+  if (meaning.kind === 'command') return { kind: 'pass-on' };
+  const review = shown.find((one) => isAbout(one, chatId, to.messageId));
+  if (review === undefined) return { kind: isFromHere(to.text) ? 'forgotten' : 'pass-on' };
+  if (review.state.phase !== 'waiting') return { kind: 'over' };
+  return meaning.kind === 'yes' ? meaning : { ...meaning, token: review.token };
 }
 
 /** Where the shown reviews are kept, so a restart does not forget one. */
@@ -248,7 +341,7 @@ export function reviewText(
     timeStyle: 'short',
   }).format(openUntil);
   const about = [
-    `📋 Review: ${cut(review.dagId, MAX_NAME_LENGTH)}`,
+    `${REVIEW_TITLE}${cut(review.dagId, MAX_NAME_LENGTH)}`,
     cut(review.prompt, MAX_PROMPT_LENGTH),
     '',
     `The next step acts as: ${cut(review.actsAs, MAX_NAME_LENGTH)}`,

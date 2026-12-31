@@ -11,6 +11,7 @@ import {
   makeAgentSessionId,
   makeJobId,
 } from '../core/types.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
 import { type DeliveryDeps, handleDeliveryJob } from './delivery-handler.js';
@@ -34,19 +35,8 @@ function unusedSessionStore(): SessionStore {
   };
 }
 
-function telegram(overrides: Partial<TelegramAdapter> = {}): TelegramAdapter {
-  return {
-    start: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn().mockResolvedValue(undefined),
-    sendMessage: vi.fn().mockResolvedValue(1),
-    editMessage: vi.fn().mockResolvedValue(undefined),
-    sendChunkedMessage: vi.fn().mockResolvedValue([]),
-    onMessage: vi.fn(),
-    onStopPressed: vi.fn(),
-    onButtonPressed: vi.fn(),
-    ...overrides,
-  };
-}
+const telegram = (overrides: Partial<TelegramAdapter> = {}): TelegramAdapter =>
+  fakeTelegram({ sendChunkedMessage: vi.fn().mockResolvedValue([]), ...overrides });
 
 function deps(overrides: Partial<DeliveryDeps> = {}): DeliveryDeps {
   return {

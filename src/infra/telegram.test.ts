@@ -392,6 +392,25 @@ describe('onButtonPressed handler', () => {
   });
 });
 
+describe('onReply handler', () => {
+  it('gets a reply before the message handler does, and answers it', async () => {
+    const adapter = makeAdapter();
+    const handler = vi.fn();
+    const takeReply = vi.fn().mockResolvedValue('Taken.');
+    adapter.onMessage(handler);
+    adapter.onReply(takeReply);
+    await capturedHandlers['message:text']?.({
+      from: { id: 123456 },
+      chat: { id: 7 },
+      update: { update_id: 1 },
+      message: { text: 'because', reply_to_message: { message_id: 42, text: 'Why?' } },
+    });
+    expect(takeReply).toHaveBeenCalledWith(7, { messageId: 42, text: 'Why?' }, 'because');
+    expect(mockSendMessage).toHaveBeenCalledWith(7, 'Taken.', expect.anything());
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
 describe('sendChunkedMessage (FR-013)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

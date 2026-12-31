@@ -8,7 +8,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { type ShownReview, fugueAccessSchema } from './core/fugue-review.js';
+import { type ShownReview, WHY_QUESTION, fugueAccessSchema } from './core/fugue-review.js';
 import { type ClaudeModel, NO_FALLBACK } from './core/model-selection.js';
 import { makeResearchJobData } from './core/research-types.js';
 import { parseSkillConfig } from './core/skill-config.js';
@@ -42,6 +42,7 @@ import type {
 } from './infra/telegram.js';
 import { type BootstrapDeps, bootstrap } from './main.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
+import { NOT_KNOWN } from './orchestration/fugue-reviews.js';
 import type { ResearchJobLike, handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
 import type { createWorkers } from './orchestration/worker.js';
@@ -164,6 +165,7 @@ function makeMockTelegram() {
     sendChunkedMessage: vi.fn().mockResolvedValue([1000]),
     onStopPressed: vi.fn(),
     onButtonPressed: vi.fn(),
+    onReply: vi.fn(),
     onMessage: vi.fn(
       (
         handler: (msg: TelegramIncomingMessage) => Promise<TelegramIncomingDisposition | undefined>,
@@ -847,6 +849,9 @@ describe('bootstrap', () => {
         ([, , options]) => options?.buttons ?? [],
       );
       const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
+      const [reply] = mockTelegram.onReply.mock.calls[0] ?? [];
+      const lost = { messageId: -1, text: WHY_QUESTION };
+      expect(await reply?.(AUTHORIZED_USER_ID, lost, 'no')).toBe(NOT_KNOWN);
       expect(await press?.(AUTHORIZED_USER_ID, buttons[0]?.callbackData)).toBe('Approved.');
       expect(fetched).toHaveBeenLastCalledWith(
         'https://fugue.example/runs/run-1/approve',
@@ -864,6 +869,7 @@ describe('bootstrap', () => {
     it('is off without a Fugue host', async () => {
       await bootstrap(makeDeps());
       expect(mockTelegram.onButtonPressed).not.toHaveBeenCalled();
+      expect(mockTelegram.onReply).not.toHaveBeenCalled();
     });
   });
 

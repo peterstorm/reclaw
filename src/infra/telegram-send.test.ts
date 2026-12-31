@@ -233,6 +233,28 @@ describe('createTelegramSender — inline buttons', () => {
   });
 });
 
+describe('createTelegramSender — questions', () => {
+  const placeholder = 'What has to change';
+  const markup = { force_reply: true, input_field_placeholder: placeholder };
+
+  it('asks for a reply, and shows what it is about even when that was deleted', async () => {
+    const { api, sendMessage } = fakeApi();
+    sendMessage.mockResolvedValue({ message_id: 3 });
+    const sender = createTelegramSender(api);
+
+    await sender.sendMessage(5, 'Why?', { plain: true, asks: { about: 42, placeholder } });
+    await sender.sendMessage(5, 'Why?', { plain: true, asks: { about: null, placeholder } });
+
+    expect(sendMessage.mock.calls.map((call) => call[2])).toEqual([
+      {
+        reply_markup: markup,
+        reply_parameters: { message_id: 42, allow_sending_without_reply: true },
+      },
+      { reply_markup: markup },
+    ]);
+  });
+});
+
 describe('isRefusedByTelegram', () => {
   it('is only what trying again cannot change', () => {
     const answered = (error_code: number) => Object.assign(new Error('x'), { error_code });

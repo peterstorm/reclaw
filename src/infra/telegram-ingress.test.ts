@@ -43,6 +43,7 @@ function makeIngress(attachmentDir = '/tmp/reclaw-ingress-unused') {
     sendMessage,
     stopTurn: vi.fn(),
     pressButton: vi.fn(),
+    takeReply: vi.fn(),
   };
   return { deps, lifecycle, sendMessage, files };
 }
@@ -226,6 +227,73 @@ describe('receiveText', () => {
     await expect(receiveText(deps, textUpdate(999999))).resolves.toBeUndefined();
 
     expect(lifecycle.hasFailed()).toBe(false);
+  });
+
+  describe('a reply', () => {
+    const replyUpdate = (userId = AUTHORIZED): TextUpdate => ({
+      ...textUpdate(userId),
+      message: {
+        text: 'The title is wrong',
+        reply_to_message: { message_id: 42, text: 'Merge this?', from: { id: 1, is_bot: true } },
+      },
+    });
+    const replying = (answer: string | undefined | Error) => {
+      const ingress = makeIngress();
+      const handler = vi.fn<IncomingHandler>();
+      ingress.lifecycle.setHandler(handler);
+      const takeReply = vi.fn<IngressDeps['takeReply']>(async () => {
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      return { ...ingress, handler, takeReply, deps: { ...ingress.deps, takeReply } };
+    };
+
+    it('that is taken is answered, and does not reach the handler', async () => {
+      const { deps, handler, takeReply, sendMessage } = replying('Rejected.');
+      await receiveText(deps, replyUpdate());
+      const to = { messageId: 42, text: 'Merge this?' };
+      expect(takeReply).toHaveBeenCalledExactlyOnceWith(CHAT, to, 'The title is wrong');
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith(CHAT, 'Rejected.');
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('that is not taken reaches the handler with what it replies to', async () => {
+      const { deps, handler, sendMessage } = replying(undefined);
+      await receiveText(deps, replyUpdate());
+      expect(handler).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          text: 'The title is wrong',
+          replyContext: expect.objectContaining({ messageId: 42, text: 'Merge this?' }),
+        }),
+      );
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('of an unauthorized user is offered to nobody', async () => {
+      const { deps, takeReply } = replying('Rejected.');
+      await receiveText(deps, replyUpdate(999999));
+      expect(takeReply).not.toHaveBeenCalled();
+    });
+
+    it('whose answer cannot be sent is done all the same', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { deps, handler, lifecycle, sendMessage } = replying('Rejected.');
+      sendMessage.mockRejectedValue(new Error('network'));
+      await receiveText(deps, replyUpdate());
+      expect(handler).not.toHaveBeenCalled();
+      expect(lifecycle.hasFailed()).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/in chat \d+ was not sent \(“Rejected\.”\)/),
+        'network',
+      );
+    });
+
+    it('that nobody could look up stays unacknowledged, and is no message for the handler', async () => {
+      const { deps, handler, lifecycle } = replying(new Error('no Redis'));
+      await expect(receiveText(deps, replyUpdate())).rejects.toThrow('no Redis');
+      expect(handler).not.toHaveBeenCalled();
+      expect(lifecycle.hasFailed()).toBe(true);
+    });
   });
 
   it('fails closed when no handler is registered', async () => {

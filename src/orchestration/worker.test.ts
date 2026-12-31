@@ -24,6 +24,7 @@ import type {
   TelegramUserId,
 } from '../core/types.js';
 import { makeAgentSessionId, makeRecurringReminderJob } from '../core/types.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { AppConfig } from '../infra/config.js';
 import type { SessionStore } from '../infra/session-store.js';
 import { DEFAULT_ATTACHMENT_DIR, type TelegramAdapter } from '../infra/telegram.js';
@@ -200,16 +201,10 @@ describe('createWorkers', () => {
     podcastHandler = vi
       .fn()
       .mockResolvedValue({ ok: true, response: 'podcast response' } as JobResult);
-    mockTelegram = {
-      start: vi.fn().mockResolvedValue(undefined),
-      stop: vi.fn().mockResolvedValue(undefined),
+    mockTelegram = fakeTelegram({
       sendMessage: vi.fn().mockResolvedValue(undefined),
-      editMessage: vi.fn().mockResolvedValue(undefined),
       sendChunkedMessage: vi.fn().mockResolvedValue(undefined),
-      onMessage: vi.fn(),
-      onStopPressed: vi.fn(),
-      onButtonPressed: vi.fn(),
-    };
+    });
     mockSessionStore = {
       getCurrent: vi.fn().mockResolvedValue({
         schemaVersion: 1,

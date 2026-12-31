@@ -5,13 +5,17 @@ import {
   type Review,
   type RunState,
   type ShownReview,
+  WHY_QUESTION,
+  YES_WORDS,
   decidedText,
   fugueAccessSchema,
   outputText,
   parseReviewPress,
   parseShownReview,
+  planReply,
   planRound,
   progressOf,
+  replyMeaning,
   reviewCallbackData,
   reviewText,
   reviewTokenFrom,
@@ -20,6 +24,7 @@ import {
 } from './fugue-review.js';
 
 const TOKEN = reviewTokenFrom('AAAAbbbbCCCC-_12');
+const OTHER = reviewTokenFrom('AAAAbbbbCCCC-_34');
 const review = (over: Partial<Review> = {}): Review => ({
   runId: 'run-1',
   dagId: 'newsletter',
@@ -49,6 +54,8 @@ const shownReview = (over: Partial<ShownReview> = {}): ShownReview => ({
   whole: true,
   state: WAITING,
   messages: [],
+  questions: [],
+  outputs: [],
   alarmed: [],
   ...over,
 });
@@ -162,7 +169,7 @@ describe('the message of a review', () => {
 
 describe('the buttons', () => {
   it('fit in 64 bytes and come back as what they were', () => {
-    for (const action of ['approve', 'reject', 'show'] as const) {
+    for (const action of ['approve', 'reject', 'just-reject', 'show'] as const) {
       const data = reviewCallbackData(action, TOKEN);
       expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
       expect(parseReviewPress(data)).toEqual({ action, token: TOKEN });
@@ -177,6 +184,95 @@ describe('the buttons', () => {
   });
 });
 
+describe('what a reply means', () => {
+  it.each([
+    ...[
+      'yes',
+      'Yes!',
+      ' OK. ',
+      'go  ahead',
+      'LGTM',
+      '👍',
+      '👍🏽',
+      '👍👍',
+      'ok👍',
+      '\u{1F44D}\uFE0F',
+      '✅\uFE0F',
+    ],
+    ...['Ja', 'Yes, merge it', 'ship it!', 'Looks good. Approved', 'ok please do it'],
+  ])('%j is no reason to reject', (said) => {
+    expect(replyMeaning(said)).toEqual({ kind: 'yes' });
+  });
+
+  it('is a yes as long as every word says so', () => {
+    const yes = fc.array(fc.constantFrom(...YES_WORDS), { minLength: 1 });
+    fc.assert(
+      fc.property(yes, fc.constantFrom(' ', ', ', '! ', '\n'), (words, between) => {
+        expect(replyMeaning(words.join(between))).toEqual({ kind: 'yes' });
+        expect(replyMeaning([...words, 'but'].join(between)).kind).toBe('reject');
+      }),
+    );
+  });
+
+  it.each(['/stop', ' /new'])('%j is a command', (said) => {
+    expect(replyMeaning(said)).toEqual({ kind: 'command' });
+  });
+
+  it.each(['no', '👎', 'drop it', 'ok, but the title is wrong', 'yes and no', '.'])(
+    '%j rejects, in those words',
+    (said) => {
+      expect(replyMeaning(said)).toEqual({ kind: 'reject', reason: said });
+    },
+  );
+
+  it('loses nothing of a reason but the space around it', () => {
+    fc.assert(
+      fc.property(fc.string({ unit: 'grapheme', minLength: 1 }), (said) => {
+        const meaning = replyMeaning(said);
+        if (meaning.kind === 'reject') expect(meaning.reason).toBe(said.trim());
+      }),
+    );
+  });
+});
+
+describe('what to do about a reply', () => {
+  const shown = shownReview({
+    messages: [
+      { chatId: 1, messageId: 10 },
+      { chatId: 2, messageId: null },
+    ],
+    questions: [{ chatId: 1, messageId: 12 }],
+    outputs: [{ chatId: 1, messageId: 13 }],
+  });
+  const plan = (messageId: number, said = 'too long', about = shown, chatId = 1) =>
+    planReply([shownReview({ token: OTHER }), about], chatId, { messageId, text: 'x' }, said);
+
+  it('rejects the review that the message shows, asks about, or has the output of', () => {
+    const reject = { kind: 'reject', token: TOKEN, reason: 'too long' };
+    for (const id of [10, 12, 13]) expect(plan(id)).toEqual(reject);
+    for (const id of [10, 11, 12, 13]) {
+      expect(plan(id, 'too long', shown, 2)).toEqual({ kind: 'pass-on' });
+    }
+    expect(plan(11)).toEqual({ kind: 'pass-on' });
+  });
+
+  it('decides nothing after a yes, a command, or a decision', () => {
+    expect(plan(10, 'ok')).toEqual({ kind: 'yes' });
+    expect(plan(10, '/stop')).toEqual({ kind: 'pass-on' });
+    const over = shownReview({ ...shown, state: decided('approved', null) });
+    for (const said of ['too long', 'ok']) expect(plan(10, said, over)).toEqual({ kind: 'over' });
+  });
+
+  it('knows its own messages by their text when nothing is stored about them any more', () => {
+    const { text } = reviewText(review(), 0, 'UTC');
+    const ended = decidedText('❌ The run failed: one\n\ntwo', { text });
+    const to = (its: string | undefined) => planReply([], 1, { messageId: 10, text: its }, 'late');
+    for (const own of [text, ended, WHY_QUESTION]) expect(to(own)).toEqual({ kind: 'forgotten' });
+    for (const other of ['Good morning', undefined]) expect(to(other)).toEqual({ kind: 'pass-on' });
+    expect(planReply([], 1, { messageId: 10, text }, '/stop')).toEqual({ kind: 'pass-on' });
+  });
+});
+
 describe('a stored review', () => {
   it('comes back as it was stored', () => {
     const messageId = fc.option(fc.nat());
@@ -187,6 +283,8 @@ describe('a stored review', () => {
           state,
           whole: fc.boolean(),
           messages: fc.array(fc.record({ chatId: fc.integer(), messageId })),
+          questions: fc.array(fc.record({ chatId: fc.integer(), messageId: fc.nat() })),
+          outputs: fc.array(fc.record({ chatId: fc.integer(), messageId: fc.nat() })),
           alarmed: fc.array(fc.integer()),
         }),
         (over) => {
@@ -195,6 +293,11 @@ describe('a stored review', () => {
         },
       ),
     );
+  });
+
+  it('is read when it was stored before a question was asked about one', () => {
+    const { questions, outputs, ...before } = shownReview();
+    expect(parseShownReview(before)).toEqual({ ...before, questions: [], outputs: [] });
   });
 
   it('is nothing when it is damaged', () => {

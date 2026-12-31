@@ -15,6 +15,7 @@ import {
 } from '../core/turn-stop.js';
 import type { ChatJob, ConversationGeneration, ConversationRevision } from '../core/types.js';
 import { makeAppConfig } from '../infra/__fixtures__/app-config.js';
+import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { AgentOptions, AgentResult, OnStreamChunk } from '../infra/agent-backends/index.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { SendOptions, TelegramAdapter } from '../infra/telegram.js';
@@ -61,14 +62,10 @@ const sessionStore = (): SessionStore => ({
 
 const telegram = () =>
   ({
-    start: vi.fn(),
-    stop: vi.fn(),
+    ...fakeTelegram(),
     sendMessage: vi.fn<TelegramAdapter['sendMessage']>().mockResolvedValue(STATUS_ID),
     editMessage: vi.fn<TelegramAdapter['editMessage']>().mockResolvedValue(undefined),
     sendChunkedMessage: vi.fn().mockResolvedValue([STATUS_ID]),
-    onMessage: vi.fn(),
-    onStopPressed: vi.fn(),
-    onButtonPressed: vi.fn(),
   }) satisfies TelegramAdapter;
 
 type FakeTelegram = ReturnType<typeof telegram>;
