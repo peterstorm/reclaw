@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { primaryTarget } from '../core/backend-fallback.js';
 import { parseSkillConfig } from '../core/skill-config.js';
+import { AGENT_BACKEND_NAMES } from '../core/types.js';
 
 // The real skill files, parsed as the runtime parses them. A scheduled skill with no fallback on
 // another backend fails its whole job when the one it runs on is down: on 2026-11-26 the learn
@@ -62,7 +63,7 @@ describe('the workspace skills', () => {
 
   it.each(
     scheduledPromptSkills.flatMap(({ file, skill }) =>
-      (['claude', 'pi'] as const).map((serviceBackend) => [file, serviceBackend, skill] as const),
+      AGENT_BACKEND_NAMES.map((serviceBackend) => [file, serviceBackend, skill] as const),
     ),
   )('%s has another backend to rerun on under AGENT_BACKEND=%s', (_file, serviceBackend, skill) => {
     const primary = primaryTarget(skill, serviceBackend);

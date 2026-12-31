@@ -1,0 +1,350 @@
+/**
+ * Antigravity CLI (`agy`) backend implementation. Measured on agy 1.6.1; see ADR 0028.
+ *
+ * Pure like the other backends, with one difference in kind: agy has no flag for a system prompt
+ * or a tool list. Both live in an agent file, and permissions in a settings file, so a run is
+ * planned as argv, stdin and files (FileBackend), and the runner writes the files.
+ *
+ * Commands run in agy's own sandbox, which stays on. It reaches the web and the user's files, but
+ * not ~/.config, sudo, systemd, Docker, localhost or any address given as an IP.
+ */
+
+import { join } from 'node:path';
+import { type UnknownRecord, isRecord } from '../../core/is-record.js';
+import { assertNever } from '../../core/types.js';
+import { parseJsonLine } from './json-line.js';
+import type { ContextFile, FileBackend, LaunchOptions, LaunchPlan, StreamDelta } from './types.js';
+
+// ─── Tools ────────────────────────────────────────────────────────────────────
+
+type AgyTool =
+  | 'read_file'
+  | 'edit_file'
+  | 'write_file'
+  | 'run_command'
+  | 'search_web'
+  | 'invoke_subagent';
+
+/**
+ * Reclaw's tool names as agy's. Only names agy knows may reach the agent file: an unknown one
+ * ends the run before it starts. agy has no tool that fetches a URL, so WebFetch opens the web to
+ * commands and grants no tool. Names that are missing here (recall, TodoWrite, …) have no
+ * equivalent either; workspace/CLAUDE.md tells the agent how to reach its memory by command.
+ */
+const AGY_TOOLS: ReadonlyMap<string, readonly AgyTool[]> = new Map([
+  ['Read', ['read_file']],
+  ['Glob', ['read_file']],
+  ['Grep', ['read_file']],
+  ['Find', ['read_file']],
+  ['Ls', ['read_file']],
+  ['Write', ['write_file']],
+  ['Edit', ['edit_file']],
+  ['NotebookEdit', ['read_file', 'edit_file']],
+  ['Bash', ['run_command']],
+  ['WebSearch', ['search_web']],
+  ['Task', ['invoke_subagent']],
+  ['subagent', ['invoke_subagent']],
+]);
+
+/**
+ * `WebSearch(*)` is the whole tool. A narrower selector such as `Bash(git:*)` grants nothing: agy
+ * cannot enforce it, and granting the whole tool would widen it.
+ */
+const wholeToolName = (tool: string): string | null =>
+  tool.endsWith('(*)') ? tool.slice(0, -'(*)'.length) : tool.includes('(') ? null : tool;
+
+type Grants = Readonly<{
+  tools: ReadonlySet<AgyTool>;
+  web: boolean;
+  /** Whether the run may use the configured skills. */
+  skills: boolean;
+}>;
+
+function grantsFor(allowedTools: readonly string[]): Grants {
+  const names = new Set(allowedTools.map(wholeToolName).filter((name) => name !== null));
+  return {
+    tools: new Set([...names].flatMap((name) => AGY_TOOLS.get(name) ?? [])),
+    web: names.has('WebSearch') || names.has('WebFetch'),
+    skills: names.has('Skill'),
+  };
+}
+
+// ─── Launch ───────────────────────────────────────────────────────────────────
+
+const AGENT = 'reclaw';
+const PLUGIN = `.agents/plugins/${AGENT}`;
+const SETTINGS = 'settings.json';
+const PROMPT = 'prompt.md';
+
+/** agy silently cuts a message off somewhere above 190 KB. A longer one goes to a file. */
+export const MAX_MESSAGE_BYTES = 150_000;
+
+const COMMAND_NOTE = `# Commands
+
+Your commands run in a sandbox. They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.`;
+
+const contextSection = ({ path, text }: ContextFile): string => `# From ${path}\n\n${text.trim()}`;
+
+function instructions({ appendSystemPrompt, context }: LaunchOptions, grants: Grants): string {
+  return [
+    appendSystemPrompt ?? "Do what the user's message asks.",
+    ...(grants.tools.has('run_command') ? [COMMAND_NOTE] : []),
+    ...context.map(contextSection),
+  ].join('\n\n');
+}
+
+/** The agent file: a JSON value is also a YAML value, so nothing needs escaping by hand. */
+function agentFile(body: string, grants: Grants, skills: readonly string[]): string {
+  return [
+    '---',
+    `name: ${AGENT}`,
+    'description: Reclaw',
+    `tools: ${JSON.stringify([...grants.tools])}`,
+    // Skills are announced by the default components. Without skills those only cost tokens.
+    ...(skills.length > 0
+      ? [`skills: ${JSON.stringify(skills)}`]
+      : ['excludeDefaultComponents: true']),
+    // Nothing from the working directory or ~/.gemini joins in: only what this file names.
+    'inheritCustomizations: false',
+    'inheritMcp: false',
+    `commandExecutionPolicy: ${grants.tools.has('run_command') ? 'sandbox' : 'off'}`,
+    'mainAgent: true',
+    'subagent: false',
+    'model: inherit',
+    '---',
+    '',
+    body,
+    '',
+  ].join('\n');
+}
+
+/**
+ * What runs without asking; headless agy refuses the rest. There is deliberately no `command(…)`
+ * rule: agy also runs a command such a rule matches outside its sandbox.
+ */
+function settingsFile(grants: Grants, promptPath: string | null): string {
+  const { tools, web } = grants;
+  return JSON.stringify({
+    // Unset, a headless run is in auto mode, where another model approves leaving the sandbox.
+    agentMode: '',
+    toolPermission: tools.has('run_command') ? 'proceed-in-sandbox' : 'request-review',
+    enableTerminalSandbox: true,
+    allowNonWorkspaceAccess: tools.has('read_file') || tools.has('write_file'),
+    permissions: {
+      allow: [
+        ...(tools.has('read_file') ? ['read_file(*)'] : []),
+        ...(promptPath !== null ? [`read_file(${promptPath})`] : []),
+        ...(tools.has('write_file') || tools.has('edit_file') ? ['write_file(*)'] : []),
+        ...(web ? ['read_url(*)'] : []),
+      ],
+      deny: [],
+    },
+  });
+}
+
+function planLaunch(opts: LaunchOptions): LaunchPlan {
+  const { prompt, runDirectory, modelSelection, resumeSessionId } = opts;
+  const promptPath =
+    Buffer.byteLength(prompt, 'utf8') > MAX_MESSAGE_BYTES ? join(runDirectory, PROMPT) : null;
+  const granted = grantsFor(opts.allowedTools);
+  const grants: Grants =
+    promptPath === null ? granted : { ...granted, tools: new Set([...granted.tools, 'read_file']) };
+  const message =
+    promptPath === null
+      ? prompt
+      : `My message is too long to send here. Read all of ${promptPath}, in parts if needed, and do what it says.`;
+  const skills = grants.skills ? opts.skillDirectories : [];
+
+  return {
+    argv: [
+      'agy',
+      // Print mode, with the prompt on stdin: agy reads stdin only as stream-json.
+      '-p=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      // The runner has the deadline.
+      '--print-timeout',
+      '0s',
+      // A shared server would run the commands outside this run's containment and environment.
+      '--no-server',
+      '--disable-slash-commands',
+      '--add-dir',
+      runDirectory,
+      '--agent',
+      AGENT,
+      '--settings',
+      join(runDirectory, SETTINGS),
+      ...(modelSelection?.model ? ['--model', modelSelection.model] : []),
+      ...(resumeSessionId ? ['--conversation', resumeSessionId] : []),
+    ],
+    stdin: `${JSON.stringify({ event: 'user', message: { content: message } })}\n`,
+    files: {
+      [`${PLUGIN}/plugin.json`]: JSON.stringify({ name: AGENT }),
+      [`${PLUGIN}/agents/${AGENT}.md`]: agentFile(instructions(opts, grants), grants, skills),
+      [SETTINGS]: settingsFile(granted, promptPath),
+      ...(promptPath !== null ? { [PROMPT]: prompt } : {}),
+    },
+  };
+}
+
+// ─── Output parsing ───────────────────────────────────────────────────────────
+
+/** A stream-json line, reduced to what reclaw reads from it. */
+type AgyFrame =
+  | { readonly kind: 'init'; readonly sessionId: string | null }
+  | { readonly kind: 'answer'; readonly step: number; readonly text: string }
+  /** The model's attempt at this step failed; agy tries again in a later step. */
+  | { readonly kind: 'answer-failed'; readonly step: number }
+  | { readonly kind: 'tool'; readonly step: number; readonly started: boolean }
+  | {
+      readonly kind: 'result';
+      readonly sessionId: string | null;
+      readonly error: string | null;
+      readonly denied: readonly string[];
+    };
+
+const nonEmptyString = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' ? value : null;
+
+function parseStep(step: unknown): AgyFrame | null {
+  if (!isRecord(step) || typeof step.step_index !== 'number') return null;
+  const { step_index: index, step_type: type, state } = step;
+  if (type === 'tool' || type === 'subagent') {
+    return { kind: 'tool', step: index, started: state === 'ACTIVE' };
+  }
+  if (type !== 'agent_response') return null;
+  if (state === 'ERROR') return { kind: 'answer-failed', step: index };
+  return {
+    kind: 'answer',
+    step: index,
+    text: typeof step.text_delta === 'string' ? step.text_delta : '',
+  };
+}
+
+function deniedActions(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return [];
+  const actions: readonly unknown[] = value;
+  return actions.map((action) => (isRecord(action) && nonEmptyString(action.action)) || 'unnamed');
+}
+
+function parseResultFrame(result: UnknownRecord): AgyFrame {
+  return {
+    kind: 'result',
+    sessionId: nonEmptyString(result.conversation_id),
+    error:
+      result.status === 'SUCCESS'
+        ? null
+        : (nonEmptyString(result.error)?.trim() ??
+          `agy ended with status ${String(result.status)}`),
+    denied: deniedActions(result.denied_actions),
+  };
+}
+
+function parseAgyFrame(line: string): AgyFrame | null {
+  const record = parseJsonLine(line);
+  if (record === null) return null;
+  if (record.event === 'init') {
+    return { kind: 'init', sessionId: nonEmptyString(record.conversation_id) };
+  }
+  if (record.event === 'step_update') return parseStep(record.step_update);
+  return record.event === 'result' && isRecord(record.result)
+    ? parseResultFrame(record.result)
+    : null;
+}
+
+/** The text of the latest answer step. */
+type Answer = Readonly<{ step: number; text: string }>;
+
+const NO_ANSWER: Answer = { step: -1, text: '' };
+
+/**
+ * The answer after one more frame. Only the last step's text is the reply: the result's own
+ * `response` joins it to the narration of every step before. What precedes a tool call is
+ * narration too, also when the run ends there.
+ */
+function nextAnswer(answer: Answer, frame: AgyFrame): Answer {
+  switch (frame.kind) {
+    case 'answer':
+      return frame.step === answer.step
+        ? { step: frame.step, text: answer.text + frame.text }
+        : { step: frame.step, text: frame.text };
+    case 'answer-failed':
+      return { step: frame.step, text: '' };
+    case 'tool':
+      // An earlier step can still report: a background command that ends while agy answers.
+      return frame.step > answer.step ? { step: frame.step, text: '' } : answer;
+    case 'init':
+    case 'result':
+      return answer;
+    default:
+      return assertNever(frame);
+  }
+}
+
+function parseAgyOutput(rawOutput: string): ReturnType<FileBackend['parseResult']> {
+  const frames = rawOutput
+    .split('\n')
+    .map(parseAgyFrame)
+    .filter((frame) => frame !== null);
+  const text = frames.reduce(nextAnswer, NO_ANSWER).text.trim() || null;
+  const sessions = frames.flatMap((frame) =>
+    (frame.kind === 'init' || frame.kind === 'result') && frame.sessionId !== null
+      ? [frame.sessionId]
+      : [],
+  );
+  const result = frames.findLast((frame) => frame.kind === 'result');
+  // agy exits 0 with status SUCCESS when it was refused a tool and stopped there.
+  const denial =
+    text === null && result !== undefined && result.denied.length > 0
+      ? `agy was refused a permission it needed: ${result.denied.join(', ')}`
+      : null;
+  return {
+    text,
+    sessionId: sessions.at(-1) ?? null,
+    errorMessage: result?.error ?? denial,
+  };
+}
+
+// ─── Environment ──────────────────────────────────────────────────────────────
+
+/**
+ * agy looks for its login in the desktop keyring, except in an SSH session: there it uses a file.
+ * The homelab has no keyring, so `agy login` over SSH writes the file, and a service would not
+ * find it. This makes agy use the file. It is in the 1.6.1 binary and not in the docs.
+ */
+export const withAgyFileLogin = <Env extends Record<string, string | undefined>>(env: Env) => ({
+  ...env,
+  AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+});
+
+// ─── Backend ──────────────────────────────────────────────────────────────────
+
+export const agyBackend: FileBackend = {
+  name: 'agy',
+  // agy reads neither file by itself: Claude's instructions for the workspace, and the memories
+  // cortex keeps ready for a new session, which its hooks give Claude and Pi.
+  contextFiles: ['CLAUDE.md', '.claude/cortex-memory.local.md'],
+  reportsFailureInOutput: true,
+
+  planLaunch,
+
+  // The closed environment policy already leaves out GEMINI_API_KEY.
+  cleanEnv: withAgyFileLogin,
+
+  parseResult: parseAgyOutput,
+
+  extractStreamDelta(line: string): StreamDelta | null {
+    const frame = parseAgyFrame(line);
+    if (frame?.kind === 'answer' && frame.text !== '') return { type: 'text', text: frame.text };
+    // agy marks no start of a new message; what follows a tool call is one.
+    if (frame?.kind === 'tool' && frame.started) return { type: 'block_start', blockType: 'text' };
+    return null;
+  },
+
+  extractSessionId(line: string): string | null {
+    const frame = parseAgyFrame(line);
+    return frame?.kind === 'init' || frame?.kind === 'result' ? frame.sessionId : null;
+  },
+};

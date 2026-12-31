@@ -1,6 +1,6 @@
 # Multi-turn conversation lineage
 
-Reclaw resumes native Claude or Pi sessions while treating the selected conversation as versioned domain state rather than a mutable `chatId -> sessionId` cache.
+Reclaw resumes native Claude, Pi or agy sessions while treating the selected conversation as versioned domain state rather than a mutable `chatId -> sessionId` cache.
 
 ## Aggregate
 
@@ -19,7 +19,7 @@ Reclaw resumes native Claude or Pi sessions while treating the selected conversa
 
 - **Generation** identifies an explicitly selected conversation epoch. `/new` and replying to a mapped historical message advance it.
 - **Revision** orders successful session commits within a generation.
-- **Backend** prevents a Pi session from being resumed by Claude or vice versa.
+- **Backend** prevents one CLI from being asked to resume another's session.
 - **Session ID** is nullable for a fresh generation.
 
 All records have a 30-day TTL. Legacy `{sessionId,lastActivityAt}` records migrate to generation/revision zero on read using the currently configured backend.

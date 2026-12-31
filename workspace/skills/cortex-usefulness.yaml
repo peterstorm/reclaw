@@ -41,6 +41,8 @@ promptTemplate: |
   | claude | `type: attachment`, `attachment.hookEvent: UserPromptSubmit`, text in `attachment.content` | `type: assistant`, blocks in `message.content` |
   | pi | `type: custom_message`, `customType: cortex-memory`, text in `content` | `type: message`, `message.role: assistant`, blocks in `message.content` |
 
+  agy is not scanned: cortex has no hook there, so no turn gets a recall block to score.
+
   In both cases assistant text lives in blocks carrying a `.text` field; thinking
   blocks carry `.thinking` instead and are correctly ignored.
 

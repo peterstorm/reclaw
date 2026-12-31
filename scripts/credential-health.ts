@@ -22,7 +22,7 @@
  *                 20:00 daily, so the cached token expiring is not news. Whether
  *                 GARMIN_EMAIL/GARMIN_PASSWORD still work is news, and that is
  *                 only learnable by attempting the login.
- *   agent token — probe only, no repair: re-authenticating either backend needs
+ *   agent token — probe only, no repair: re-authenticating any backend needs
  *                 an interactive login, so the useful thing is advance warning.
  *
  * Only backends that can actually take reclaw down are probed: the one named by
@@ -48,6 +48,7 @@ import { format as formatLog, promisify } from 'node:util';
 import type { GarminConnect } from '@gooin/garmin-connect';
 import { primaryTarget } from '../src/core/backend-fallback.js';
 import {
+  type AgyUsageRun,
   type CredentialCheck,
   type CredentialsFile,
   type GarminProbeRun,
@@ -56,6 +57,7 @@ import {
   type PiProviderAuth,
   type Probe,
   type ProbeOutcome,
+  classifyAgyUsage,
   classifyApiKeyProbe,
   classifyOAuthExpiry,
   lastRepairAttemptMs,
@@ -65,6 +67,8 @@ import {
   resolvePiProviderAuth,
 } from '../src/core/credential-health.js';
 import { parseSkillConfig } from '../src/core/skill-config.js';
+import { AGENT_BACKEND_NAMES, type AgentBackendName } from '../src/core/types.js';
+import { withAgyFileLogin } from '../src/infra/agent-backends/agy-backend.js';
 import {
   type CallResult,
   type CheckContext,
@@ -94,6 +98,7 @@ const STATE_PATH = join(CACHE_DIR, 'state.json');
 const AGENT_WARN_WITHIN_MS = 7 * MS_PER_DAY;
 const REAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const PI_PROBE_TIMEOUT_MS = 60 * 1000;
+const AGY_PROBE_TIMEOUT_MS = 60 * 1000;
 
 // ─── Repair state (cooldown bookkeeping) ──────────────────────────────────────
 
@@ -309,8 +314,6 @@ async function probeGarmin(context: CheckContext): Promise<CredentialCheck> {
 
 // ─── Agent backends ───────────────────────────────────────────────────────────
 
-type Backend = 'claude' | 'pi';
-
 /**
  * Which backends reclaw relies on: the configured default plus every backend a
  * skill runs on or falls back to — a fallback whose login has expired is only
@@ -318,11 +321,11 @@ type Backend = 'claude' | 'pi';
  * free of warnings about a backend nothing uses, without a hand-maintained list
  * that would silently go stale the next time AGENT_BACKEND flips.
  */
-function backendsInUse(): ReadonlySet<Backend> {
-  // Mirrors config.ts: the env var is an enum with a 'claude' default, so any
-  // value other than 'pi' resolves to claude.
-  const serviceBackend: Backend = process.env.AGENT_BACKEND === 'pi' ? 'pi' : 'claude';
-  const backends = new Set<Backend>([serviceBackend]);
+function backendsInUse(): ReadonlySet<AgentBackendName> {
+  // Mirrors config.ts, where unset means claude. Any other value stops the service itself.
+  const serviceBackend =
+    AGENT_BACKEND_NAMES.find((name) => name === process.env.AGENT_BACKEND) ?? 'claude';
+  const backends = new Set<AgentBackendName>([serviceBackend]);
 
   const skillsDir = process.env.SKILLS_DIR ?? join(REPO_ROOT, 'workspace', 'skills');
   try {
@@ -544,6 +547,20 @@ async function probePiBearerToken(target: PiTarget): Promise<Probe> {
   }
 }
 
+async function probeAgyLogin(): Promise<Probe> {
+  let run: AgyUsageRun;
+  try {
+    const { stdout } = await execFileAsync('agy', ['usage', '--json'], {
+      timeout: AGY_PROBE_TIMEOUT_MS,
+      env: withAgyFileLogin(process.env),
+    });
+    run = { kind: 'printed', stdout };
+  } catch (e) {
+    run = { kind: 'failed', error: subprocessFailure(e) };
+  }
+  return { id: 'agent-agy', outcome: classifyAgyUsage(run) };
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────────
 
 /**
@@ -582,6 +599,7 @@ async function main(): Promise<void> {
   const agentProbes: Probe[] = [];
   if (backends.has('claude')) agentProbes.push(probeClaudeToken(nowMs));
   if (backends.has('pi')) agentProbes.push(await probePiToken());
+  if (backends.has('agy')) agentProbes.push(await probeAgyLogin());
 
   writeState({
     notebooklm: {

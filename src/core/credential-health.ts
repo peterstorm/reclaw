@@ -16,6 +16,8 @@
 // most. `unknown` (the probe itself could not run) must never render as healthy,
 // and `repaired` must never render as an alert-worthy fault. See ProbeOutcome.
 
+import { z } from 'zod';
+
 // ─── Time helpers ─────────────────────────────────────────────────────────────
 
 export const MS_PER_HOUR = 60 * 60 * 1000;
@@ -38,13 +40,14 @@ export function formatDuration(ms: number): string {
 
 // ─── Probe outcomes ───────────────────────────────────────────────────────────
 
-type CredentialId = 'notebooklm' | 'garmin' | 'agent-claude' | 'agent-pi';
+type CredentialId = 'notebooklm' | 'garmin' | 'agent-claude' | 'agent-pi' | 'agent-agy';
 
 const CREDENTIAL_LABELS: Record<CredentialId, string> = {
   notebooklm: 'NotebookLM',
   garmin: 'Garmin Connect',
   'agent-claude': 'Claude OAuth (agent backend)',
   'agent-pi': 'Pi provider token (agent backend)',
+  'agent-agy': 'Antigravity login (agent backend)',
 };
 
 /**
@@ -600,6 +603,41 @@ export function classifyApiKeyProbe(input: {
     remedy:
       'check that the inference server at the provider baseUrl is up (see ~/.pi/agent/models.json)',
   };
+}
+
+/** What `agy usage --json` did: printed its report, or failed with a message. */
+export type AgyUsageRun =
+  | { readonly kind: 'printed'; readonly stdout: string }
+  | { readonly kind: 'failed'; readonly error: string };
+
+const AgyUsageSchema = z.object({ status: z.literal('SUCCESS') });
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // unread-failure: not JSON, so the schema refuses it and the probe reports `unknown`.
+    return undefined;
+  }
+}
+
+/**
+ * Asking for the quota uses the login and renews it, and costs no quota. Only agy's own words for
+ * a missing login make it `broken`: a network fault says nothing about the login.
+ */
+export function classifyAgyUsage(run: AgyUsageRun): ProbeOutcome {
+  if (run.kind === 'printed') {
+    return AgyUsageSchema.safeParse(parseJson(run.stdout)).success
+      ? { kind: 'healthy', detail: 'agy is signed in' }
+      : { kind: 'unknown', detail: '`agy usage` printed no report' };
+  }
+  return /sign in|signed in|authentication (?:failed|required)/i.test(run.error)
+    ? {
+        kind: 'broken',
+        detail: 'agy is not signed in',
+        remedy: 'run `agy login --no-browser` on the homelab, over SSH',
+      }
+    : { kind: 'unknown', detail: `\`agy usage\` failed: ${run.error}` };
 }
 
 // ─── Report rendering ─────────────────────────────────────────────────────────

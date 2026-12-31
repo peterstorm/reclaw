@@ -98,6 +98,7 @@ const workerConfig = (redisPort: number): AppConfig => ({
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude',
+  agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' },
 });

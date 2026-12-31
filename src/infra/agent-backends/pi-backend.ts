@@ -11,7 +11,8 @@
 
 import { type UnknownRecord, isRecord } from '../../core/is-record.js';
 import { assertNever } from '../../core/types.js';
-import type { AgentBackend, BuildArgsOptions, StreamDelta } from './types.js';
+import { parseJsonLine } from './json-line.js';
+import type { ArgvBackend, BuildArgsOptions, StreamDelta } from './types.js';
 
 // ─── Pi JSON events ───────────────────────────────────────────────────────────
 //
@@ -20,18 +21,6 @@ import type { AgentBackend, BuildArgsOptions, StreamDelta } from './types.js';
 
 const optionalString = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
-
-/** One JSON line as an object, or null for blank, non-JSON and non-object lines. */
-const parseJsonLine = (line: string): UnknownRecord | null => {
-  const trimmed = line.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-};
 
 const parseSessionId = (event: UnknownRecord): string | null =>
   event.type === 'session' && typeof event.id === 'string' ? event.id : null;
@@ -119,7 +108,7 @@ const toStreamDelta = (event: PiStreamedEvent): StreamDelta => {
 
 // ─── AgentBackend Implementation ──────────────────────────────────────────────
 
-export const piBackend: AgentBackend = {
+export const piBackend: ArgvBackend = {
   name: 'pi',
 
   buildArgs(opts: BuildArgsOptions): string[] {

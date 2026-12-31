@@ -8,6 +8,7 @@ import {
   type Probe,
   REAUTH_COMMAND,
   type RepairDecision,
+  classifyAgyUsage,
   classifyApiKeyProbe,
   classifyOAuthExpiry,
   decideGarminRepair,
@@ -601,6 +602,34 @@ describe('resolvePiProviderAuth', () => {
     ['empty baseUrl', { baseUrl: '', apiKey: 'sk-local' }],
   ])('treats %s as oauth (conservative default)', (_label, entry) => {
     expect(resolvePiProviderAuth(entry)).toEqual({ kind: 'oauth' });
+  });
+});
+
+// ─── classifyAgyUsage ─────────────────────────────────────────────────────────
+
+describe('classifyAgyUsage', () => {
+  it('is healthy when agy printed its usage', () => {
+    const run = { kind: 'printed', stdout: '{"status":"SUCCESS","groups":[]}' } as const;
+    expect(classifyAgyUsage(run).kind).toBe('healthy');
+  });
+
+  it('is broken, with the remedy, when agy says nobody is signed in', () => {
+    // agy 1.6.1, in a home without a login.
+    const error =
+      'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.';
+    expect(classifyAgyUsage({ kind: 'failed', error })).toMatchObject({
+      kind: 'broken',
+      remedy: expect.stringContaining('agy login'),
+    });
+  });
+
+  it.each([
+    { kind: 'failed', error: 'spawn agy ENOENT' },
+    { kind: 'failed', error: 'dial tcp: no route to host' },
+    { kind: 'printed', stdout: 'not json' },
+    { kind: 'printed', stdout: '{"status":"ERROR"}' },
+  ] as const)('is unknown, never healthy or broken, on %j', (run) => {
+    expect(classifyAgyUsage(run).kind).toBe('unknown');
   });
 });
 

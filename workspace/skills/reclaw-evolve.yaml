@@ -23,6 +23,8 @@ promptTemplate: |
   - Transcripts (two backends — check BOTH):
     - Claude: `~/.claude/projects/-home-peterstorm-dev-claude-plugins-reclaw-workspace/*.jsonl`
     - Pi: `~/.pi/agent/sessions/--home-peterstorm-dev-claude-plugins-reclaw-workspace--/*.jsonl`
+    - agy: not read. Its transcripts (`~/.gemini/antigravity-cli/brain/`) name neither the workspace
+      nor the system prompt, so a chat cannot be told from a scheduled run or another program's.
   - Skills: `/home/peterstorm/dev/claude-plugins/reclaw/workspace/skills/`
   - Personality: `/home/peterstorm/dev/claude-plugins/reclaw/workspace/personality.md`
   - Prior proposals: `~/dev/notes/remotevault/reclaw/evolve/`

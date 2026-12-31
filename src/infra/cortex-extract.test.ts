@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  deriveAgyTranscriptPath,
   derivePiTranscriptDirectory,
   deriveTranscriptPath,
   mangleCwd,
@@ -59,6 +60,17 @@ describe('deriveTranscriptPath', () => {
     );
     expect(result).toContain('-home-peterstorm-dev-claude-plugins-reclaw-workspace');
     expect(result).toContain('sess-456.jsonl');
+  });
+});
+
+describe('deriveAgyTranscriptPath', () => {
+  it('is in the directory agy keeps for the conversation', () => {
+    expect(deriveAgyTranscriptPath('c-1')).toBe(
+      join(
+        homedir(),
+        '.gemini/antigravity-cli/brain/c-1/.system_generated/logs/transcript_full.jsonl',
+      ),
+    );
   });
 });
 

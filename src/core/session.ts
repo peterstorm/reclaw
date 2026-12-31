@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AGENT_BACKEND_NAMES,
   type AgentBackendName,
   type AgentSessionId,
   type ConversationGeneration,
@@ -57,7 +58,7 @@ export type ConversationCommitResult =
       readonly expectedRevision: ConversationTarget['revision'];
     };
 
-const backendSchema = z.enum(['claude', 'pi']);
+const backendSchema = z.enum(AGENT_BACKEND_NAMES);
 const lineageSchema = z.object({
   schemaVersion: z.literal(1),
   generation: z.number().int().nonnegative(),

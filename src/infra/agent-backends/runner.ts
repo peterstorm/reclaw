@@ -3,8 +3,8 @@
  *
  * Owns the full subprocess lifecycle: containment, spawn, stdin delivery,
  * timeout enforcement, teardown, stdout collection/streaming, and result
- * parsing. Backend-agnostic — delegates arg building, env cleaning, and output
- * parsing to the AgentBackend interface.
+ * parsing. Backend-agnostic — delegates arg building or launch planning, env
+ * cleaning, and output parsing to the AgentBackend interface.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -27,10 +27,12 @@ import {
 } from '../../core/agent-failure.js';
 import { type Result, assertNever, err, ok } from '../../core/types.js';
 import { type OpenSandbox, openSandbox } from '../agent-sandbox.js';
+import { openRunDirectory, resolveStorePath } from './run-directory.js';
 import type {
   AgentBackend,
   AgentOptions,
   AgentResult,
+  BuildArgsOptions,
   OnStreamChunk,
   SpawnFn,
   StreamChunk,
@@ -68,15 +70,18 @@ function spawnFailure(backend: string, error: unknown): AgentFailure {
  * Claude routinely exits nonzero with an EMPTY stderr, emitting its real
  * diagnostic as a structured error frame on *stdout*. Reporting only stderr
  * yields the opaque "exited with code 1:" seen in production. Prefer, in order:
- * stderr → the backend's parsed errorMessage → the tail of raw stdout. Capped
- * so a runaway stream can't bloat the error string / logs.
+ * stderr → the backend's parsed errorMessage → the tail of raw stdout. A backend
+ * that reportsFailureInOutput swaps the first two. Capped so a runaway stream
+ * can't bloat the error string / logs.
  */
 function buildExitDetail(backend: AgentBackend, stderrText: string, rawStdout: string): string {
   const stderr = stderrText.trim();
-  if (stderr !== '') return stderr.slice(0, 800);
-
-  const parsedErr = backend.parseResult(rawStdout).errorMessage?.trim();
-  if (parsedErr) return parsedErr.slice(0, 800);
+  const parsedErr = backend.parseResult(rawStdout).errorMessage?.trim() ?? '';
+  const [first, second] = backend.reportsFailureInOutput
+    ? [parsedErr, stderr]
+    : [stderr, parsedErr];
+  const named = first || second;
+  if (named !== '') return named.slice(0, 800);
 
   const tail = rawStdout
     .split('\n')
@@ -176,33 +181,81 @@ function runEnvironment(
   );
 }
 
-/**
- * Build the backend's argv and environment, then wrap them: in the sandbox, if any, and around
- * that in the configured containment, whose teardown must reach the sandbox itself.
- */
-function prepareRun(
-  backend: AgentBackend,
-  options: AgentOptions,
-  sandbox: OpenSandbox | null,
-): PreparedRun {
-  const { cwd, allowedTools, resumeSessionId, appendSystemPrompt, modelSelection, _spawn } =
-    options;
+/** The backend's own part of a run: what to start, and what it reads from stdin. */
+type Launch = Readonly<{
+  argv: readonly string[];
+  stdin: string;
+  env: Record<string, string | undefined>;
+}>;
 
-  const spawnFn: SpawnFn = _spawn ?? getDefaultSpawn();
-  const args = backend.buildArgs({
+function buildArgsOptions(options: AgentOptions): BuildArgsOptions {
+  const { allowedTools, resumeSessionId, appendSystemPrompt, modelSelection } = options;
+  return {
     ...(resumeSessionId ? { resumeSessionId } : {}),
     ...(appendSystemPrompt ? { appendSystemPrompt } : {}),
     allowedTools,
     ...(modelSelection ? { modelSelection } : {}),
-  });
-  const processEnv = { ...runEnvironment(backend, options), ...sandbox?.env };
+  };
+}
+
+/** Run `execute` with the backend's launch. The files a FileBackend needs exist until it ends. */
+async function withLaunch(
+  backend: AgentBackend,
+  options: AgentOptions,
+  execute: (launch: Launch) => Promise<AgentResult>,
+): Promise<AgentResult> {
+  const env = runEnvironment(backend, options);
+  const { prompt, cwd, skillDirectories = [] } = options;
+  if ('buildArgs' in backend) {
+    return execute({ argv: backend.buildArgs(buildArgsOptions(options)), stdin: prompt, env });
+  }
+
+  let directory: Awaited<ReturnType<typeof openRunDirectory>>;
+  try {
+    directory = await openRunDirectory(backend, cwd, {
+      ...buildArgsOptions(options),
+      prompt,
+      skillDirectories,
+    });
+  } catch (e) {
+    const detail = `could not write the run's files: ${boundedDetail(e)}`;
+    return failed({ kind: 'configuration', backend: backend.name, detail });
+  }
+  try {
+    const { argv, stdin } = directory.plan;
+    return await execute({
+      argv,
+      stdin,
+      env: { ...env, ...(env.PATH ? { PATH: await resolveStorePath(env.PATH) } : {}) },
+    });
+  } finally {
+    await directory.remove();
+  }
+}
+
+/**
+ * Wrap the backend's launch: in the sandbox, if any, and around that in the configured
+ * containment, whose teardown must reach the sandbox itself.
+ */
+function prepareRun(
+  options: AgentOptions,
+  launch: Launch,
+  sandbox: OpenSandbox | null,
+): PreparedRun {
+  const { cwd, _spawn } = options;
+  const spawnFn: SpawnFn = _spawn ?? getDefaultSpawn();
+  const processEnv = { ...launch.env, ...sandbox?.env };
 
   const containment = options.containment ?? NO_CONTAINMENT;
   const runId = mintRunId();
   return {
     runId,
     containment,
-    invocation: containAgentInvocation(containment, runId, sandbox?.wrap(args) ?? args),
+    invocation: containAgentInvocation(
+      containment,
+      runId,
+      sandbox?.wrap(launch.argv) ?? launch.argv,
+    ),
     spawnFn,
     spawnOptions: { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: processEnv },
   };
@@ -224,17 +277,18 @@ function terminatorFor(proc: ReturnType<SpawnFn>, prepared: PreparedRun): () => 
 }
 
 /**
- * Contain, spawn and arm one agent run: build argv and environment, wrap them
- * in the configured containment, spawn, deliver the prompt and start the
- * deadline. A failure before the run is live comes back as an AgentFailure,
- * with anything already started torn down.
+ * Contain, spawn and arm one agent run: wrap its launch in the configured
+ * containment, spawn, deliver the prompt and start the deadline. A failure
+ * before the run is live comes back as an AgentFailure, with anything already
+ * started torn down.
  */
 async function startRun(
   backend: AgentBackend,
   options: AgentOptions,
+  launch: Launch,
   sandbox: OpenSandbox | null,
 ): Promise<Result<StartedRun, AgentFailure>> {
-  const prepared = prepareRun(backend, options, sandbox);
+  const prepared = prepareRun(options, launch, sandbox);
   const startMs = Date.now();
 
   let proc: ReturnType<SpawnFn>;
@@ -256,7 +310,7 @@ async function startRun(
 
   // Write prompt to stdin and close
   try {
-    proc.stdin.write(new TextEncoder().encode(options.prompt));
+    proc.stdin.write(new TextEncoder().encode(launch.stdin));
     proc.stdin.end();
   } catch (stdinErr) {
     await terminate();
@@ -387,7 +441,16 @@ async function collectRun(
   options: AgentOptions,
   sandbox: OpenSandbox | null,
 ): Promise<AgentResult> {
-  const started = await startRun(backend, options, sandbox);
+  return withLaunch(backend, options, (launch) => collectLaunch(backend, options, launch, sandbox));
+}
+
+async function collectLaunch(
+  backend: AgentBackend,
+  options: AgentOptions,
+  launch: Launch,
+  sandbox: OpenSandbox | null,
+): Promise<AgentResult> {
+  const started = await startRun(backend, options, launch, sandbox);
   if (!started.ok) return failed(started.error);
   const run = started.value;
 
@@ -606,17 +669,22 @@ export async function runAgentStreaming(
   options: AgentOptions,
   onChunk: OnStreamChunk,
 ): Promise<AgentResult> {
-  return withSandbox(backend, options, (sandbox) => streamRun(backend, options, onChunk, sandbox));
+  return withSandbox(backend, options, (sandbox) =>
+    withLaunch(backend, options, (launch) =>
+      streamLaunch(backend, options, onChunk, launch, sandbox),
+    ),
+  );
 }
 
-async function streamRun(
+async function streamLaunch(
   backend: AgentBackend,
   options: AgentOptions,
   onChunk: OnStreamChunk,
+  launch: Launch,
   sandbox: OpenSandbox | null,
 ): Promise<AgentResult> {
   if (options.signal?.aborted) return stoppedRun(null, 0);
-  const started = await startRun(backend, options, sandbox);
+  const started = await startRun(backend, options, launch, sandbox);
   if (!started.ok) return failed(started.error);
   const run = started.value;
 

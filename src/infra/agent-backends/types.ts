@@ -2,8 +2,8 @@
  * Agent backend abstraction types.
  *
  * These types define the contract for multi-backend agent subprocess execution.
- * Both `claude` and `pi` backends implement the same AgentBackend interface,
- * allowing consumers to remain agnostic to the underlying CLI tool.
+ * `claude`, `pi` and `agy` all implement AgentBackend, so consumers do not know which CLI
+ * runs. The CLIs differ in kind on one point only: whether flags are enough to start one.
  */
 
 import type { AgentContainment } from '../../core/agent-containment.js';
@@ -46,13 +46,14 @@ export type AgentOptions = {
   readonly env?: Readonly<Record<string, string>>;
   readonly resumeSessionId?: string;
   /**
-   * Instructions appended to the backend's system prompt (both CLIs take
-   * `--append-system-prompt`). Instructions go here, never into `prompt`:
+   * Instructions appended to the backend's system prompt. Instructions go here, never into `prompt`:
    * `prompt` is what the user said, and UserPromptSubmit hooks (cortex's
    * prompt-recall) rank memories against it. Absent, never empty.
    */
   readonly appendSystemPrompt?: string;
   readonly modelSelection?: AgentModelSelection;
+  /** Skills for a CLI that finds none itself (a FileBackend); the others ignore it. */
+  readonly skillDirectories?: readonly string[];
   readonly backend?: AgentBackendName;
   /**
    * Where the run's process tree lives and how it is killed. Defaults to
@@ -122,9 +123,9 @@ export type BuildArgsOptions = Readonly<{
   modelSelection?: AgentModelSelection;
 }>;
 
-export interface AgentBackend {
+/** What every CLI needs: its environment, and how its output reads. */
+interface AgentCli {
   readonly name: string;
-  buildArgs(opts: BuildArgsOptions): string[];
   cleanEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
   parseResult(rawOutput: string): {
     text: string | null;
@@ -138,4 +139,43 @@ export interface AgentBackend {
   };
   extractStreamDelta(line: string): StreamDelta | null;
   extractSessionId(line: string): string | null;
+  /**
+   * A failed run names its error in its output, and that is read before stderr. For a CLI whose
+   * stderr adds ids to the error: their digits can read as a status code.
+   */
+  readonly reportsFailureInOutput?: true;
 }
+
+/** A CLI that flags describe completely. It gets the prompt on stdin as it is. */
+export interface ArgvBackend extends AgentCli {
+  buildArgs(opts: BuildArgsOptions): string[];
+}
+
+/** A file of the run's working directory, as its text. */
+export type ContextFile = Readonly<{ path: string; text: string }>;
+
+export type LaunchOptions = BuildArgsOptions &
+  Readonly<{
+    prompt: string;
+    /** Absolute path of the directory the planned files will be in. */
+    runDirectory: string;
+    /** Those of the backend's contextFiles that exist. */
+    context: readonly ContextFile[];
+    skillDirectories: readonly string[];
+  }>;
+
+export type LaunchPlan = Readonly<{
+  argv: readonly string[];
+  stdin: string;
+  /** Contents by path below the run directory. */
+  files: Readonly<Record<string, string>>;
+}>;
+
+/** A CLI that reads its instructions and permissions from files, written for each run. */
+export interface FileBackend extends AgentCli {
+  /** Files below the working directory to hand to planLaunch, which the CLI does not read itself. */
+  readonly contextFiles: readonly string[];
+  planLaunch(opts: LaunchOptions): LaunchPlan;
+}
+
+export type AgentBackend = ArgvBackend | FileBackend;

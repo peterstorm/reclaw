@@ -13,6 +13,7 @@ import {
 } from './model-selection.js';
 import type { PermissionProfile } from './permissions.js';
 import {
+  AGENT_BACKEND_NAMES,
   type AgentBackendName,
   type Result,
   type SkillAgent,
@@ -27,8 +28,8 @@ import {
 
 // `pi` or `{ backend: claude, model: sonnet }`
 const FallbackTargetSchema = z.union([
-  z.enum(['claude', 'pi']).transform((backend) => ({ backend, model: undefined })),
-  z.object({ backend: z.enum(['claude', 'pi']), model: z.string().optional() }).strict(),
+  z.enum(AGENT_BACKEND_NAMES).transform((backend) => ({ backend, model: undefined })),
+  z.object({ backend: z.enum(AGENT_BACKEND_NAMES), model: z.string().optional() }).strict(),
 ]);
 type RawFallbackTarget = z.output<typeof FallbackTargetSchema>;
 
@@ -81,7 +82,7 @@ const SkillConfigSchema = z
     // that fallback (scheduled-handler: `skill.timeout ? skill.timeout * 1000 : scheduledTimeoutMs`),
     // silently capping every skill that omits the field at 2 minutes.
     timeout: z.number().int().positive().optional(),
-    backend: z.enum(['claude', 'pi']).optional(),
+    backend: z.enum(AGENT_BACKEND_NAMES).optional(),
     model: z.string().optional(),
     // One target, or a list tried in order: `fallback: [{ backend: claude, model: sonnet }, pi]`
     fallback: z
@@ -101,7 +102,7 @@ const SkillConfigSchema = z
 // ─── Parsers (pure) ───────────────────────────────────────────────────────────
 
 const MODEL_NEEDS_CLAUDE =
-  'requires "backend: claude" — Pi\'s model is service-wide (RECLAW_PI_MODEL), and a model without an explicit backend would follow whatever AGENT_BACKEND is';
+  'requires "backend: claude" — the other backends have one service-wide model (RECLAW_PI_MODEL, RECLAW_AGY_MODEL), and a model without an explicit backend would follow whatever AGENT_BACKEND is';
 
 function parseAgentTarget(
   backend: AgentBackendName,

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ResearchJobData } from './research-types.js';
 import { makeStoredUpload } from './stored-upload.js';
 import {
+  AGENT_BACKEND_NAMES,
   type ChatJob,
   MAX_REPLY_CONTEXT_CHARS,
   type PodcastJob,
@@ -64,7 +65,7 @@ const ChatJobSchema = z.object({
   conversation: z.object({
     generation: z.number().int().nonnegative(),
     revision: z.number().int().nonnegative(),
-    backend: z.enum(['claude', 'pi']),
+    backend: z.enum(AGENT_BACKEND_NAMES),
     sessionId: z.string().min(1).nullable(),
   }),
   replyContext: ReplyContextSchema.optional(),

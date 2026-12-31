@@ -168,6 +168,12 @@ export async function openSandbox(
   request: SandboxRequest,
   host: SandboxHost = HOST,
 ): Promise<Result<OpenSandbox, AgentFailure>> {
+  // agy starts a sandbox of its own for commands, and this one forbids nested user namespaces.
+  // `configuration` sends the run to its next fallback.
+  if (request.backend === 'agy') {
+    const detail = 'web-reader skills cannot run on agy';
+    return err({ kind: 'configuration', backend: request.backend, detail });
+  }
   const login = await obtainLogin(request, host);
   if (!login.ok)
     return err({ kind: 'provider-authentication', backend: request.backend, detail: login.error });

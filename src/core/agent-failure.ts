@@ -146,7 +146,17 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
   // read as an invalid conversation session.
   {
     kind: 'provider-quota-exhausted',
-    matches: mentionsAny(['hit your', 'usage limit', 'weekly limit', 'out of extra usage']),
+    matches: mentionsAny([
+      'hit your',
+      'usage limit',
+      'weekly limit',
+      'out of extra usage',
+      // agy's words, from its 1.6.1 binary and changelog. None was seen live: see ADR 0028.
+      'quota reached',
+      'quota_exceeded',
+      'quota_exhausted',
+      'exhausted your capacity',
+    ]),
   },
   // Before session-invalid: wording about an unknown model must never discard a session.
   {
@@ -157,6 +167,7 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
       'model_not_supported',
       'unknown model',
       'model not found',
+      'invalid model selection',
     ]),
   },
   {
@@ -184,6 +195,7 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
       '429',
       'quota exceeded',
       'resource exhausted',
+      'resource_exhausted',
     ]),
   },
   {
@@ -191,6 +203,7 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
     matches: mentionsAny([
       'unauthorized',
       'authentication failed',
+      'authentication required',
       'authentication error',
       'invalid api key',
       'invalid_api_key',
@@ -235,7 +248,7 @@ const DIAGNOSTIC_RULES: readonly DiagnosticRule[] = [
 ];
 
 /**
- * Classify diagnostics emitted by either backend. Unknown text stays explicit
+ * Classify diagnostics emitted by any backend. Unknown text stays explicit
  * and retryable; it never implies that discarding conversation state is safe.
  */
 export function classifyAgentDiagnostic(backend: string, rawDetail: string): AgentFailure {

@@ -8,6 +8,7 @@ import {
   resolveModelSelection,
   scheduledModelSelections,
 } from './model-selection.js';
+import { AGENT_BACKEND_NAMES } from './types.js';
 
 const PI_DEFAULTS = { pi: { provider: 'desktop-vllm', model: 'glm-5.3-flash-qad2-tp2-v15:low' } };
 
@@ -83,8 +84,8 @@ describe('makeAgentTarget', () => {
     });
   });
 
-  it('refuses a model on Pi: its model is service-wide', () => {
-    expect(makeAgentTarget('pi', 'glm')).toEqual({
+  it.each(['pi', 'agy'] as const)('refuses a model on %s: its model is service-wide', (backend) => {
+    expect(makeAgentTarget(backend, 'glm')).toEqual({
       ok: false,
       error: { kind: 'model-needs-claude' },
     });
@@ -98,7 +99,7 @@ describe('makeAgentTarget', () => {
 
   it('accepts exactly the models makeClaudeModel accepts, and only on Claude', () => {
     fc.assert(
-      fc.property(fc.constantFrom('claude' as const, 'pi' as const), fc.string(), (b, model) => {
+      fc.property(fc.constantFrom(...AGENT_BACKEND_NAMES), fc.string(), (b, model) => {
         const target = makeAgentTarget(b, model);
         expect(target.ok).toBe(b === 'claude' && makeClaudeModel(model).ok);
       }),

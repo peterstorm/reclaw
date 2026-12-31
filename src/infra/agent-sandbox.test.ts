@@ -17,6 +17,19 @@ const canSandbox = ['bwrap', 'socat'].every(
 const NOW = Date.parse('2026-12-22T12:00:00Z');
 const HOUR = 3_600_000;
 
+describe('openSandbox for agy', () => {
+  it('refuses: the run goes to its next fallback', async () => {
+    const opened = await openSandbox({
+      backend: 'agy',
+      provider: undefined,
+      grants: [],
+      env: {},
+      renewLogin: async () => {},
+    });
+    expect(opened).toMatchObject({ ok: false, error: { kind: 'configuration', backend: 'agy' } });
+  });
+});
+
 describe('openSandbox', () => {
   let home: string;
   const open: OpenSandbox[] = [];

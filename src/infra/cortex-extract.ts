@@ -60,10 +60,26 @@ function isMissingPath(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
 }
 
-/** Locate a transcript across the two supported agent backends. */
+/**
+ * agy's own record of a conversation. Cortex reads any JSONL whose lines carry a `content`
+ * string, which these do.
+ */
+export function deriveAgyTranscriptPath(sessionId: string): string {
+  return join(
+    homedir(),
+    '.gemini/antigravity-cli/brain',
+    sessionId,
+    '.system_generated/logs/transcript_full.jsonl',
+  );
+}
+
+/** Locate a transcript across the supported agent backends. */
 export function resolveTranscriptPath(sessionId: string, cwd: string): string | null {
   const claudePath = deriveTranscriptPath(sessionId, cwd);
   if (existsSync(claudePath)) return claudePath;
+
+  const agyPath = deriveAgyTranscriptPath(sessionId);
+  if (existsSync(agyPath)) return agyPath;
 
   const piDirectory = derivePiTranscriptDirectory(cwd, process.env.PI_CODING_AGENT_SESSION_DIR);
   let filenames: readonly string[];
@@ -189,7 +205,7 @@ export function createCortexExtractor(
     const transcriptPath = resolveTranscriptPath(sessionId, cwd);
     if (transcriptPath === null) {
       console.warn(
-        `[cortex] Transcript not found for session ${sessionId} in Claude or Pi storage — skipping extraction`,
+        `[cortex] Transcript not found for session ${sessionId} in Claude, Pi or agy storage — skipping extraction`,
       );
       return;
     }

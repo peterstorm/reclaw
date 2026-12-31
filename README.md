@@ -348,7 +348,7 @@ The `>=` comparison is important — `failed` fires on every retryable attempt, 
 
 ### The chat mutex sits above the workers
 
-Chat handlers spawn the agent CLI (Claude or Pi), which writes to the conversation's session file. Two concurrent spawns could corrupt it. So `main.ts` resolves the backend, model and containment for every chat run, then serializes the runs through an `AsyncMutex`:
+Chat handlers spawn the agent CLI (Claude, Pi or agy), which writes to the conversation's session file. Two concurrent spawns could corrupt it. So `main.ts` resolves the backend, model and containment for every chat run, then serializes the runs through an `AsyncMutex`:
 
 ```ts
 function serialized<Args extends readonly unknown[], T>(
@@ -453,7 +453,7 @@ environment: [GARMIN_EMAIL]       # optional — closed, explicit service-enviro
 validityWindowMinutes: 60         # optional (default 30) — catch-up discards a fire older than this
 timeout: 600                      # optional SECONDS. OMIT to inherit SCHEDULED_TIMEOUT_MS (20 min).
 dependsOn: garmin-sync            # optional — run after this skill completes; requires schedule: null
-backend: claude                   # optional — 'claude' or 'pi'; omit to use AGENT_BACKEND
+backend: claude                   # optional — 'claude', 'pi' or 'agy'; omit to use AGENT_BACKEND
 model: sonnet                     # optional — Claude --model alias/id; ONLY with backend: claude
 fallback: [{ backend: claude, model: sonnet }, pi]  # optional — one target or an ordered list; see below
 promptTemplate: |                 # required — {{variable}} interpolation, see below
@@ -467,13 +467,13 @@ Key facts that bite people:
 - **A skill that reads the open web must be `web-reader`** (a test checks it). It runs in a bubblewrap sandbox with an empty home, no `sudo`, Docker, systemd or Redis, and a network that reaches public web addresses only. It sees just the paths in `files:`, e.g. `write: [~/.cache/reclaw/seen.txt]`; a trailing slash means a directory, and only `~/.cache/reclaw/` and the vault can be written. It has no cortex memory, and replies do not resume its session. The host needs `bwrap` and `socat` on the service's PATH; without them the run fails, it is never run unsandboxed. See [ADR 0017](docs/adr/0017-web-reader-sandbox.md).
 - **`timeout` is seconds and is a ceiling, not an extension.** Setting it *lowers* the cap from the 20-minute default. Omit it for anything heavy. (A schema default used to silently cap field-less skills at 120s; that was fixed — omitting now correctly inherits the 20-minute `SCHEDULED_TIMEOUT_MS`.)
 - **`dependsOn` needs `schedule: null`.** A skill can't both be cron-scheduled and be a dependent. Chains cascade (`A → B → C`) and are restart-safe via completion markers.
-- **`model` requires `backend: claude`.** It becomes `claude --model <value>` (`src/core/model-selection.ts`); without it, Claude runs use `RECLAW_CLAUDE_MODEL`, and if that is unset too, the CLI default (`~/.claude/settings.json` `model`), where changing your interactive `/model` default changes every unpinned skill. Full ids use hyphens (`claude-opus-5-5`); a dotted id fails the parse. A model with no `backend`, or with `backend: pi`, fails the parse: Pi's model is service-wide (`RECLAW_PI_MODEL`), and that variable only ever applies to Pi runs. A reply to a skill's message resumes its session on `RECLAW_CLAUDE_MODEL` when that is set; otherwise `claude --resume` keeps the session's model.
+- **`model` requires `backend: claude`.** It becomes `claude --model <value>` (`src/core/model-selection.ts`); without it, Claude runs use `RECLAW_CLAUDE_MODEL`, and if that is unset too, the CLI default (`~/.claude/settings.json` `model`), where changing your interactive `/model` default changes every unpinned skill. Full ids use hyphens (`claude-opus-5-5`); a dotted id fails the parse. A model with no `backend`, or with `backend: pi` or `agy`, fails the parse: their models are service-wide (`RECLAW_PI_MODEL`, `RECLAW_AGY_MODEL`), and each variable only ever applies to its own backend's runs. A reply to a skill's message resumes its session on `RECLAW_CLAUDE_MODEL` when that is set; otherwise `claude --resume` keeps the session's model.
 - **`fallback` reruns the skill on the next target in its list — only when the one tried cannot serve:**
   - **Backend down:** usage quota spent (`provider-quota-exhausted`, e.g. "You've hit your session limit"), rate limit, provider unreachable (Pi's `Connection error.`), auth, billing, or a missing or broken CLI. Every other target on that backend is skipped.
   - **Model refused** (`model-unavailable`): only that target is ruled out, so another model on the same backend is tried.
   - **No fallback on task failures** such as timeouts or agent errors, because those would most likely repeat elsewhere at double the cost.
   - **The message is marked:** it starts with `⚠️ Fallback: ran on <target> — <why the primary did not serve>` (an `ALL_CLEAR` stays silent), and replies resume the fallback's session.
-  - **Models don't carry across:** a Claude `model:` never follows the run to Pi; Pi uses `RECLAW_PI_MODEL`.
+  - **Models don't carry across:** a Claude `model:` never follows the run to Pi or agy; those use `RECLAW_PI_MODEL` and `RECLAW_AGY_MODEL`.
   - **If every target fails,** the last failure is reported and decides whether BullMQ retries the whole chain.
   - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so when the skill loads.
 
@@ -487,7 +487,21 @@ Key facts that bite people:
 
 When a cron fires, the scheduler builds a `ScheduledJob` and calls `enqueueScheduled`. The scheduled handler interpolates the prompt, resolves the tool allowlist for the `permissionProfile` (`src/core/permissions.ts`), and spawns the agent subprocess. The worker persists its result, then the delivery queue sends output to all authorized users.
 
-**Capability note (security):** both backends enforce the semantic tool list. Interactive Telegram chat intentionally uses the broad personal-agent profile: filesystem editing/search, Bash, web access, memory, skills, and subagents. Claude maps this to native `Task`/`Skill` capabilities; Pi maps it to its installed `subagent` extension and discovers installed skills such as `obsidian-vault`. Scheduled execution defaults to the smaller Read/Write/Bash/web/memory profile and does not inherit interactive delegation. Claude uses `--permission-mode dontAsk`, `--tools`, and `--allowedTools`; Pi uses `--tools`; an empty list maps to Claude `--tools ""` or Pi `--no-tools`. Agent subprocesses receive a closed runtime/provider environment rather than the complete service environment. Credential-dependent scheduled skills must declare closed `environment` grants, and unknown names invalidate the skill. For chat and `scheduled` runs this is ambient-authority reduction, not an OS sandbox: an agent with Bash/Read still runs as Reclaw's Unix user (ADR 0005). Only `web-reader` runs are sandboxed (ADR 0017).
+**Capability note (security):** every backend enforces the semantic tool list. Interactive Telegram chat intentionally uses the broad personal-agent profile: filesystem editing/search, Bash, web access, memory, skills, and subagents. Claude maps this to native `Task`/`Skill` capabilities; Pi maps it to its installed `subagent` extension and discovers installed skills such as `obsidian-vault`; agy gets its own names for the tools, and the skills in `RECLAW_AGY_SKILLS`. Scheduled execution defaults to the smaller Read/Write/Bash/web/memory profile and does not inherit interactive delegation. Claude uses `--permission-mode dontAsk`, `--tools`, and `--allowedTools`; Pi uses `--tools`; an empty list maps to Claude `--tools ""` or Pi `--no-tools`. Agent subprocesses receive a closed runtime/provider environment rather than the complete service environment. Credential-dependent scheduled skills must declare closed `environment` grants, and unknown names invalidate the skill. For chat and `scheduled` runs this is ambient-authority reduction, not an OS sandbox: an agent with Bash/Read still runs as Reclaw's Unix user (ADR 0005). Only `web-reader` runs are sandboxed (ADR 0017).
+
+### Running on agy
+
+`agy` is Google's Antigravity CLI (ADR 0028). Use it as the service's backend (`AGENT_BACKEND=agy`), for one skill (`backend: agy`), or in a `fallback:` or `RECLAW_CHAT_FALLBACK` list. Sign in once on the host, over SSH: `agy login --no-browser`.
+
+It differs from Claude and Pi in what a run can reach, because agy runs commands in a sandbox of its own and reclaw keeps that on:
+
+| On agy | |
+|---|---|
+| **Works** | Files (the vault, `~/.cache/reclaw`), `bun`/`git`/`jq`/`curl`, HTTPS, web search, subagents, skills, resumed sessions, memory through the cortex CLI |
+| **Out of reach for commands** | `sudo`, `systemctl`, `journalctl`, Docker, `~/.config`, and everything on localhost or addressed by IP (Redis, the Kubernetes API) |
+| **Refused** | `web-reader` skills: they run on their next fallback instead |
+
+So `homelab-watchdog`, which checks exactly the services in the second row, and `skill-quality-monitor`, which reads the journal, need `backend: claude` before `AGENT_BACKEND` becomes `agy`.
 
 Skills are not part of this repo — they live in the workspace at `~/dev/claude-plugins/reclaw/workspace/skills/`. See the workspace's `CLAUDE.md` for skill conventions.
 
@@ -543,12 +557,14 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `GMAIL_CLIENT_ID` + `GMAIL_CLIENT_SECRET`      | optional   | OAuth client for `/mail` (read-only Gmail). `/mail` is off without them; setting only one stops startup. Log in with `bun scripts/gmail-login.ts`; Google ends the login after 7 days while the app is in "Testing" mode. ADR 0018 |
 | `FUGUE_URL` + `FUGUE_TOKEN`      | optional               | A [Fugue](https://github.com/peterstorm/fugue) host (0.27.0 or later, with `HITL_REVIEWS_VIA_API=true`) whose reviews are shown in the chat, and a **team** token for it. The URL is `https://`, or `http://` on this machine. Setting only one stops startup. ADR 0027 |
 | `GEMINI_API_KEY`                 | optional               | Used by research LLM adapter                           |
-| `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude` or `pi`             |
+| `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude`, `pi` or `agy`      |
 | `RECLAW_CLAUDE_MODEL`           | unset                  | `claude --model` for every Claude run that names no model of its own (chat, skills, research); unset means the Claude CLI default, which your interactive `/model` changes |
 | `RECLAW_PI_PROVIDER`            | unset                  | Optional Pi `--provider`; unset means use Pi defaults  |
 | `RECLAW_PI_MODEL`               | unset                  | Optional Pi `--model` (Pi runs only); unset means use Pi defaults |
 | `RECLAW_PI_SCHEDULED_MODEL`     | unset                  | Optional Pi `--model` for **scheduled skills only** (chat keeps `RECLAW_PI_MODEL`); provider shared; unset means scheduled runs use `RECLAW_PI_MODEL` |
-| `RECLAW_CHAT_FALLBACK`          | unset                  | Where a chat turn reruns when its target cannot serve: a comma-separated list of `pi`, `claude` or `claude:<model>`, tried in order, e.g. `claude:sonnet,pi`. Unset means no chat fallback; a list only on `AGENT_BACKEND` is accepted and logged as inert at startup |
+| `RECLAW_AGY_MODEL`              | unset                  | Optional `agy --model` (agy runs only), an id from `agy models` such as `gemini-helium-high`; unset means agy's own default |
+| `RECLAW_AGY_SKILLS`             | unset                  | Skill directories an agy chat can use: absolute paths separated by `:`. agy finds none of the skills installed for Claude or Pi |
+| `RECLAW_CHAT_FALLBACK`          | unset                  | Where a chat turn reruns when its target cannot serve: a comma-separated list of `pi`, `agy`, `claude` or `claude:<model>`, tried in order, e.g. `claude:sonnet,pi`. Unset means no chat fallback; a list only on `AGENT_BACKEND` is accepted and logged as inert at startup |
 | `RECLAW_CHAT_FALLBACK_BACKEND` + `RECLAW_CHAT_FALLBACK_MODEL` | unset | Older one-target form of `RECLAW_CHAT_FALLBACK`; setting both forms is an error |
 | `LATITUDE` / `LONGITUDE` / `TZ_NAME` (else `TZ`) / `LOCATION_NAME` | Copenhagen defaults | Weather, sun-time skills |
 
@@ -661,7 +677,7 @@ src/
     shared-redis.ts           # one Redis connection for several stores, opened lazily, closed once
     quota-tracker.ts          # NotebookLM daily quota
     skill-watcher.ts          # chokidar on skills/*.yaml + per-file debounce/ready settle tracker
-    agent-backends/           # claude + pi backends behind one runner (spawn, parse, stream)
+    agent-backends/           # claude, pi + agy backends behind one runner (spawn, parse, stream)
     notebooklm-client.ts      # research/podcast adapter
     fugue-client.ts           # reads the reviews of a Fugue host and sends decisions (ADR 0027)
     shown-reviews.ts          # Redis hash with the Fugue reviews in the chat

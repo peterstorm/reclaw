@@ -436,6 +436,7 @@ describe('chat fallback config', () => {
   it.each([
     [{ RECLAW_CHAT_FALLBACK: 'pi,' }, 'chatFallback.1.backend'],
     [{ RECLAW_CHAT_FALLBACK: 'pi:glm' }, 'requires the claude backend'],
+    [{ RECLAW_CHAT_FALLBACK: 'agy:gemini-helium-high' }, 'agy RECLAW_AGY_MODEL'],
     [{ RECLAW_CHAT_FALLBACK: 'claude:' }, 'chatFallback.0.model'],
     [{ RECLAW_CHAT_FALLBACK: 'claude:claude-opus-5.5' }, 'hyphens'],
     [{ RECLAW_CHAT_FALLBACK: 'pi,pi' }, 'names pi more than once'],
@@ -502,6 +503,50 @@ describe('agent containment config', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain('RECLAW_AGENT_RUNTIME_MAX_SEC');
+  });
+});
+
+describe('agy config', () => {
+  it('takes agy as the backend and in the chat fallback', () => {
+    const result = loadConfig({
+      ...VALID_ENV,
+      AGENT_BACKEND: 'agy',
+      RECLAW_CHAT_FALLBACK: 'claude:sonnet,agy',
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        agentBackend: 'agy',
+        chatFallback: [{ backend: 'claude', model: 'sonnet' }, { backend: 'agy' }],
+      },
+    });
+  });
+
+  it('has no model and no skills by default', () => {
+    const result = loadConfig(VALID_ENV);
+    expect(result).toMatchObject({ ok: true, value: { agySkills: [] } });
+    expect(result.ok && result.value.agyModel).toBeUndefined();
+  });
+
+  it('parses the model and the skill directories', () => {
+    const result = loadConfig({
+      ...VALID_ENV,
+      RECLAW_AGY_MODEL: 'gemini-helium-high',
+      RECLAW_AGY_SKILLS: '/a/vault:/b/other',
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { agyModel: 'gemini-helium-high', agySkills: ['/a/vault', '/b/other'] },
+    });
+  });
+
+  it.each([
+    [{ RECLAW_AGY_MODEL: '--dangerously-skip-permissions' }, 'agyModel'],
+    [{ RECLAW_AGY_SKILLS: 'relative/path' }, 'must be absolute'],
+  ])('refuses to start on %j', (env, expected) => {
+    const result = loadConfig({ ...VALID_ENV, ...env });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain(expected);
   });
 });
 
