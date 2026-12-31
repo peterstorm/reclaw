@@ -45,6 +45,7 @@ import type { handleChatJob } from './orchestration/chat-handler.js';
 import { NOT_KNOWN } from './orchestration/fugue-reviews.js';
 import type { ResearchJobLike, handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
+import type { importScriptModule } from './orchestration/script-skill.js';
 import type { createWorkers } from './orchestration/worker.js';
 
 // NOTE: We do NOT use vi.mock() here because vitest + bun does not properly
@@ -270,6 +271,7 @@ describe('bootstrap', () => {
   let createSkillWatcherMock: ReturnType<typeof vi.fn>;
   let createSchedulerMock: ReturnType<typeof vi.fn>;
   let createWorkersMock: Mock<typeof createWorkers>;
+  let importScriptModuleMock: Mock<typeof importScriptModule>;
   let createSessionStoreMock: ReturnType<typeof vi.fn>;
   let createNotebookLMMock: Mock<
     (credentials: NotebookLMCredentials) => Promise<NotebookLMAdapter>
@@ -303,6 +305,9 @@ describe('bootstrap', () => {
     createSkillWatcherMock = vi.fn().mockReturnValue(mockSkillWatcher);
     createSchedulerMock = vi.fn().mockReturnValue(mockScheduler);
     createWorkersMock = vi.fn<typeof createWorkers>().mockReturnValue(mockWorkers);
+    importScriptModuleMock = vi
+      .fn<typeof importScriptModule>()
+      .mockResolvedValue({ run: async () => ({ kind: 'silent' }) });
     createSessionStoreMock = vi.fn().mockReturnValue({
       sessionStore: mockSessionStore,
       disconnect: mockDisconnectRedis,
@@ -349,6 +354,7 @@ describe('bootstrap', () => {
       createSkillWatcherFn: createSkillWatcherMock,
       createSchedulerFn: createSchedulerMock,
       createWorkersFn: createWorkersMock,
+      importScriptModuleFn: importScriptModuleMock,
       runAgentFn: runAgentMock,
       runAgentStreamingFn: runAgentStreamingMock,
       handleChatJobFn: handleChatJobMock,
@@ -524,6 +530,39 @@ describe('bootstrap', () => {
       mockSkillWatcher._triggerChange(new Map());
       mockSkillWatcher._triggerChange(inert);
       expect(inertWarnings()).toHaveLength(2);
+    });
+
+    it('runs the scripts of the start, and schedules one that comes later only after a restart', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const skill = (id: string) => {
+        const parsed = parseSkillConfig(
+          `name: x\nschedule: "0 9 * * 4"\npermissionProfile: scheduled\nscript: ${id}.ts`,
+          `${id}.yaml`,
+        );
+        if (!parsed.ok) throw new Error(parsed.error);
+        return parsed.value;
+      };
+      const atStart = skillRegistryFromList([skill('bank')]);
+      const updated = skillRegistryFromList([skill('bank'), skill('food-plan')]);
+      await bootstrap(makeDeps());
+      mockSkillWatcher._triggerChange(atStart);
+      mockSkillWatcher._triggerChange(updated);
+      mockSkillWatcher._triggerChange(updated);
+
+      expect(mockScheduler.reconcile.mock.calls).toEqual([[atStart], [atStart], [atStart]]);
+      expect(importScriptModuleMock.mock.calls).toEqual([['/workspace/skills/bank.ts']]);
+      expect(
+        warn.mock.calls.filter(([line]) => String(line).includes('wait for a restart')),
+      ).toEqual([[expect.stringContaining('food-plan')]]);
+
+      await capturedWorkerDeps().scheduledHandler(SCHEDULED_JOB);
+      const { importScriptModule } = handleScheduledJobMock.mock.calls[0]?.[1] as Parameters<
+        typeof handleScheduledJob
+      >[1];
+      await expect(importScriptModule('/workspace/skills/bank.ts')).resolves.toBeDefined();
+      await expect(importScriptModule('/workspace/skills/food-plan.ts')).rejects.toThrow(
+        'restart reclaw',
+      );
     });
   });
 

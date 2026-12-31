@@ -24,6 +24,19 @@ export function hasCycle(startId: SkillId, registry: SkillRegistry): boolean {
   return false;
 }
 
+/** The skills that run before this one, the nearest first, each once: a cycle ends the walk. */
+export function triggersOf(skill: SkillConfig, registry: SkillRegistry): readonly SkillConfig[] {
+  const triggers = new Set<SkillConfig>();
+  let current = skill;
+  while (current.dependsOn !== null) {
+    const trigger = registry.get(current.dependsOn);
+    if (trigger === undefined || triggers.has(trigger)) break;
+    triggers.add(trigger);
+    current = trigger;
+  }
+  return [...triggers];
+}
+
 /** A declared dependency the scheduler ignores, and why. */
 export type DependencyIssue =
   | { readonly kind: 'missing-trigger'; readonly skillId: SkillId; readonly dependsOn: SkillId }

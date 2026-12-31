@@ -12,7 +12,8 @@
  * nothing-to-report conditions, not throw.
  */
 
-import type { SkillId } from './types.js';
+import { triggersOf } from './skill-dependencies.js';
+import type { SkillConfig, SkillId, SkillRegistry } from './types.js';
 
 /**
  * A per-skill persistent directory. Survives between runs (that is the point):
@@ -47,3 +48,27 @@ export type ScriptRun = (context: ScriptContext) => Promise<ScriptOutcome>;
 
 /** The shape a script module must export. */
 export type ScriptModule = { readonly run: ScriptRun };
+
+/** Where a skill's script is: next to its YAML. */
+export const scriptPathOf = (skillsDir: string, { script }: { readonly script: string }): string =>
+  `${skillsDir}/${script}`;
+
+/**
+ * The skills that can run, and those that wait for a restart: their script is not among the
+ * `loaded` paths, or they depend on a skill that waits.
+ */
+export const splitByLoadedScripts = (
+  registry: SkillRegistry,
+  skillsDir: string,
+  loaded: { readonly has: (path: string) => boolean },
+): { readonly runnable: SkillRegistry; readonly waiting: readonly SkillId[] } => {
+  const isMissing = (skill: SkillConfig): boolean =>
+    'script' in skill && !loaded.has(scriptPathOf(skillsDir, skill));
+  const waiting = [...registry.values()]
+    .filter((skill) => [skill, ...triggersOf(skill, registry)].some(isMissing))
+    .map(({ id }) => id);
+  return {
+    runnable: new Map([...registry].filter(([id]) => !waiting.includes(id))),
+    waiting,
+  };
+};

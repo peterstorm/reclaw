@@ -49,6 +49,8 @@ import type {
 import type { handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
 import type { CronScheduler } from './orchestration/scheduler.js';
+import { type ScriptModules, createScriptModules } from './orchestration/script-modules.js';
+import type { importScriptModule } from './orchestration/script-skill.js';
 import { createTurnStops } from './orchestration/turn-stops.js';
 import type { Workers, createWorkers } from './orchestration/worker.js';
 
@@ -70,6 +72,7 @@ export type BootstrapDeps = {
     isJobKnown: (jobId: string) => Promise<boolean>,
     isJobCompleted: (jobId: string) => Promise<boolean>,
   ) => CronScheduler;
+  readonly importScriptModuleFn?: typeof importScriptModule;
   readonly createWorkersFn?: typeof createWorkers;
   /** The backend runner every non-streaming agent run reaches after backend and model resolution. */
   readonly runAgentFn?: typeof runAgent;
@@ -97,6 +100,7 @@ type AdapterFactories = Required<
     | 'createQueuesFn'
     | 'createSkillWatcherFn'
     | 'createSchedulerFn'
+    | 'importScriptModuleFn'
   >
 >;
 
@@ -162,6 +166,7 @@ type Components = {
   /** Releases the session store and the quota tracker, and their shared connection. */
   readonly disconnectRedis: () => Promise<void>;
   readonly skillWatcher: SkillWatcher;
+  readonly scripts: ScriptModules;
   readonly scheduler: CronScheduler;
   readonly notebookLM: LazyNotebookLM;
 };
@@ -228,6 +233,9 @@ async function resolveAdapterFactories(
     createSchedulerFn:
       injected.createSchedulerFn ??
       (await import('./orchestration/scheduler.js').then((m) => m.createScheduler)),
+    importScriptModuleFn:
+      injected.importScriptModuleFn ??
+      (await import('./orchestration/script-skill.js').then((m) => m.importScriptModule)),
   };
 }
 
@@ -459,7 +467,8 @@ async function buildComponents(
     queues.isScheduledJobKnown,
     queues.isScheduledJobCompleted,
   );
-  reconcileOnRegistryChange(skillWatcher, scheduler, config.agentBackend);
+  const scripts = createScriptModules(config.skillsDir, factories.importScriptModuleFn);
+  reconcileOnRegistryChange(skillWatcher, scripts, scheduler, config.agentBackend);
   return {
     telegram,
     queues,
@@ -467,6 +476,7 @@ async function buildComponents(
     quotaTracker: redisStores.quotaTracker,
     disconnectRedis: redisStores.disconnect,
     skillWatcher,
+    scripts,
     scheduler,
     notebookLM: lazyNotebookLM(config, injected.createNotebookLMAdapterFn ?? loadNotebookLMAdapter),
     searchMail: await mailSearch(config),
@@ -623,29 +633,38 @@ async function quotaTrackerOn(redis: Redis): Promise<QuotaTracker> {
 }
 
 /**
- * On every (re)load, reconcile the cron schedule and name the skills an outage of their
- * backend would stop even though they declare a fallback. The registry changes once per
- * file at startup, so only skills not named since the last change are logged.
+ * On every (re)load, reconcile the cron schedule with the skills that can run, and name
+ * those that wait for a restart and those an outage of their backend would stop even though
+ * they declare a fallback. Only skills not named since the last change are logged.
  */
 function reconcileOnRegistryChange(
   skillWatcher: SkillWatcher,
+  scripts: ScriptModules,
   scheduler: CronScheduler,
   serviceBackend: AppConfig['agentBackend'],
 ): void {
-  let knownInert: readonly SkillId[] = [];
+  const warnOfWaiting = warnOfNew('Skills that wait for a restart of reclaw');
+  const warnOfInert = warnOfNew('Skills with no fallback on another backend');
   skillWatcher.onRegistryChange((registry) => {
+    const { runnable, waiting } = scripts.admit(registry);
+    warnOfWaiting(waiting);
     try {
-      scheduler.reconcile(registry);
+      scheduler.reconcile(runnable);
     } catch (err: unknown) {
       console.error('[main] Failed to reconcile scheduler:', err);
     }
-    const inert = skillsWithInertFallback(registry.values(), serviceBackend);
-    const newlyInert = inert.filter((id) => !knownInert.includes(id));
-    knownInert = inert;
-    if (newlyInert.length > 0) {
-      console.warn(`[main] Skills with no fallback on another backend: ${newlyInert.join(', ')}`);
-    }
+    warnOfInert(skillsWithInertFallback(registry.values(), serviceBackend));
   });
+}
+
+/** Logs the skills that were not in the list before. One that leaves it and returns is named again. */
+function warnOfNew(what: string): (ids: readonly SkillId[]) => void {
+  let known: readonly SkillId[] = [];
+  return (ids) => {
+    const added = ids.filter((id) => !known.includes(id));
+    known = ids;
+    if (added.length > 0) console.warn(`[main] ${what}: ${added.join(', ')}`);
+  };
 }
 
 const NOTEBOOKLM_AUTH_LOG: Readonly<Record<NotebookLMCredentials['kind'], string>> = {
@@ -714,7 +733,7 @@ function createJobWorkers(
   config: AppConfig,
   components: Pick<
     Components,
-    'telegram' | 'sessionStore' | 'queues' | 'skillWatcher' | 'scheduler'
+    'telegram' | 'sessionStore' | 'queues' | 'skillWatcher' | 'scripts' | 'scheduler'
   >,
   agents: Pick<
     AgentRuntime,
@@ -723,7 +742,7 @@ function createJobWorkers(
   jobs: Omit<JobRuntime, 'handleResearchJobFn' | 'handlePodcastJobFn'>,
   notebookHandlers: NotebookJobHandlers,
 ): Workers {
-  const { telegram, sessionStore, queues, skillWatcher, scheduler } = components;
+  const { telegram, sessionStore, queues, skillWatcher, scripts, scheduler } = components;
   const { triggerCortexExtraction } = agents;
   // The stop button on a chat turn's status message ends that turn (bot and worker share this process).
   const turnStops = createTurnStops();
@@ -747,6 +766,7 @@ function createJobWorkers(
         processEnvironment: process.env,
         sessionStore,
         recordSkillQuality: agents.recordSkillQuality,
+        importScriptModule: scripts.importModule,
         completionMode: 'durable',
       }),
     reminderHandler: (job) => jobs.handleReminderJobFn(job, { telegram }),
