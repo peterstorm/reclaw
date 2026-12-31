@@ -133,6 +133,25 @@ describe('an agent that waits for its own agents', () => {
     ).toEqual([[33 * M, { kind: 'done', workedMs: 32 * M + 5 * S }]]);
   });
 
+  it('is never told of, however long it works and waits, until it rests, asks or stands in a menu', () => {
+    const what = fc.constantFrom('1 monitor', '2 background agents', '1 shell, 1 MCP task');
+    const busy = fc.oneof(
+      fc.constantFrom(works('5s'), works('2h 3m 4s'), null),
+      what.map((left) => waits('They look at it.', left)),
+    );
+    const looks = fc.array(fc.tuple(fc.integer({ min: 0, max: 60 * M }), busy), { maxLength: 20 });
+    fc.assert(
+      fc.property(looks, (steps) => {
+        let at = 0;
+        const timed = steps.map(([after, shown]) => {
+          at += after;
+          return [at, shown] as const;
+        });
+        expect(run(timed)).toEqual([]);
+      }),
+    );
+  });
+
   it('is told of when it asks something meanwhile', () => {
     const asks = waits('They look at it. Shall I go on?', '1 monitor');
     expect(

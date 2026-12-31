@@ -128,6 +128,8 @@ Decisions: `docs/adr/0033-tmux-in-the-chat.md`, `docs/adr/0036-agents-in-tmux-as
 | **Menu** | The numbered rows that an agent shows when it asks: a question, a permission, or a choice (any other menu). One row is marked, and Enter chooses it, except where rows are ticked. | The buttons under the message, which leave out what allows more than this once |
 | **Own words** | An answer that is written into the last row of a question. | A message to the agent, which goes into its input box |
 | **Ending** | The last paragraph of an agent's answer, once its turn is over. It can ask something in words. | A menu, where the agent stands still until it is answered |
+| **Goes on by itself** | An agent whose turn is over, while an agent, a workflow, a monitor or a task that it started still runs. It counts as at work, unless it asks something. | Rests, which is waiting for the user |
+| **Covered input** | The input box of an agent, when something was printed over it. Nobody can see what stands in it, so nothing is typed there. | A menu, which takes the place of the box |
 | **Notice** | A message that nobody asked for: an agent waits for an answer, ends with a question, or is done after long work. | — |
 
 ## Mail search (/mail)
