@@ -322,7 +322,28 @@ describe('syncing', () => {
     });
     expect(ledger.latestBalances('unknown')).toBeNull();
   });
+
+  it('gives each read day of an account once, with all its balances', async () => {
+    const { bank, ledger, ports } = await linked(consent({ a: 'uid-a', b: 'uid-b' }));
+    const both = (hundredths: number) =>
+      ['FWAV', 'ITAV'].map((type) => ({ type, hundredths, currency: 'DKK' }));
+    const balances: BankGateway['balances'] = async (uid) =>
+      ok(both(uid === 'uid-a' ? 1_00 : 2_00));
+    bank.now = daysLater(1);
+    await syncBank({ ...ports, gateway: { ...ports.gateway, balances } }, 'all');
+    expect(ledger.balances()).toEqual([
+      { accountId: 'a', ...firstDay },
+      { accountId: 'b', ...firstDay },
+      { accountId: 'a', date: '2026-12-31', balances: both(1_00) },
+      { accountId: 'b', date: '2026-12-31', balances: both(2_00) },
+    ]);
+  });
 });
+
+const firstDay = {
+  date: '2026-12-30',
+  balances: [{ type: 'CLBD', hundredths: 500000, currency: 'DKK' }],
+};
 
 describe('the daily run', () => {
   it('is silent when it read everything', async () => {

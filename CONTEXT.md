@@ -135,11 +135,11 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 
 ## Bank data (accounts → local ledger)
 
-Code: `src/core/{bank,bank-ports,spending-categories,spending,spending-summary,daily-spending}.ts`,
-`src/infra/{enable-banking,bank-ledger,category-note}.ts`, `src/orchestration/{bank-sync,bank-summary}.ts`,
-`scripts/bank.ts`, skills `bank-sync`, `bank-summary` and `daily-spending`.
+Code: `src/core/{bank,bank-ports,spending-categories,spending,spending-summary,daily-spending,month-figures,week-figures,spending-notes,generated-notes-port}.ts`,
+`src/infra/{enable-banking,bank-ledger,category-note,generated-notes}.ts`, `src/orchestration/{bank-sync,bank-summary,spending-notes}.ts`,
+`scripts/bank.ts`, skills `bank-sync`, `bank-summary`, `daily-spending` and `spending-notes`.
 Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-categories-in-the-vault.md`,
-`docs/adr/0025-daily-spending-message.md`.
+`docs/adr/0025-daily-spending-message.md`, `docs/adr/0029-spending-history-in-the-vault.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
@@ -155,6 +155,8 @@ Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-
 | **Purchase** | One booked payment to a payee. Two on one day are two. | A shopping day: Jyske gives the day of booking, not always the day of the purchase |
 | **Put aside** | Money sent to a payee under Savings. It left the linked accounts and is not spent. | Own transfer |
 | **Newly booked** | Money out that the ledger first stored in the 24 hours up to 07:00, whatever day it was booked. | Yesterday's purchases: some are booked days later |
+| **Spending notes** | The history in `<vault>/personal/spending/`: an overview and a note per month, made anew from the ledgers every morning. | The category note and the watchlist, which the user writes |
+| **Left** | What the bank says is available on all covered accounts together, never more than what is booked: a credit limit is not the user's money. What is reserved is already off it. | Left of the weekly food budget |
 | **Reserved** | Money held for card purchases that are not booked. Known as one sum, from two balances. | Pending rows, which are bills to come |
 
 ## Groceries (store accounts → local ledger)

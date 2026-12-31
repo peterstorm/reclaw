@@ -10,8 +10,9 @@
  *   bun scripts/bank.ts spending     --from YYYY-MM-DD [--to YYYY-MM-DD]
  *   bun scripts/bank.ts summary      [--month YYYY-MM]   the monthly message; without --month, last month
  *   bun scripts/bank.ts daily                   this morning's message about what was newly booked
+ *   bun scripts/bank.ts notes                   bring the spending notes in the vault up to date now
  *
- * Env: RECLAW_VAULT_ROOT overrides the vault that has the category note (default ~/dev/notes/remotevault).
+ * Env: RECLAW_VAULT_ROOT overrides the vault that has the user's notes and gets the spending notes (default ~/dev/notes/remotevault).
  * Prints JSON, except `summary` and `daily`; amounts are text with their currency. Exit 1 with the reason on stderr, or, when an
  * account could not be synced, in the printed result.
  * The words on an incoming payment are withheld: its sender wrote them (ADR 0020).
@@ -39,7 +40,10 @@ import { parseMonth, spendingByCategory } from '../src/core/spending.js';
 import { BANK_LEDGER_PATH, openBankLedger } from '../src/infra/bank-ledger.js';
 import { readCategoryNote } from '../src/infra/category-note.js';
 import { enableBankingGateway, loadEnableBankingApp } from '../src/infra/enable-banking.js';
+import { saveNotesIn } from '../src/infra/generated-notes.js';
+import { GROCERY_LEDGER_PATH, openGroceryLedger } from '../src/infra/grocery-ledger.js';
 import { DEFAULT_VAULT_ROOT } from '../src/infra/learning-vault.js';
+import { readWatchlistNote } from '../src/infra/watchlist-note.js';
 import { summariseDay, summariseMonth } from '../src/orchestration/bank-summary.js';
 import {
   type BankPorts,
@@ -47,9 +51,10 @@ import {
   linkBank,
   syncBank,
 } from '../src/orchestration/bank-sync.js';
+import { writeSpendingNotes } from '../src/orchestration/spending-notes.js';
 
 const USAGE =
-  'usage: bank.ts link | authorize <address> | sync | status | transactions | spending | summary | daily';
+  'usage: bank.ts link | authorize <address> | sync | status | transactions | spending | summary | daily | notes';
 
 const fail = (reason: string): never => {
   process.stderr.write(`bank: ${reason}\n`);
@@ -72,7 +77,8 @@ const [command, address] = positionals;
 
 const ledger = openBankLedger(BANK_LEDGER_PATH);
 const now = (): Date => new Date();
-const readRules = () => readCategoryNote(process.env.RECLAW_VAULT_ROOT ?? DEFAULT_VAULT_ROOT);
+const vaultRoot = process.env.RECLAW_VAULT_ROOT ?? DEFAULT_VAULT_ROOT;
+const readRules = () => readCategoryNote(vaultRoot);
 
 const connect = async (): Promise<BankPorts> => ({
   ledger,
@@ -191,6 +197,23 @@ const COMMANDS = new Map<string | undefined, () => void | Promise<void>>([
           ? [message.text]
           : ['No message this morning: the ledger has nothing newly booked.', ...message.behind];
       process.stdout.write(`${lines.join('\n')}\n`);
+    },
+  ],
+  [
+    'notes',
+    async () => {
+      const receipts = openGroceryLedger(GROCERY_LEDGER_PATH);
+      const readWatchlist = () => readWatchlistNote(vaultRoot);
+      const save = saveNotesIn(vaultRoot);
+      const written = await writeSpendingNotes({
+        ledger,
+        receipts,
+        readRules,
+        readWatchlist,
+        save,
+        now,
+      }).finally(() => receipts.close());
+      print({ changed: written.ok ? written.value : fail(written.error) });
     },
   ],
 ]);
