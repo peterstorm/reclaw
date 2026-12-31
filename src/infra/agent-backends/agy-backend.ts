@@ -72,6 +72,8 @@ function grantsFor(allowedTools: readonly string[]): Grants {
 // ─── Launch ───────────────────────────────────────────────────────────────────
 
 const AGENT = 'reclaw';
+/** The agent a run can delegate to. agy has none of its own, and calls only those the main one names. */
+const HELPER = 'helper';
 const PLUGIN = `.agents/plugins/${AGENT}`;
 const SETTINGS = 'settings.json';
 const PROMPT = 'prompt.md';
@@ -81,7 +83,9 @@ export const MAX_MESSAGE_BYTES = 150_000;
 
 const COMMAND_NOTE = `# Commands
 
-Your commands run in a sandbox. They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.`;
+Your commands run in a sandbox. They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.
+
+You can edit, test and commit in the user's repositories. You have no GitHub login or SSH key, so you cannot push or open a pull request: leave the work committed on a branch, and tell the user which one to push.`;
 
 const contextSection = ({ path, text }: ContextFile): string => `# From ${path}\n\n${text.trim()}`;
 
@@ -93,13 +97,29 @@ function instructions({ appendSystemPrompt, context }: LaunchOptions, grants: Gr
   ].join('\n\n');
 }
 
-/** The agent file: a JSON value is also a YAML value, so nothing needs escaping by hand. */
-function agentFile(body: string, grants: Grants, skills: readonly string[]): string {
+/** What sets the main agent and its helper apart. */
+const ROLES = {
+  main: [`name: ${AGENT}`, 'description: Reclaw', 'mainAgent: true', 'subagent: false'],
+  helper: [
+    `name: ${HELPER}`,
+    'description: Does one task you describe in full, in a context of its own, and reports back.',
+    'mainAgent: false',
+    'subagent: true',
+  ],
+} as const;
+
+/** An agent file: a JSON value is also a YAML value, so nothing needs escaping by hand. */
+function agentFile(
+  role: keyof typeof ROLES,
+  body: string,
+  grants: Grants,
+  skills: readonly string[],
+): string {
   return [
     '---',
-    `name: ${AGENT}`,
-    'description: Reclaw',
+    ...ROLES[role],
     `tools: ${JSON.stringify([...grants.tools])}`,
+    ...(grants.tools.has('invoke_subagent') ? [`agents: ${JSON.stringify([HELPER])}`] : []),
     // Skills are announced by the default components. Without skills those only cost tokens.
     ...(skills.length > 0
       ? [`skills: ${JSON.stringify(skills)}`]
@@ -108,8 +128,6 @@ function agentFile(body: string, grants: Grants, skills: readonly string[]): str
     'inheritCustomizations: false',
     'inheritMcp: false',
     `commandExecutionPolicy: ${grants.tools.has('run_command') ? 'sandbox' : 'off'}`,
-    'mainAgent: true',
-    'subagent: false',
     'model: inherit',
     '---',
     '',
@@ -154,6 +172,12 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
       ? prompt
       : `My message is too long to send here. Read all of ${promptPath}, in parts if needed, and do what it says.`;
   const skills = grants.skills ? opts.skillDirectories : [];
+  const body = instructions(opts, grants);
+  // The helper has the same tools and limits, and cannot delegate further.
+  const helperGrants: Grants = {
+    ...grants,
+    tools: new Set([...grants.tools].filter((tool) => tool !== 'invoke_subagent')),
+  };
 
   return {
     argv: [
@@ -182,7 +206,10 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
     stdin: `${JSON.stringify({ event: 'user', message: { content: message } })}\n`,
     files: {
       [`${PLUGIN}/plugin.json`]: JSON.stringify({ name: AGENT }),
-      [`${PLUGIN}/agents/${AGENT}.md`]: agentFile(instructions(opts, grants), grants, skills),
+      [`${PLUGIN}/agents/${AGENT}.md`]: agentFile('main', body, grants, skills),
+      ...(grants.tools.has('invoke_subagent')
+        ? { [`${PLUGIN}/agents/${HELPER}.md`]: agentFile('helper', body, helperGrants, skills) }
+        : {}),
       [SETTINGS]: settingsFile(granted, promptPath),
       ...(promptPath !== null ? { [PROMPT]: prompt } : {}),
     },

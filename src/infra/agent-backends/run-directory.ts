@@ -6,6 +6,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { errorMessage } from '../../core/error-message.js';
 import type { ContextFile, FileBackend, LaunchOptions, LaunchPlan } from './types.js';
 
 /** A context file is optional: only its absence is ignored. */
@@ -33,6 +34,7 @@ export async function resolveStorePath(path: string): Promise<string> {
   return [...new Set(entries)].join(':');
 }
 
+/** `remove` never rejects. */
 type OpenRunDirectory = Readonly<{ plan: LaunchPlan; remove: () => Promise<void> }>;
 
 /** Throws when a file cannot be read or written; then nothing is left behind. */
@@ -46,7 +48,11 @@ export async function openRunDirectory(
   ).flat();
   // mkdtemp makes it private to the user: the files hold the prompt and the personality.
   const runDirectory = await mkdtemp(join(tmpdir(), `reclaw-${backend.name}-`));
-  const remove = () => rm(runDirectory, { recursive: true, force: true });
+  // A run that is over stays over: failing it here would drop its answer and run it again.
+  const remove = () =>
+    rm(runDirectory, { recursive: true, force: true }).catch((e: unknown) =>
+      console.error(`[runner] could not remove ${runDirectory}: ${errorMessage(e)}`),
+    );
   try {
     const plan = backend.planLaunch({ ...options, runDirectory, context });
     for (const [name, contents] of Object.entries(plan.files)) {

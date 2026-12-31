@@ -1,8 +1,16 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agyBackend } from './agy-backend.js';
 import { resolveStorePath } from './run-directory.js';
 import { runAgent, runAgentStreaming } from './runner.js';
@@ -100,6 +108,27 @@ describe.each(RUNNERS)('%s with a backend that needs files', (_, run) => {
       failure: { kind: 'session-invalid', detail: error },
     });
     expect(existsSync(seen[0]?.directory ?? '')).toBe(false);
+  });
+
+  it('keeps the answer when the files cannot be removed', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { seen, options } = fakeAgy();
+    const spawn: SpawnFn = (...args) => {
+      const proc = options._spawn?.(...args);
+      if (proc === undefined) throw new Error('no fake agy');
+      const locked = join(seen[0]?.directory ?? '', 'locked');
+      mkdirSync(locked);
+      writeFileSync(join(locked, 'file'), '');
+      chmodSync(locked, 0o500);
+      return proc;
+    };
+    const result = await run(agyBackend, { ...options, _spawn: spawn });
+    const directory = seen[0]?.directory ?? '';
+    chmodSync(join(directory, 'locked'), 0o700);
+    await rm(directory, { recursive: true });
+    expect(result).toMatchObject({ ok: true, output: 'hi' });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining(directory));
+    logged.mockRestore();
   });
 
   it('starts nothing when a context file cannot be read', async () => {

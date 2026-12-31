@@ -497,9 +497,12 @@ It differs from Claude and Pi in what a run can reach, because agy runs commands
 
 | On agy | |
 |---|---|
-| **Works** | Files (the vault, `~/.cache/reclaw`), `bun`/`git`/`jq`/`curl`, HTTPS, web search, subagents, skills, resumed sessions, memory through the cortex CLI |
+| **Works** | Files (the vault, `~/.cache/reclaw`), `bun`/`git`/`jq`/`curl`/`nix`, HTTPS, web search, subagents, skills, resumed sessions, memory through the cortex CLI |
 | **Out of reach for commands** | `sudo`, `systemctl`, `journalctl`, Docker, `~/.config`, and everything on localhost or addressed by IP (Redis, the Kubernetes API) |
+| **No login for** | GitHub and SSH: an agy chat edits, tests and commits in a repository, but cannot push or open a pull request |
 | **Refused** | `web-reader` skills: they run on their next fallback instead |
+
+A conversation keeps the tools and system prompt it started with. A reply to a scheduled skill's message therefore has that skill's smaller tool set; `/new` starts one with all of chat's.
 
 So `homelab-watchdog`, which checks exactly the services in the second row, and `skill-quality-monitor`, which reads the journal, need `backend: claude` before `AGENT_BACKEND` becomes `agy`.
 

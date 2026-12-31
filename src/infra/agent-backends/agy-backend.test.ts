@@ -14,12 +14,13 @@ const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
   });
 
 const AGENT_FILE = '.agents/plugins/reclaw/agents/reclaw.md';
-const agentFile = (launch: LaunchPlan): string => launch.files[AGENT_FILE] ?? '';
+const HELPER_FILE = '.agents/plugins/reclaw/agents/helper.md';
+const agentFile = (launch: LaunchPlan, path = AGENT_FILE): string => launch.files[path] ?? '';
 
 /** The frontmatter as a map: every value the backend writes is JSON or a bare word. */
-const frontmatter = (launch: LaunchPlan): Record<string, string> =>
+const frontmatter = (launch: LaunchPlan, path = AGENT_FILE): Record<string, string> =>
   Object.fromEntries(
-    (agentFile(launch).split('---\n')[1] ?? '')
+    (agentFile(launch, path).split('---\n')[1] ?? '')
       .trim()
       .split('\n')
       .map((line) => {
@@ -124,6 +125,30 @@ describe('agyBackend.planLaunch', () => {
         expect(['sandbox', 'off']).toContain(frontmatter(launch).commandExecutionPolicy);
       }),
     );
+  });
+
+  it('gives a run that may delegate a helper with the same tools and limits, less delegation', () => {
+    const launch = plan({ allowedTools: ['Read', 'Bash', 'Task'], appendSystemPrompt: 'Persona.' });
+    expect(frontmatter(launch).agents).toBe('["helper"]');
+    expect(frontmatter(launch, HELPER_FILE)).toMatchObject({
+      name: 'helper',
+      tools: '["read_file","run_command"]',
+      commandExecutionPolicy: 'sandbox',
+      mainAgent: 'false',
+      subagent: 'true',
+    });
+    expect(frontmatter(launch, HELPER_FILE).agents).toBeUndefined();
+    expect(agentFile(launch, HELPER_FILE)).toContain('Persona.');
+  });
+
+  it('has no helper when the run may not delegate', () => {
+    const launch = plan({ allowedTools: ['Read', 'Bash'] });
+    expect(launch.files[HELPER_FILE]).toBeUndefined();
+    expect(frontmatter(launch).agents).toBeUndefined();
+  });
+
+  it('tells a run with commands that it cannot push', () => {
+    expect(agentFile(plan({ allowedTools: ['Bash'] }))).toContain('cannot push');
   });
 
   it('names only tools agy knows, whatever it is asked for', () => {

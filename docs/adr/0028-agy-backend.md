@@ -37,6 +37,8 @@ assumptions. What follows was measured on agy 1.6.1.
 - **A long prompt is a file** in the run's directory, and the message says to read it.
 - **The login is the file:** every run sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`.
 - **The model is service-wide** (`RECLAW_AGY_MODEL`), as Pi's is. An agy id includes the effort.
+- **A run that may delegate brings its helper.** agy has no subagent of its own, and calls only those the main agent's file
+  names. The helper has the same tools and sandbox, and cannot delegate further.
 - **The agent is given what agy does not read:** the workspace's `CLAUDE.md` and the memories cortex keeps ready.
 - **The backend names are one list,** `AGENT_BACKEND_NAMES`, which config, skills, sessions and jobs parse against.
 
@@ -44,6 +46,10 @@ assumptions. What follows was measured on agy 1.6.1.
 
 - A skill that needs systemd, Docker, Kubernetes, Redis or `~/.config` cannot do its work on agy. The agent is told that a
   service it cannot reach is not known to be down. The README names the skills to pin first.
+- agy masks the GitHub login and SSH keys, so an agy chat can implement and commit, and somebody else pushes. The agent is
+  told so.
+- agy keeps the tools and system prompt a conversation started with. A reply to a scheduled skill's message has that
+  skill's tools, not chat's.
 - `--no-server` is required: a shared agy server would run the commands outside the run's scope (ADR 0013).
 - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is in the binary and not in the docs. If a later agy drops it, runs fail as
   `provider-authentication` and fall back, and `credential-health` reports the login.
