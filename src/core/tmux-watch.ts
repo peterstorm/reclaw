@@ -6,9 +6,15 @@
 // at the panes, and hands what it saw and the time to `watch`.
 
 import { match } from 'ts-pattern';
-import type { MenuId } from './tmux-menu.js';
+import type { Menu, MenuId } from './tmux-menu.js';
 import type { PaneRef, SeenPane } from './tmux-pane.js';
-import { type AgentScreen, type Ending, asksInWords, isSameEnding } from './tmux-screen.js';
+import {
+  type AgentScreen,
+  type Ending,
+  asksInWords,
+  doingOf,
+  isSameEnding,
+} from './tmux-screen.js';
 
 const MINUTE_MS = 60_000;
 /** A question that stands this long is not being answered at the computer. */
@@ -73,40 +79,22 @@ const workedSince = (before: Watched | undefined, now: number): number | null =>
   return before.workedSince + (now - before.since);
 };
 
-/**
- * Whether it needs nobody. An agent whose turn is over is still at work while agents or monitors of
- * its own run, unless it asks something. No agent says that it works while its menu is open, so
- * without a menu that can be read its input box is only drawn over, as pi's is by what an extension prints.
- */
-function isAtWork({ input, activity, ending }: AgentScreen): boolean {
-  if (input.kind === 'closed') return input.menu === null && activity.kind === 'working';
-  return activity.kind === 'working' || (activity.goesOn && !asksInWords(ending));
+/** What is known of an agent that stands in a menu. */
+function inMenu(before: Watched | undefined, menu: Menu | null, now: number): Watched {
+  const question = menu?.id ?? null;
+  if (before?.kind === 'asks' && before.question === question) return before;
+  const since = workedSince(before, now);
+  // The menu of a command that the user gave is open because the user sits there.
+  const isAsked = (menu !== null && menu.kind !== 'choice') || since !== null;
+  return { kind: 'asks', question, since: now, workedSince: since, isTold: !isAsked };
 }
 
-/** What is known of a pane after this look; null when no agent runs there. */
-function next(before: Watched | undefined, seen: SeenPane, now: number): Watched | null {
-  const { shows } = seen;
-  if (shows.kind === 'program') return null;
-  // A look that failed says nothing.
-  if (shows.kind === 'unseen') return before ?? null;
-  const since = workedSince(before, now);
-
-  if (isAtWork(shows)) {
-    const time = shows.activity.kind === 'working' ? shows.activity.time : null;
-    return { kind: 'works', since: Math.min(since ?? now, now - lengthOf(time)) };
-  }
-  if (shows.input.kind === 'closed') {
-    const { menu } = shows.input;
-    const question = menu?.id ?? null;
-    if (before?.kind === 'asks' && before.question === question) return before;
-    // The menu of a command that the user gave is open because the user sits there.
-    const isAsked = (menu !== null && menu.kind !== 'choice') || since !== null;
-    return { kind: 'asks', question, since: now, workedSince: since, isTold: !isAsked };
-  }
-  const isWrittenTo = shows.input.kind !== 'empty';
-  const { ending } = shows;
+/** What is known of an agent that rests. */
+function atRest(before: Watched | undefined, { input, ending }: AgentScreen, now: number): Watched {
+  const isWrittenTo = input.kind !== 'empty';
   if (before?.kind !== 'rests') {
     // What rested before the first look is old, and what the user opened a menu in is known.
+    const since = workedSince(before, now);
     const workedMs = since === null ? 0 : now - since;
     return { kind: 'rests', since: now, workedMs, ending, isTold: since === null || isWrittenTo };
   }
@@ -122,6 +110,27 @@ function next(before: Watched | undefined, seen: SeenPane, now: number): Watched
     ending,
     isTold: isWrittenTo,
   };
+}
+
+/** What is known of a pane after this look; null when no agent runs there. */
+function next(before: Watched | undefined, { shows }: SeenPane, now: number): Watched | null {
+  if (shows.kind === 'program') return null;
+  // A look that failed says nothing.
+  if (shows.kind === 'unseen') return before ?? null;
+  const since = workedSince(before, now) ?? now;
+  return (
+    match(doingOf(shows))
+      .returnType<Watched>()
+      .with({ kind: 'works' }, ({ time }) => ({
+        kind: 'works',
+        since: Math.min(since, now - lengthOf(time)),
+      }))
+      // It needs nobody, and what it waits for is its work too.
+      .with({ kind: 'goes-on' }, () => ({ kind: 'works', since }))
+      .with({ kind: 'in-menu' }, ({ menu }) => inMenu(before, menu, now))
+      .with({ kind: 'rests' }, () => atRest(before, shows, now))
+      .exhaustive()
+  );
 }
 
 const noticeOf = (watched: Watched, seen: SeenPane, now: number): Notice | null => {

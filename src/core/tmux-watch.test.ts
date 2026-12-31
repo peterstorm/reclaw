@@ -163,7 +163,7 @@ describe('an agent that waits for its own agents', () => {
     const looks = [[0, busy] as const, ...over];
     expect(seePane(pi, piOverwritten).shows).toMatchObject({
       activity: { kind: 'working' },
-      input: { kind: 'closed', menu: null },
+      input: { kind: 'covered' },
     });
     expect(run(looks, pi)).toEqual([]);
   });

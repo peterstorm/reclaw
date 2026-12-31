@@ -19,8 +19,10 @@ import {
 } from './tmux-menu.js';
 import {
   type AgentScreen,
+  type Doing,
   type Input,
   agentNamed,
+  doingOf,
   readAgentScreen,
   screenText,
 } from './tmux-screen.js';
@@ -270,18 +272,21 @@ const asksOf = (menu: Menu | null): string =>
     .with(undefined, () => '❓ asks you something, or has a menu open')
     .exhaustive();
 
+/** Since when an agent rests, and what of its own still runs. */
+const restOf = ({ at, stillRuns }: Omit<Doing & { kind: 'rests' }, 'kind'>): string =>
+  `${at === null ? '' : `, done ${at}`}${stillRuns === null ? '' : ` · ${stillRuns}`}`;
+
 /** What an agent is at. */
-const stateOf = ({ input, activity }: AgentScreen): string => {
-  if (input.kind === 'closed') return asksOf(input.menu);
-  const state = match(activity)
-    .with({ kind: 'working' }, ({ time }) => `⏳ works${time === null ? '' : ` for ${time} now`}`)
-    .with({ kind: 'resting' }, ({ at, goesOn }) => {
-      const state = goesOn ? '⏳ goes on by itself' : '💤 waits for you';
-      return at === null ? state : `${state}, done ${at}`;
-    })
+const stateOf = (screen: AgentScreen): string => {
+  const state = match(doingOf(screen))
+    .with({ kind: 'in-menu' }, ({ menu }) => asksOf(menu))
+    .with({ kind: 'works' }, ({ time }) => `⏳ works${time === null ? '' : ` for ${time} now`}`)
+    .with({ kind: 'goes-on' }, (rest) => `⏳ goes on by itself${restOf(rest)}`)
+    .with({ kind: 'rests' }, (rest) => `💤 waits for you${restOf(rest)}`)
     .exhaustive();
-  return match(input)
-    .with({ kind: 'empty' }, () => state)
+  return match(screen.input)
+    .with({ kind: 'empty' }, { kind: 'closed' }, () => state)
+    .with({ kind: 'covered' }, () => `${state} · its input cannot be seen`)
     .with({ kind: 'draft' }, () => `${state} · ✏️ something stands in its input`)
     .with({ kind: 'shell' }, () => `${state} · ❗ its input is in shell mode`)
     .exhaustive();
@@ -432,6 +437,7 @@ export function isTextOf(shown: string, text: TypedText): boolean {
 export type Refusal =
   | { readonly kind: 'no-agent' }
   | { readonly kind: 'closed' }
+  | { readonly kind: 'covered' }
   | { readonly kind: 'shell' }
   | { readonly kind: 'draft'; readonly text: string }
   | { readonly kind: 'unseen' };
@@ -467,6 +473,10 @@ const describeRefusal = (why: Refusal): string =>
       { kind: 'closed' },
       () =>
         'It asks something or has a menu open, where Enter would choose. Here is what it shows now.',
+    )
+    .with(
+      { kind: 'covered' },
+      () => 'Something was printed over its input, so nobody can see what stands in it.',
     )
     .with(
       { kind: 'draft' },

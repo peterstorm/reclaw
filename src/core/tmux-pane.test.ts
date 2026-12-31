@@ -15,6 +15,7 @@ import {
   claudeShell,
   piDraft,
   piFresh,
+  piOverwritten,
   piSettings,
 } from './__fixtures__/tmux-screens.js';
 import {
@@ -164,6 +165,13 @@ describe('the overview', () => {
       '● Done.\n\n✻ Worked for 9s · done 1:42 PM · 1 monitor still running\n',
     );
     expect(says(waits)).toContain('⏳ goes on by itself, done 1:42 PM · 1 monitor still running');
+    expect(says(waits.replace('Done.', 'Shall I go on?'))).toContain(
+      '💤 waits for you, done 1:42 PM · 1 monitor still running',
+    );
+    const pi = paneOf(['%1', 11, '0', 0, 0, 'pi', '/dev/loom', 'pi']);
+    const covered = paneText(seePane(pi, piOverwritten));
+    expect(covered).toContain('⏳ works · its input cannot be seen');
+    expect(refusalOf(seePane(pi, piOverwritten))).toEqual({ kind: 'covered' });
     expect(says(claudeDraft)).toMatch(
       /💤 waits for you, done \d+:\d\d PM · ✏️ something stands in its input/,
     );
@@ -409,6 +417,7 @@ describe('toldText', () => {
     expect(said({ kind: 'not-sent' })).toContain('Enter did not send it');
     expect(said({ kind: 'failed', failure: { kind: 'not-running' } })).toContain('No tmux');
     expect(said({ kind: 'refused', why: { kind: 'closed' } })).toMatch(/^⚠️ Nothing was typed\./);
+    expect(said({ kind: 'refused', why: { kind: 'covered' } })).toContain('printed over its input');
     expect(said({ kind: 'refused', why: { kind: 'no-agent' } })).toContain('No agent');
     expect(said({ kind: 'refused', why: { kind: 'unseen' } })).toContain('could not be read');
     const draft = said({ kind: 'refused', why: { kind: 'draft', text: `a\nb${'c'.repeat(900)}` } });

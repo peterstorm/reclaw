@@ -19,9 +19,10 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
   A menu without a yes or a no, such as that of a command, is told of only when the agent was at work before it. An agent that already rested when
   reclaw started is not told of. `RECLAW_TMUX_NOTICES=off` turns it off.
 - **An agent that goes on by itself is at work.** Claude says under its answer what of its own still runs. While that is an agent, a workflow, a
-  monitor or a task, it is not done, and only a question is told of. A shell alone does not count, since it can be a server that never ends. An
-  agent that says it works while its input box cannot be found is at work too: what an extension of pi prints can stand over that box. A menu that
-  can be read is told of whatever else the screen says.
+  monitor or a task, it is not done, and only a question is told of. A shell alone does not count, since it can be a server that never ends. It
+  counts only under an answer that can be seen, since the line stays there when a later turn is broken off. pi says that it works in the edge of
+  its input box, so where that stands and no menu can be read, the box is only printed over, as by an extension. The overview and the notices
+  ask the same function what an agent is at.
 - **A question in words counts too.** Agents often ask at the end of an answer, where the screen looks like that of one that is done. When
   the last paragraph of an answer has a question mark, the chat is told of it, however short the work was. A list belongs to the
   paragraph above it. For Claude the answer is what stands above the line that says how long the turn took, since what it shows below that line has
