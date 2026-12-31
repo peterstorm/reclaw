@@ -266,7 +266,7 @@ Code: `src/core/{meals,food-plan,running-low,food-plan-note,food-request,food-an
 | **Needed** | What a line of a page asks for: a name and a measure, before a product is chosen. | An ingredient, which has the products to choose from |
 | **Packs** | How many of a product a recipe needs. | Portions, which is how many dinners it gives |
 | **At home** | Not bought, because it probably is: salt, spices and what the note lists. Always named. | Left out, which the user asked for |
-| **Beside** | Bought with the dishes and not for them: what runs low. | Buy also, an ingredient that was taken to be at home |
+| **Beside** | Bought in the same order and not for a dish: what runs low. | Buy also, an ingredient that was taken to be at home |
 | **Fill** | Make sure the basket has at least what was chosen. A repeat adds nothing. | An order, which only the user places |
 | **Yours** | Named and not bought, for the user to decide: optional, or a wine. | At home, which is probably there |
 | **Short** | What the basket has less of than was asked for, after filling. | Unavailable, which the store had none of beforehand |

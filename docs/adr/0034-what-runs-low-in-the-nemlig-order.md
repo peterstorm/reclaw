@@ -36,7 +36,7 @@ low is known from the receipts (ADR 0026), but only for the shops of the Sunday 
 - "Organic only" is kept by the note: a number is only there because the user agreed to that product.
 - One pack at nemlig.com is taken to be one piece on the receipts, so a number has to be of the same size.
 - An order that is not delivered yet is no receipt. Asked in between, its products are still offered.
-- At most ten products are priced, those that run out first. The others are named. More would take longer, a second each, and
+- At most ten products are priced, those that run out first. Of the others the first six are named and the rest counted. More would take longer, a second each, and
   could split the message, which a reply can then no longer be read against. For that reason a list of names has six at most.
 - A word in a wish that names both an ingredient and such a product is about both.
 
