@@ -33,13 +33,16 @@ assumptions. What follows was measured on agy 1.6.1.
   sandbox mounts only what may be read, and without the loader no program starts. There is no `command(…)` permission rule,
   because agy's docs let a command that matches one leave the sandbox. Measured, the rule alone did not take one out.
 - **`hostAccess` turns the sandbox off for one skill's run.** The watchdog and the quality monitor check systemd, Redis and
-  Kubernetes, which no rule opens. Their runs get `enableTerminalSandbox: false` and `command(*)`, because a headless run
+  Kubernetes, which no rule opens; `credential-health` probes the host's own logins, including `agy usage`, which fails on
+  the sandbox's read-only `~/.gemini/antigravity-cli`. Their runs get `enableTerminalSandbox: false` and `command(*)`, because a headless run
   refuses each command no rule allows. That is what these skills can do on Claude and Pi. A list of allowed commands was
   rejected: the checks are shell scripts, and a critical finding is investigated freely. The setting says what the skill
   needs, not what agy should do, and a `web-reader` cannot have it.
 - **`web-reader` skills do not run on agy.** Reclaw's sandbox (ADR 0017) forbids the nested user namespace agy's needs.
   A skill that names agy, as its backend or a fallback, does not load. One that follows `AGENT_BACKEND` fails there as
-  `configuration`, which sends it to its next fallback. `core/agent-sandbox.ts` says which backends can, for both.
+  `configuration`, which sends it to its next fallback. Every workspace `web-reader` skill therefore explicitly pins a
+  sandboxable primary and fallback, enforced by `src/infra/workspace-skills.test.ts`. `core/agent-sandbox.ts` says which
+  backends can, for both.
 - **The workspace and its git directories are writable inside agy's sandbox.** agy's `write_file(*)` opens
   non-workspace paths only, so the settings file also carries explicit `write_file(<cwd>)` and
   `write_file(<gitDir>)` rules for the workspace and its .git directory (including a linked worktree's gitdir and its
@@ -88,7 +91,9 @@ assumptions. What follows was measured on agy 1.6.1.
   read-only. A reply to its message is a chat turn, and is in the sandbox again. agy keeps the system prompt a
   conversation started with, so the skill's own run is told that already.
 - agy masks the GitHub login and SSH keys, so an agy chat can implement and commit, and somebody else pushes. The agent is
-  told so.
+  told so. Skills that call `gh api` through `SHARED_GIT_QUERIES.md` are pinned to Claude Sonnet with Pi as fallback
+  because `gh` needs the masked `~/.config/gh` login, and `roadmap-mapping`'s best-effort `git fetch` degrades to local
+  refs without SSH or GitHub auth.
 - agy keeps the tools and system prompt a conversation started with. A reply to a scheduled skill's message has that
   skill's tools, not chat's.
 - `--no-server` is required: a shared agy server would run the commands outside the run's scope (ADR 0013).
