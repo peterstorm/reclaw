@@ -12,6 +12,7 @@ import {
   makeTelegramUpdateId,
   skillRegistryFromList,
 } from '../core/types.js';
+import type { PowerCommand } from '../core/workstation-power.js';
 import { fakeQueueOperations } from '../infra/__fixtures__/queue-operations.js';
 import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { NotebookLMAdapter } from '../infra/notebooklm-client.js';
@@ -89,6 +90,7 @@ const makeDeps = (overrides: Partial<MessageRouterDeps> = {}): MessageRouterDeps
   agentBackend: 'pi',
   askFood: vi.fn().mockResolvedValue('answer'),
   showTmux: vi.fn().mockResolvedValue(undefined),
+  handlePower: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -1025,6 +1027,48 @@ describe('routeMessage', () => {
       const deps = makeDeps();
       await routeMessage(makeMsg({ text: '/tmuxes' }), deps);
       expect(deps.showTmux).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('/power command', () => {
+    it.each<[string, PowerCommand]>([
+      ['/power', { kind: 'status' }],
+      ['/power on', { kind: 'on' }],
+      ['/power status', { kind: 'status' }],
+      ['/power off --force', { kind: 'off', force: true }],
+    ])('routes %j to the power desk, without an agent', async (text, value) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.handlePower).toHaveBeenCalledWith(456, { ok: true, value });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('routes an invalid /power command as a typed rejection for the power desk', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/power nonsense' }), deps);
+      expect(deps.handlePower).toHaveBeenCalledWith(456, {
+        ok: false,
+        error: { kind: 'invalid-command' },
+      });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it.each(['/powerfoo', '/powered on'])('leaves %j to chat', async (text) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.handlePower).not.toHaveBeenCalled();
+      expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
+    });
+
+    it('lists /power in /help', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/help' }), deps);
+      expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
+        456,
+        expect.stringContaining(
+          '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
+        ),
+      );
     });
   });
 

@@ -1,29 +1,21 @@
 // ─── Workstation power (functional core) ───────────────────────────────────────
 //
-// Pure decisions for scripts/workstation-power.ts, which drives the AI workstation
-// through its Shelly Plug M Gen3. The machine has no Wake-on-LAN (Wi-Fi only), so
-// it is powered on by cutting and restoring AC: the BIOS setting "Restore AC Power
-// Loss = Power On" boots it when the plug closes. Consequences this module encodes:
+// Pure decisions for the `/power` command and scripts/workstation-power.ts, which drive the
+// AI workstation through its Shelly Plug M Gen3. The machine has no Wake-on-LAN (Wi-Fi
+// only), so it is powered on by cutting and restoring AC: the BIOS setting "Restore AC
+// Power Loss = Power On" boots it when the plug closes. Consequences this module encodes:
 //
 //   - A PSU in standby behind a *closed* plug will not boot by closing it again;
 //     it needs an off/on cycle. `planOn` therefore reads the draw, not just the relay.
 //   - Cutting the relay under a running machine is a hard power loss. `planOff`
-//     only does that when the caller forces it.
+//     only does that when the caller forces it, and `decideOff` asks first when the
+//     machine is busy or the cut would be hard.
 //
-// The shell does the I/O (HTTP digest, SSH, sleeping); every choice lives here.
+// The shell does the I/O: the Shelly HTTP adapter in src/infra/workstation-power.ts and the
+// hardware choreography in src/orchestration/workstation-power.ts. Every choice lives here.
 
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
-
-type Result<T, E> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: E };
-const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
-const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
-
-export const assertNever = (x: never): never => {
-  throw new Error(`unreachable: ${JSON.stringify(x)}`);
-};
+import { type Result, assertNever, err, ok } from './types.js';
 
 // ─── Plug status (parsed at the boundary) ──────────────────────────────────────
 
@@ -71,10 +63,15 @@ export const parsePlugReading = (raw: unknown): Result<PlugReading, StatusParseE
 /** Below this the machine is off: measured 0 W relay open, ~2.5 W PSU standby. */
 export const OFF_BELOW_WATTS = 10;
 
+/** At or above this draw the GPUs may be busy, so a graceful `off` asks first. */
+export const BUSY_WATTS = 400;
+
 export type MachineState = 'de-energised' | 'standby' | 'running';
 
-export const machineState = (r: PlugReading): MachineState =>
-  !r.relayClosed ? 'de-energised' : r.watts < OFF_BELOW_WATTS ? 'standby' : 'running';
+export const machineState = (r: PlugReading): MachineState => {
+  if (!r.relayClosed) return 'de-energised';
+  return r.watts < OFF_BELOW_WATTS ? 'standby' : 'running';
+};
 
 // ─── Plans ─────────────────────────────────────────────────────────────────────
 
@@ -99,18 +96,23 @@ export const planOn = (r: PlugReading): OnPlan => {
 };
 
 export type OffPlan =
+  /** Relay open: nothing to do. */
   | { readonly kind: 'already-off' }
+  /** Standby: no OS running, just open the relay. */
+  | { readonly kind: 'open-relay' }
+  /** Running, not force: SSH poweroff, wait for the draw to drop, open the relay. */
   | { readonly kind: 'graceful' }
+  /** Running, force: open the relay immediately. */
   | { readonly kind: 'hard-cut' };
 
-/** Running: ask the OS to shut down, then open the relay. A hard cut needs `force`. */
+/** De-energised: nothing to do. Standby: open the relay. Running: graceful, or hard cut with force. */
 export const planOff = (r: PlugReading, force: boolean): OffPlan => {
   const state = machineState(r);
   switch (state) {
     case 'de-energised':
       return { kind: 'already-off' };
     case 'standby':
-      return { kind: 'graceful' }; // nothing to shut down; just de-energise
+      return { kind: 'open-relay' };
     case 'running':
       return force ? { kind: 'hard-cut' } : { kind: 'graceful' };
     default:
@@ -121,48 +123,211 @@ export const planOff = (r: PlugReading, force: boolean): OffPlan => {
 export const formatReading = (r: PlugReading): string =>
   `${r.watts.toFixed(1)} W (${r.amps.toFixed(2)} A @ ${r.volts.toFixed(0)} V) — ${machineState(r)}`;
 
-// ─── HTTP Digest (RFC 7616, SHA-256), as the Shelly plug speaks it ─────────────
+// ─── The /power command ────────────────────────────────────────────────────────
 
-export type DigestChallenge = Readonly<{
-  realm: string;
-  nonce: string;
-  qop: string;
-  algorithm: string;
+export const POWER_USAGE = 'Usage: /power [status | on | off | off --force]';
+export const ALREADY_OFF_MESSAGE = 'Already off (relay open).';
+export const formatAlreadyRunning = (watts: number): string =>
+  `Already running (${watts.toFixed(0)} W). Nothing to do.`;
+
+const POWER_COMMAND_RE = /^\/power(?:\s|$)/i;
+
+/** Whether a Telegram message addresses the `/power` command at a command boundary. */
+export const isPowerCommand = (text: string): boolean => POWER_COMMAND_RE.test(text.trim());
+
+export type PowerCommand =
+  | { readonly kind: 'status' }
+  | { readonly kind: 'on' }
+  | { readonly kind: 'off'; readonly force: boolean };
+
+export type PowerCommandError = { readonly kind: 'invalid-command' };
+
+/**
+ * Parse a Telegram `/power` message. With no argument it means `status`.
+ *
+ * Accepted arguments, case-insensitively:
+ *   - `status`, `draw`, `watts`, `power` — read the plug and ping the machine
+ *   - `on`, `boot`, `start` — boot the machine
+ *   - `off`, `shutdown`, `stop` — graceful shutdown
+ *   - `off --force`, `off force`, `cut` — forced hard cut
+ */
+const SINGLE_ARG_COMMANDS: ReadonlyMap<string, PowerCommand> = new Map([
+  ['status', { kind: 'status' }],
+  ['draw', { kind: 'status' }],
+  ['watts', { kind: 'status' }],
+  ['power', { kind: 'status' }],
+  ['on', { kind: 'on' }],
+  ['boot', { kind: 'on' }],
+  ['start', { kind: 'on' }],
+  ['off', { kind: 'off', force: false }],
+  ['shutdown', { kind: 'off', force: false }],
+  ['stop', { kind: 'off', force: false }],
+  ['cut', { kind: 'off', force: true }],
+]);
+
+export function parsePowerCommand(text: string): Result<PowerCommand, PowerCommandError> {
+  const trimmed = text.trim();
+  if (!isPowerCommand(trimmed)) return err({ kind: 'invalid-command' });
+  const rest = trimmed.slice('/power'.length).trim().toLowerCase();
+  const args = rest === '' ? [] : rest.split(/\s+/);
+  const [first, second] = args;
+  if (first === undefined) return ok({ kind: 'status' });
+  if (args.length === 1) {
+    const command = SINGLE_ARG_COMMANDS.get(first);
+    return command === undefined ? err({ kind: 'invalid-command' }) : ok(command);
+  }
+  if (args.length === 2 && first === 'off' && (second === '--force' || second === 'force')) {
+    return ok({ kind: 'off', force: true });
+  }
+  return err({ kind: 'invalid-command' });
+}
+
+// ─── Off confirmation ──────────────────────────────────────────────────────────
+
+export type OffConfirmReason = 'high-draw' | 'hard-cut';
+
+/** An unconfirmed off never proceeds directly to a hard cut. */
+export type SafeOffPlan = Exclude<OffPlan, { readonly kind: 'hard-cut' }>;
+
+export type OffDecision =
+  | { readonly kind: 'proceed'; readonly plan: SafeOffPlan }
+  | { readonly kind: 'confirm'; readonly reason: OffConfirmReason; readonly watts: number };
+
+/** Turn an unconfirmed off request into proceed or ask-first, using the draw and force flag. */
+export function decideOff(reading: PlugReading, force: boolean): OffDecision {
+  const plan = planOff(reading, force);
+  switch (plan.kind) {
+    case 'already-off':
+    case 'open-relay':
+      return { kind: 'proceed', plan };
+    case 'hard-cut':
+      return { kind: 'confirm', reason: 'hard-cut', watts: reading.watts };
+    case 'graceful':
+      return reading.watts >= BUSY_WATTS
+        ? { kind: 'confirm', reason: 'high-draw', watts: reading.watts }
+        : { kind: 'proceed', plan };
+    default:
+      return assertNever(plan);
+  }
+}
+
+// ─── Confirmation buttons ──────────────────────────────────────────────────────
+
+export const POWER_CALLBACK_PREFIX = 'power:';
+
+export type PowerToken = string & { readonly __brand: 'PowerToken' };
+export type PowerTokenError = { readonly kind: 'invalid-token' };
+
+const POWER_TOKEN = /^[A-Za-z0-9_-]{8,32}$/;
+
+/** Parse a button token: 8-32 url-safe characters, fitting Telegram's 64-byte callback data. */
+export const makePowerToken = (raw: string): Result<PowerToken, PowerTokenError> =>
+  POWER_TOKEN.test(raw) ? ok(raw as PowerToken) : err({ kind: 'invalid-token' });
+
+/**
+ * Mint a token from a value this process generated, such as 12 random bytes in base64url.
+ * Untrusted input goes through `makePowerToken`; an invalid value here is a programming error.
+ */
+export function powerTokenFrom(raw: string): PowerToken {
+  const parsed = makePowerToken(raw);
+  if (!parsed.ok) throw new Error(`Invalid PowerToken: ${raw}`);
+  return parsed.value;
+}
+
+export type PowerPress =
+  | { readonly kind: 'confirm'; readonly token: PowerToken }
+  | { readonly kind: 'cancel'; readonly token: PowerToken };
+
+export function powerCallbackData(press: PowerPress): string {
+  return `${POWER_CALLBACK_PREFIX}${press.kind}:${press.token}`;
+}
+
+/** The press of one of these buttons; null for any other button. */
+export function parsePowerPress(data: string): PowerPress | null {
+  if (!data.startsWith(POWER_CALLBACK_PREFIX)) return null;
+  const parts = data.slice(POWER_CALLBACK_PREFIX.length).split(':');
+  if (parts.length !== 2) return null;
+  const [action, raw] = parts;
+  if (raw === undefined) return null;
+  if (action !== 'confirm' && action !== 'cancel') return null;
+  const token = makePowerToken(raw);
+  // unread-failure: malformed button data is not a power press
+  if (!token.ok) return null;
+  return { kind: action, token: token.value };
+}
+
+// ─── Port ──────────────────────────────────────────────────────────────────────
+
+/** The hardware I/O the workstation power shells share; the adapter lives in src/infra. */
+export type WorkstationPowerPort = Readonly<{
+  readPlug: () => Promise<PlugReading>;
+  setRelay: (on: boolean) => Promise<void>;
+  sshPoweroff: () => Promise<void>;
+  pingable: () => Promise<boolean>;
 }>;
 
-export const parseDigestChallenge = (
-  header: string,
-): Result<DigestChallenge, { readonly kind: 'bad-challenge' }> => {
-  if (!header.toLowerCase().startsWith('digest ')) return err({ kind: 'bad-challenge' });
-  const fields = new Map<string, string>();
-  for (const m of header.slice(7).matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]+))/g)) {
-    fields.set((m[1] ?? '').toLowerCase(), m[2] ?? m[3] ?? '');
+// ─── Messages ──────────────────────────────────────────────────────────────────
+
+export const formatStatusMessage = (reading: PlugReading, ping: boolean): string =>
+  `Workstation: ${formatReading(reading)} (ping: ${ping ? 'reachable' : 'unreachable'})`;
+
+export function formatConfirmPrompt(reason: OffConfirmReason, watts: number): string {
+  switch (reason) {
+    case 'high-draw':
+      return `Workstation is drawing ${watts.toFixed(0)} W (GPUs may be busy). Shut it down anyway?`;
+    case 'hard-cut':
+      return `Workstation is running (${watts.toFixed(0)} W). Force-cutting the relay causes hard power loss. Cut power now?`;
+    default:
+      return assertNever(reason);
   }
-  const realm = fields.get('realm');
-  const nonce = fields.get('nonce');
-  const algorithm = (fields.get('algorithm') ?? 'MD5').toUpperCase();
-  const qop = (fields.get('qop') ?? 'auth').split(',')[0]?.trim() ?? 'auth';
-  return realm !== undefined && nonce !== undefined && algorithm === 'SHA-256' && qop === 'auth'
-    ? ok({ realm, nonce, qop, algorithm })
-    : err({ kind: 'bad-challenge' });
-};
+}
 
-const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
+export type BootOutcome =
+  | { readonly kind: 'booted'; readonly reading: PlugReading; readonly pingable: boolean }
+  | { readonly kind: 'timed-out'; readonly reading: PlugReading; readonly waitSeconds: number };
 
-export const digestAuthorization = (
-  c: DigestChallenge,
-  creds: Readonly<{ user: string; password: string }>,
-  method: string,
-  uri: string,
-  cnonce: string,
-  nc = 1,
-): string => {
-  const ncHex = nc.toString(16).padStart(8, '0');
-  const ha1 = sha256(`${creds.user}:${c.realm}:${creds.password}`);
-  const ha2 = sha256(`${method}:${uri}`);
-  const response = sha256(`${ha1}:${c.nonce}:${ncHex}:${cnonce}:${c.qop}:${ha2}`);
-  return (
-    `Digest username="${creds.user}", realm="${c.realm}", nonce="${c.nonce}", uri="${uri}", ` +
-    `algorithm=SHA-256, qop=${c.qop}, nc=${ncHex}, cnonce="${cnonce}", response="${response}"`
-  );
-};
+export type ShutdownOutcome =
+  | { readonly kind: 'off'; readonly reading: PlugReading }
+  | { readonly kind: 'relay-opened' }
+  | { readonly kind: 'hard-cut' }
+  | { readonly kind: 'already-de-energised'; readonly reading: PlugReading }
+  | {
+      readonly kind: 'timed-out';
+      readonly reading: PlugReading;
+      readonly waitSeconds: number;
+      readonly sshError?: string;
+    };
+
+export function formatBootResult(outcome: BootOutcome): string {
+  switch (outcome.kind) {
+    case 'booted':
+      return outcome.pingable
+        ? `Drawing ${outcome.reading.watts.toFixed(0)} W; answering ping.`
+        : `Drawing ${outcome.reading.watts.toFixed(0)} W; not answering ping yet (still booting).`;
+    case 'timed-out':
+      return `Powered but still at ${outcome.reading.watts.toFixed(1)} W (under ${OFF_BELOW_WATTS} W) after ${outcome.waitSeconds}s: check the machine.`;
+    default:
+      return assertNever(outcome);
+  }
+}
+
+export function formatShutdownResult(outcome: ShutdownOutcome): string {
+  switch (outcome.kind) {
+    case 'off':
+      return `Shut down cleanly (${outcome.reading.watts.toFixed(1)} W standby); relay opened.`;
+    case 'relay-opened':
+      return 'Workstation was in standby; relay opened.';
+    case 'hard-cut':
+      return 'Relay opened (hard power loss).';
+    case 'already-de-energised':
+      return 'Workstation relay was already opened (de-energised).';
+    case 'timed-out': {
+      const base = `Still drawing ${outcome.reading.watts.toFixed(0)} W after ${outcome.waitSeconds}s; left the relay closed. Use force cut if it is hung.`;
+      return outcome.sshError === undefined
+        ? base
+        : `${base} (SSH poweroff failed: ${outcome.sshError})`;
+    }
+    default:
+      return assertNever(outcome);
+  }
+}
