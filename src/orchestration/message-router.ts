@@ -70,6 +70,7 @@ import type {
 import { runDlqCommand } from './dlq-command.js';
 import type { FoodDesk } from './food-desk.js';
 import type { MailSearch } from './mail-handler.js';
+import type { TmuxDesk } from './tmux-desk.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -91,6 +92,8 @@ export type MessageRouterDeps = {
   readonly searchMail?: MailSearch;
   /** Answers /food and a choice from the food plan. */
   readonly askFood: FoodDesk;
+  /** Answers /tmux in the chat. */
+  readonly showTmux: TmuxDesk['overview'];
 };
 
 // ─── Command Discriminated Union ─────────────────────────────────────────────
@@ -108,6 +111,7 @@ type Command =
   | { readonly kind: 'status' }
   | { readonly kind: 'run' }
   | { readonly kind: 'dlq' }
+  | { readonly kind: 'tmux' }
   | { readonly kind: 'help' }
   | { readonly kind: 'chat' };
 
@@ -126,6 +130,7 @@ function parseCommandKind(text: string): Command {
   if (/^\/mail(?:\s|$)/.test(lower)) return { kind: 'mail' };
   if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food', request: parseFoodCommand(trimmed) };
   if (lower.startsWith('/run')) return { kind: 'run' };
+  if (/^\/tmux(?:\s|$)/.test(lower)) return { kind: 'tmux' };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
 }
@@ -186,6 +191,7 @@ export async function routeMessage(
     .with({ kind: 'status' }, () => complete(routeStatusCommand(msg, deps)))
     .with({ kind: 'run' }, () => complete(routeRunCommand(msg, deps)))
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
+    .with({ kind: 'tmux' }, () => complete(deps.showTmux(msg.chatId)))
     .with({ kind: 'chat' }, () => routeChatMessage(msg, deps, userIdResult.value))
     .exhaustive();
 }
@@ -464,6 +470,7 @@ const HELP_TEXT = [
   '/dlq — Failed scheduled jobs by skill, fresh vs stale',
   '/dlq retry — Retry fresh failed jobs',
   '/dlq clear — Remove stale/unreadable failed jobs',
+  '/tmux — What runs in tmux on this machine. Press a number to look, reply to write to an agent',
   '',
   '/remind <duration|time> <message> — Set a one-shot reminder',
   '/remind every <interval|day> [at <time>] <message> — Recurring reminder',

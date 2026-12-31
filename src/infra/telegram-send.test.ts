@@ -189,6 +189,23 @@ describe('createTelegramSender — inline buttons', () => {
     expect(sendMessage).toHaveBeenCalledWith(5, '<i>…</i>', { parse_mode: 'HTML', ...keyboard });
   });
 
+  it('begins a new row after eight buttons', async () => {
+    const { api, sendMessage } = fakeApi();
+    sendMessage.mockResolvedValueOnce({ message_id: 3 });
+    const buttons = Array.from({ length: 17 }, (_, i) => ({
+      text: `${i}`,
+      callbackData: `b:${i}`,
+    }));
+
+    await createTelegramSender(api).sendMessage(5, 'x', { plain: true, buttons });
+
+    const rows = sendMessage.mock.calls[0]?.[2]?.reply_markup.inline_keyboard;
+    expect(rows.map((row: unknown[]) => row.length)).toEqual([8, 8, 1]);
+    expect(rows.flat().map((key: { text: string }) => key.text)).toEqual(
+      buttons.map(({ text }) => text),
+    );
+  });
+
   it('keeps the buttons when an HTML send falls back to plain text', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { api, sendMessage } = fakeApi();

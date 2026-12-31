@@ -49,6 +49,7 @@ import type {
 import type { handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
 import type { CronScheduler } from './orchestration/scheduler.js';
+import type { TmuxDesk } from './orchestration/tmux-desk.js';
 import { createTurnStops } from './orchestration/turn-stops.js';
 import type { Workers, createWorkers } from './orchestration/worker.js';
 
@@ -155,6 +156,7 @@ type Components = {
   readonly askFood: FoodDesk;
   /** Undefined when no Fugue host is configured. */
   readonly fugueReviews: FugueReviews | undefined;
+  readonly tmux: TmuxDesk;
   readonly telegram: TelegramAdapter;
   readonly queues: Queues;
   readonly sessionStore: SessionStore;
@@ -460,6 +462,13 @@ async function buildComponents(
     queues.isScheduledJobCompleted,
   );
   reconcileOnRegistryChange(skillWatcher, scheduler, config.agentBackend);
+  const tmux = await tmuxDeskFor(telegram, config);
+  const fugueReviews = await fugueReviewsIn(telegram, redisStores.fugue, config);
+  // tmux first: it needs no Redis to know which messages are its own.
+  telegram.onButtonPressed(
+    firstAnswer([tmux.press, ...(fugueReviews ? [fugueReviews.press] : [])]),
+  );
+  telegram.onReply(firstAnswer([tmux.reply, ...(fugueReviews ? [fugueReviews.reply] : [])]));
   return {
     telegram,
     queues,
@@ -471,8 +480,41 @@ async function buildComponents(
     notebookLM: lazyNotebookLM(config, injected.createNotebookLMAdapterFn ?? loadNotebookLMAdapter),
     searchMail: await mailSearch(config),
     askFood: await foodRequests(),
-    fugueReviews: await fugueReviewsIn(telegram, redisStores.fugue, config),
+    fugueReviews,
+    tmux,
   };
+}
+
+/** Asks each handler in turn, until one knows what it is asked about. */
+function firstAnswer<Args extends readonly unknown[]>(
+  handlers: readonly ((...args: Args) => Promise<string | undefined>)[],
+): (...args: Args) => Promise<string | undefined> {
+  return async (...args) => {
+    for (const handler of handlers) {
+      const answer = await handler(...args);
+      if (answer !== undefined) return answer;
+    }
+    return undefined;
+  };
+}
+
+/** The tmux of the user that reclaw runs as, for every authorized user in their private chat. */
+async function tmuxDeskFor(
+  telegram: TelegramAdapter,
+  config: Pick<AppConfig, 'authorizedUserIds'>,
+): Promise<TmuxDesk> {
+  const [{ createTmux, defaultTmuxSocket }, { createTmuxDesk }, { setTimeout: pause }] =
+    await Promise.all([
+      import('./infra/tmux.js'),
+      import('./orchestration/tmux-desk.js'),
+      import('node:timers/promises'),
+    ]);
+  return createTmuxDesk({
+    tmux: createTmux(() => defaultTmuxSocket(process.env)),
+    telegram,
+    chatIds: config.authorizedUserIds,
+    pause: (ms) => pause(ms),
+  });
 }
 
 /** The reviews of the configured Fugue host, shown to every authorized user in their private chat. */
@@ -498,8 +540,6 @@ async function fugueReviewsIn(
     newToken: () => reviewTokenFrom(randomBytes(12).toString('base64url')),
     timeZone: config.timezone,
   });
-  telegram.onButtonPressed(reviews.press);
-  telegram.onReply(reviews.reply);
   console.info(`[main] Fugue reviews: on (${fugue.access.url})`);
   return reviews;
 }
@@ -838,10 +878,11 @@ function routeTelegramMessages(
     | 'notebookLM'
     | 'searchMail'
     | 'askFood'
+    | 'tmux'
   >,
 ): void {
   const { telegram, sessionStore, queues, quotaTracker, skillWatcher, notebookLM } = components;
-  const { searchMail, askFood } = components;
+  const { searchMail, askFood, tmux } = components;
   telegram.onMessage((msg) =>
     routeMessage(msg, {
       telegram,
@@ -854,6 +895,7 @@ function routeTelegramMessages(
       vaultBasePath: config.obsidianVaultPath ?? config.workspacePath,
       ...(searchMail !== undefined ? { searchMail } : {}),
       askFood,
+      showTmux: tmux.overview,
     }),
   );
 }

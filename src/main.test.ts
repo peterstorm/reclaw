@@ -45,6 +45,7 @@ import type { handleChatJob } from './orchestration/chat-handler.js';
 import { NOT_KNOWN } from './orchestration/fugue-reviews.js';
 import type { ResearchJobLike, handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
+import { ONLY_IN_PRIVATE, WHICH_PANE } from './orchestration/tmux-desk.js';
 import type { createWorkers } from './orchestration/worker.js';
 
 // NOTE: We do NOT use vi.mock() here because vitest + bun does not properly
@@ -866,10 +867,25 @@ describe('bootstrap', () => {
       expect(fetched).toHaveBeenCalledTimes(3);
     });
 
-    it('is off without a Fugue host', async () => {
+    it('is off without a Fugue host, and its buttons and replies are nobody’s', async () => {
       await bootstrap(makeDeps());
-      expect(mockTelegram.onButtonPressed).not.toHaveBeenCalled();
-      expect(mockTelegram.onReply).not.toHaveBeenCalled();
+      const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
+      const [reply] = mockTelegram.onReply.mock.calls[0] ?? [];
+      const about = { messageId: -1, text: WHY_QUESTION };
+      expect(await press?.(AUTHORIZED_USER_ID, 'fugue:show:AAAAAAAAAAAAAAAA')).toBeUndefined();
+      expect(await reply?.(AUTHORIZED_USER_ID, about, 'no')).toBeUndefined();
+    });
+  });
+
+  describe('tmux wiring', () => {
+    it('takes its own buttons and replies, in the chats of authorized users only', async () => {
+      await bootstrap(makeDeps());
+      const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
+      const [reply] = mockTelegram.onReply.mock.calls[0] ?? [];
+      const about = { messageId: -1, text: '🖥 tmux · Session 0' };
+      expect(await press?.(-100, 'tmux:all')).toBe(ONLY_IN_PRIVATE);
+      expect(await reply?.(-100, about, 'hello')).toBe(ONLY_IN_PRIVATE);
+      expect(await reply?.(AUTHORIZED_USER_ID, about, 'hello')).toBe(WHICH_PANE);
     });
   });
 
