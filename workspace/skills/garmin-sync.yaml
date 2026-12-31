@@ -73,9 +73,9 @@ promptTemplate: |
 
   ### 3b. Last 3–5 runs (if today has a running activity)
 
-  Grep across the last ~30 days of fitness notes for run analyses (`-newermt` takes a time expression; `-newer` would expect a reference *file*):
+  Grep across the last ~30 days of fitness notes for run analyses (keep `-mtime`: Claude Code's `find` rejects relative dates such as `-newermt '30 days ago'`). An error is not "no earlier runs": say in the note that the comparison is missing.
   ```
-  find ~/dev/notes/remotevault/personal/fitness/log/ -name "*.md" -newermt '30 days ago' 2>/dev/null | sort -r | head -30
+  find ~/dev/notes/remotevault/personal/fitness/log/ -name "*.md" -mtime -30 | sort -r | head -30
   ```
   Open the most recent files until you have collected the last **3–5 runs** worth of: distance, avg pace, avg HR, HR zone distribution, pace:HR ratio, training effect, perceived exertion. This is the dataset for the run trend comparison in Step 4.
 
