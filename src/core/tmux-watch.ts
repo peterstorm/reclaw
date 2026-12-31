@@ -1,11 +1,14 @@
 // ─── Watching the Agents ──────────────────────────────────────────────────────
 //
 // Decides when an agent in tmux is worth a message: when it has asked something for a
-// while, and when it is done after a long time at work (ADR 0036). Pure: the desk looks
+// while, in a menu or at the end of its answer, and when it is done after a long time at
+// work (ADR 0036). Pure: the desk looks
 // at the panes, and hands what it saw and the time to `watch`.
 
+import { match } from 'ts-pattern';
 import type { MenuId } from './tmux-menu.js';
 import type { PaneRef, SeenPane } from './tmux-pane.js';
+import { type Ending, asksInWords, isSameEnding } from './tmux-screen.js';
 
 const MINUTE_MS = 60_000;
 /** A question that stands this long is not being answered at the computer. */
@@ -30,7 +33,12 @@ type Watched =
       readonly kind: 'rests';
       readonly since: number;
       readonly workedMs: number;
-      /** Also when there is nothing to tell. */
+      /**
+       * How its answer ended when that was last seen. Another one means a turn that nobody saw at work,
+       * or an answer that was not all drawn yet.
+       */
+      readonly ending: Ending;
+      /** Also when it is known already, or somebody writes there. */
       readonly isTold: boolean;
     };
 
@@ -40,7 +48,11 @@ export const NOTHING_WATCHED: Watch = new Map();
 
 export type Notice = {
   readonly seen: SeenPane;
-  readonly about: { readonly kind: 'asks' } | { readonly kind: 'done'; readonly workedMs: number };
+  readonly about:
+    | { readonly kind: 'asks' }
+    /** Its answer ends with a question. */
+    | { readonly kind: 'asks-in-words' }
+    | { readonly kind: 'done'; readonly workedMs: number };
 };
 
 const keyOf = ({ id, pid }: PaneRef): string => `${id}:${pid}`;
@@ -80,12 +92,25 @@ function next(before: Watched | undefined, seen: SeenPane, now: number): Watched
   if (shows.activity.kind === 'working') {
     return { kind: 'works', since: Math.min(since ?? now, now - lengthOf(shows.activity.time)) };
   }
-  if (before?.kind === 'rests') {
-    // Somebody writes there.
-    return shows.input.kind === 'empty' ? before : { ...before, isTold: true };
+  const isWrittenTo = shows.input.kind !== 'empty';
+  const { ending } = shows;
+  if (before?.kind !== 'rests') {
+    // What rested before the first look is old, and what the user opened a menu in is known.
+    const workedMs = since === null ? 0 : now - since;
+    return { kind: 'rests', since: now, workedMs, ending, isTold: since === null || isWrittenTo };
   }
-  const workedMs = since === null ? 0 : now - since;
-  return { kind: 'rests', since: now, workedMs, isTold: workedMs < LONG_WORK_MS };
+  // An ending that is not to be seen says nothing about the one that was.
+  if (ending.kind === 'unknown' || isSameEnding(before.ending, ending)) {
+    return isWrittenTo ? { ...before, isTold: true } : before;
+  }
+  return {
+    kind: 'rests',
+    // Only a question has to stand for a while: anything else that changes does not put off that it is done.
+    since: asksInWords(ending) ? now : before.since,
+    workedMs: before.isTold ? 0 : before.workedMs,
+    ending,
+    isTold: isWrittenTo,
+  };
 }
 
 const noticeOf = (watched: Watched, seen: SeenPane, now: number): Notice | null => {
@@ -94,8 +119,10 @@ const noticeOf = (watched: Watched, seen: SeenPane, now: number): Notice | null 
   if (watched.kind === 'asks') {
     return standsFor < ASKS_FOR_MS ? null : { seen, about: { kind: 'asks' } };
   }
+  if (standsFor < RESTS_FOR_MS) return null;
+  if (asksInWords(seen.shows.ending)) return { seen, about: { kind: 'asks-in-words' } };
   const { workedMs } = watched;
-  return standsFor < RESTS_FOR_MS ? null : { seen, about: { kind: 'done', workedMs } };
+  return workedMs < LONG_WORK_MS ? null : { seen, about: { kind: 'done', workedMs } };
 };
 
 /** What is known after a look at all panes, and what the user should hear about. */
@@ -129,6 +156,8 @@ const describeLength = (ms: number): string => {
 
 /** What a notice says above the screen. */
 export const noticeNote = ({ about }: Notice): string =>
-  about.kind === 'asks'
-    ? '🔔 It waits for your answer.'
-    : `🏁 Done after ${describeLength(about.workedMs)}.`;
+  match(about)
+    .with({ kind: 'asks' }, () => '🔔 It waits for your answer.')
+    .with({ kind: 'asks-in-words' }, () => '💬 It asks you something. Reply to answer.')
+    .with({ kind: 'done' }, ({ workedMs }) => `🏁 Done after ${describeLength(workedMs)}.`)
+    .exhaustive();

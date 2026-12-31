@@ -49,7 +49,7 @@ Reclaw is a single Bun process (`bun src/main.ts`) running as a systemd `--user`
 6. **Cron scheduler** — reconciles registry → arms `setTimeout` per skill cron, enqueues a `ScheduledJob` when fired (`src/orchestration/scheduler.ts`).
 7. **Workers** — one BullMQ `Worker` per queue, all `concurrency: 1`, each wrapping a typed handler.
 8. **Fugue reviews** — when configured, asks a Fugue host every five seconds which reviews wait, shows them with Approve and Reject, and sends the decision back. Reject asks why, and a reply to a review rejects it for that reason (`src/orchestration/fugue-reviews.ts`).
-9. **tmux** — `/tmux` shows what runs in the tmux of this machine, and a reply to a pane is typed into the agent there. An agent that waits for an answer, or is done after ten minutes or more, is told of in the chat, with buttons for the answers that the chat may give. The others are given at the computer (`src/orchestration/tmux-desk.ts`).
+9. **tmux** — `/tmux` shows what runs in the tmux of this machine, and a reply to a pane is typed into the agent there. An agent that waits for an answer, ends with a question, or is done after ten minutes or more, is told of in the chat, with buttons for the answers that the chat may give. The others are given at the computer (`src/orchestration/tmux-desk.ts`).
 10. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
 
 Two design rules to keep in mind:

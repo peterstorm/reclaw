@@ -106,6 +106,160 @@ describe('an agent that asks', () => {
   });
 });
 
+const says = (text: string) => `● ${text}\n\n✻ Worked for 20s · done 1:42 PM\n\n${box('')}`;
+const ASKS = says('Shall I go on?');
+
+describe('an agent whose answer ends with a question', () => {
+  const IN_WORDS = { kind: 'asks-in-words' };
+
+  it('is told of once, however short it worked', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [20 * S, ASKS],
+        [79 * S, ASKS],
+        [80 * S, ASKS],
+        [60 * M, ASKS],
+      ]),
+    ).toEqual([[80 * S, IN_WORDS]]);
+  });
+
+  it('is told of for its question after long work', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, ASKS],
+        [13 * M, ASKS],
+      ]),
+    ).toEqual([[13 * M, IN_WORDS]]);
+  });
+
+  it('is told of when nobody saw it at work', () => {
+    const old = says('All is done.');
+    expect(
+      run([
+        [0, old],
+        [5 * M, ASKS],
+        [6 * M, ASKS],
+      ]),
+    ).toEqual([[6 * M, IN_WORDS]]);
+    const next = says('And shall I push it?');
+    expect(
+      run([
+        [0, old],
+        [M, ASKS],
+        [2 * M, ASKS],
+        [3 * M, next],
+        [4 * M, next],
+      ]),
+    ).toHaveLength(2);
+  });
+
+  it('is told of when its answer was not drawn yet at the first look', () => {
+    const half = says('All is');
+    expect(
+      run([
+        [0, works('5s')],
+        [M, half],
+        [M + 10 * S, ASKS],
+        [2 * M + 10 * S, ASKS],
+      ]),
+    ).toHaveLength(1);
+    const all = says('All is done.');
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, half],
+        [12 * M + 10 * S, all],
+        [14 * M, all],
+      ]),
+    ).toEqual([[14 * M, { kind: 'done', workedMs: 12 * M + 5 * S }]]);
+  });
+
+  it('is not told of when it is old, answered in time, or written to', () => {
+    expect(
+      run([
+        [0, ASKS],
+        [60 * M, ASKS],
+      ]),
+    ).toEqual([]);
+    expect(
+      run([
+        [0, works('5s')],
+        [M, ASKS],
+        [90 * S, works('3s')],
+        [3 * M, works('2m')],
+      ]),
+    ).toEqual([]);
+    const draft = ASKS.replace('❯ ', '❯ yes, and');
+    expect(
+      run([
+        [0, works('5s')],
+        [M, ASKS],
+        [90 * S, draft],
+        [2 * M, ASKS],
+        [60 * M, ASKS],
+      ]),
+    ).toEqual([]);
+  });
+
+  it('is not told of again after a look at which its answer was not to be seen, or not all of it', () => {
+    const long = says('All is done.\n  Shall I go on?');
+    for (const odd of [box(''), RESTS, ASKS]) {
+      expect(
+        run([
+          [0, works('5s')],
+          [M, long],
+          [2 * M, long],
+          [3 * M, odd],
+          [5 * M, odd],
+          [6 * M, long],
+          [9 * M, long],
+        ]),
+      ).toEqual([[2 * M, IN_WORDS]]);
+    }
+  });
+
+  it('gives its question a minute of its own', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [M, says('All is done.')],
+        [9 * M, ASKS],
+        [9 * M + 59 * S, ASKS],
+        [10 * M, ASKS],
+      ]),
+    ).toEqual([[10 * M, IN_WORDS]]);
+  });
+
+  it('is told of as done once, whatever changes on its screen', () => {
+    const count = (n: number) => says(`Up for ${n} s.`);
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, count(1)],
+        [12 * M + 30 * S, count(2)],
+        [13 * M, count(3)],
+        [14 * M, count(4)],
+        [16 * M, count(5)],
+      ]),
+    ).toEqual([[13 * M, { kind: 'done', workedMs: 12 * M + 5 * S }]]);
+  });
+
+  it('is not told of again when its pane changes its size', () => {
+    const narrow = ASKS.replace('Shall I go', 'Shall I\n  go');
+    expect(
+      run([
+        [0, works('5s')],
+        [M, ASKS],
+        [2 * M, ASKS],
+        [3 * M, narrow],
+        [9 * M, narrow],
+      ]),
+    ).toHaveLength(1);
+  });
+});
+
 describe('an agent that is done', () => {
   it('is told of after long work, once it rested for a while', () => {
     const looks = [
@@ -212,6 +366,9 @@ describe('watch', () => {
       works('5s'),
       works('20m'),
       claudePermission,
+      ASKS,
+      says('And shall I push it?'),
+      says('All is done.'),
       null,
     );
     const looks = fc.array(fc.tuple(fc.integer({ min: 0, max: 20 * M }), screen), {
@@ -225,14 +382,14 @@ describe('watch', () => {
           return [at, shown] as const;
         });
         const notices = run(timed);
-        for (const [i, [when, about]] of notices.entries()) {
+        for (const [i, [when]] of notices.entries()) {
           const before = notices[i - 1];
-          if (before?.[1].kind !== about.kind) continue;
+          if (before === undefined) continue;
+          const known = timed.find(([t]) => t === before[0])?.[1];
           const between = timed
             .filter(([t]) => t >= before[0] && t <= when)
             .map(([, shown]) => shown);
-          const isOther = (shown: string | null) =>
-            shown !== null && shown !== (about.kind === 'asks' ? claudePermission : RESTS);
+          const isOther = (shown: string | null) => shown !== null && shown !== known;
           expect(between.some(isOther)).toBe(true);
         }
       }),
@@ -254,6 +411,7 @@ describe('the words', () => {
   it('says what a notice is about', () => {
     const seen = seePane(pane, RESTS);
     expect(noticeNote({ seen, about: { kind: 'asks' } })).toBe('🔔 It waits for your answer.');
+    expect(noticeNote({ seen, about: { kind: 'asks-in-words' } })).toContain('Reply to answer');
     expect(noticeNote({ seen, about: { kind: 'done', workedMs: 12 * M } })).toBe(
       '🏁 Done after 12m.',
     );

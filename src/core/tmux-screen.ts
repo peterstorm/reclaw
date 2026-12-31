@@ -22,11 +22,18 @@ export type Activity =
   /** `at`: when it was done, in the agent's words; null when it does not say. */
   | { readonly kind: 'resting'; readonly at: string | null };
 
+/** The last paragraph of an agent's answer, on one line, once its turn is over. */
+export type Ending =
+  | { readonly kind: 'said'; readonly text: string }
+  /** It is at work, waits in a menu, or its screen does not show where its answer ends. */
+  | { readonly kind: 'unknown' };
+
 export type AgentScreen = {
   readonly input: Input;
   readonly activity: Activity;
   /** What it said or did last, on one line. Empty on an empty screen. */
   readonly last: string;
+  readonly ending: Ending;
   /** What stands above the input box, or everything when there is none. */
   readonly text: string;
 };
@@ -122,12 +129,13 @@ function boxOf(lines: readonly Line[], { readInput, hasMenuKeys }: Agent): Box |
 const typedInput = (typed: string): Input =>
   typed.trim() === '' ? { kind: 'empty' } : { kind: 'draft', text: typed.trim() };
 
-/** Claude and agy begin their input with a sign, and with another one in shell mode. */
+/** Claude and agy begin their input with a sign, and what was sent keeps it. */
+const SIGNED = /^[❯>](?:\s|$)/;
+
+/** In shell mode the sign is another one. */
 function readSignedInput(inside: string): Input {
   if (/^!(?:\s|$)/.test(inside)) return { kind: 'shell' };
-  return /^[❯>](?:\s|$)/.test(inside)
-    ? typedInput(inside.slice(1))
-    : { kind: 'closed', menu: null };
+  return SIGNED.test(inside) ? typedInput(inside.slice(1)) : { kind: 'closed', menu: null };
 }
 
 /** pi has no sign: a `!` is typed text like any other until it is sent. */
@@ -146,7 +154,7 @@ const AGY_WORKS = /^[\u2800-\u28FF] +\S.*?(?: ((?:\d+h )?(?:\d+m )?\d+s))?$/;
 /** "── ⠹ Working ─────", the upper edge of its box. */
 const PI_WORKS = /^── [\u2800-\u28FF] \S/;
 /** "✻ Cogitated for 16s · done 3:22 PM" */
-const CLAUDE_DONE = new RegExp(`^${SIGN} \\S+ for (?:\\d+[hms] ?)+(?: · done (.+))?$`);
+const CLAUDE_DONE = new RegExp(`^${SIGN} \\S+ for (?:\\d+[hms] ?)+(?: · done (.+)| · .+)?$`);
 
 /** "2h 24m 36s" is read better as "2h 24m". */
 const roughly = (time: string): string => time.replace(/(?<=[hm]) \d+s$/, '');
@@ -203,6 +211,59 @@ const agyAsked = (lines: readonly string[]): string | null => {
   return lines.findLast((line) => line.trimEnd().endsWith('?'))?.trim() ?? null;
 };
 
+// ─── How its answer ends ──────────────────────────────────────────────────────
+
+/**
+ * What Claude said in a turn stands above the line that tells how long it took. What stands below that
+ * line is not its answer, though some of it has a question mark: a hint, or how it is doing. Without
+ * the line, or with another message of the user below it, the turn was broken off or goes on.
+ */
+function claudeAnswer(lines: readonly string[]): readonly string[] {
+  const end = lines.findLastIndex((line) => CLAUDE_DONE.test(line));
+  if (end === -1 || lines.slice(end + 1).some((line) => SIGNED.test(line))) return [];
+  return lines.slice(0, end);
+}
+
+const LIST_ITEM = /^\s*(?:● )?(?:[-•*]|\d+[.)])\s/;
+/** A message of the user, or what a tool gave. */
+const isNotAnswer = (line: string): boolean =>
+  SIGNED.test(line.trimStart()) || line.trimStart().startsWith('⎿');
+
+const indentOf = (paragraph: string): number => paragraph.search(/\S/);
+
+/** Whether this paragraph is an item of a list, or goes on in the item above it. */
+function isInList(paragraphs: readonly string[], at: number): boolean {
+  const paragraph = paragraphs[at] ?? '';
+  if (LIST_ITEM.test(paragraph)) return true;
+  const item = paragraphs.slice(0, at).findLast((above) => LIST_ITEM.test(above));
+  return item !== undefined && indentOf(paragraph) > indentOf(item);
+}
+
+/** The last paragraph of an answer. A list belongs to the paragraph above it, which can ask to choose from it. */
+function endingOf(answer: readonly string[], activityIn: Agent['activityIn']): Ending {
+  const paragraphs = answer
+    .filter((line) => !NOT_SAID.test(line) && activityIn(line) === null)
+    .join('\n')
+    .split(/\n\s*\n/)
+    .filter((paragraph) => /[\p{L}\p{N}]/u.test(paragraph));
+  const start = paragraphs.findLastIndex((_, at) => !isInList(paragraphs, at));
+  const lines = paragraphs.slice(Math.max(start, 0)).flatMap((paragraph) => paragraph.split('\n'));
+  return lines.length === 0 || lines.some(isNotAnswer)
+    ? { kind: 'unknown' }
+    : { kind: 'said', text: onOneLine(lines).trim().replace(BULLET, '') };
+}
+
+/** Whether an ending asks something. A question mark inside a word is one of an address or of code. */
+export const asksInWords = (ending: Ending): boolean =>
+  ending.kind === 'said' && /\?(?=[\s)\]"'”’*_]|$)/.test(ending.text);
+
+/** A pane that changes its size breaks the lines elsewhere, and can leave only the end in sight. */
+export function isSameEnding(one: Ending, other: Ending): boolean {
+  if (one.kind === 'unknown' || other.kind === 'unknown') return one.kind === other.kind;
+  const [a, b] = [one, other].map(({ text }) => text.replace(/\s+/g, '')) as [string, string];
+  return a.endsWith(b) || b.endsWith(a);
+}
+
 // ─── The agents ───────────────────────────────────────────────────────────────
 
 /** How one agent draws its screen. */
@@ -219,7 +280,11 @@ export type Agent = {
   readonly activityIn: (line: string) => Activity | null;
   /** What it did last, when its screen marks that. Null for the last lines. */
   readonly lastIn: (lines: readonly string[]) => string | null;
+  /** The lines above its box up to where its answer ends. */
+  readonly answerIn: (lines: readonly string[]) => readonly string[];
 };
+
+const allOf = (lines: readonly string[]): readonly string[] => lines;
 
 const withoutSign = (title: string): string => title.replace(/^[^\s\p{L}\p{N}] /u, '');
 const unless = (untitled: string, name: string): string => (name === untitled ? '' : name);
@@ -231,6 +296,7 @@ const CLAUDE: Agent = {
   hasMenuKeys,
   activityIn: claudeActivity,
   lastIn: lastMarked,
+  answerIn: claudeAnswer,
 };
 
 const PI: Agent = {
@@ -240,6 +306,7 @@ const PI: Agent = {
   hasMenuKeys,
   activityIn: (line) => workIn(line, PI_WORKS),
   lastIn: () => null,
+  answerIn: allOf,
 };
 
 const AGY: Agent = {
@@ -250,6 +317,7 @@ const AGY: Agent = {
   hasMenuKeys: hasAgyMenuKeys,
   activityIn: (line) => workIn(line, AGY_WORKS),
   lastIn: agyAsked,
+  answerIn: allOf,
 };
 
 const AGENTS: ReadonlyMap<string, Agent> = new Map([
@@ -280,10 +348,13 @@ export function readAgentScreen(captured: string, agent: Agent): AgentScreen {
   const box = boxOf(lines, agent);
   const texts = lines.map(({ text }) => text);
   const above = texts.slice(0, box?.top);
+  const activity = activityOf(box === null ? texts : texts.slice(0, box.top + 1), agent.activityIn);
+  const isOver = box !== null && activity.kind === 'resting';
   return {
     input: box?.input ?? { kind: 'closed', menu: readMenu(texts) },
-    activity: activityOf(box === null ? texts : texts.slice(0, box.top + 1), agent.activityIn),
+    activity,
     last: agent.lastIn(above) ?? lastSaid(above, agent.activityIn),
+    ending: isOver ? endingOf(agent.answerIn(above), agent.activityIn) : { kind: 'unknown' },
     text: tidy(above),
   };
 }
