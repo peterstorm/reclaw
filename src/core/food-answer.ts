@@ -85,6 +85,17 @@ export type FilledBasket = {
   readonly settings: Pick<FoodPlanSettings, 'notForUs'>;
 };
 
+const filledWith = (
+  recipes: readonly Recipe[],
+  { beside }: Pick<ShoppingList, 'beside'>,
+): string => {
+  const parts = [
+    ...recipes.map(({ title, portions }) => `${title} for ${portions}`),
+    ...(beside.length === 0 ? [] : ['what runs low']),
+  ];
+  return parts.length === 0 ? 'nothing new' : parts.join(' and ');
+};
+
 const deliveryLine = ({
   slots,
   friday,
@@ -105,11 +116,14 @@ export const filledMessage = ({
   ...delivery
 }: FilledBasket): string => {
   const nameOf = (id: string): string =>
-    list.buy.find(({ product }) => product.id === id)?.product.name ?? id;
+    list.buy.find(({ product }) => product.id === id)?.product.name ??
+    list.beside.find(({ productId }) => productId === id)?.name ??
+    id;
   return [
-    `🧺 In the basket: ${recipes.map(({ title, portions }) => `${title} for ${portions}`).join(' and ')}`,
+    `🧺 In the basket: ${filledWith(recipes, list)}`,
     ...warnings(recipes, settings),
     ...list.buy.map(packsLine),
+    ...list.beside.map(({ packs, name, atStore }) => `• ${packs} × ${name} (${atStore})`),
     '',
     ...named(
       'Less than needed, sold out or limited',

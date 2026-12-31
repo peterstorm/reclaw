@@ -165,10 +165,12 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
     'fill',
     async () => {
       const recipes = values.recipe.map(dishOf);
-      const products = values.product.map((text) => parsePacks(text) ?? fail(USAGE));
-      if (recipes.length + products.length === 0) return fail(USAGE);
+      const beside = values.product
+        .map((text) => parsePacks(text) ?? fail(USAGE))
+        .map((want) => ({ ...want, name: want.productId, atStore: '' }));
+      if (recipes.length + beside.length === 0) return fail(USAGE);
       const settings = await readSettings();
-      const order = { recipes, products, wishes: wishesOf(settings) };
+      const order = { recipes, beside, wishes: wishesOf(settings) };
       const filled = await withFoodPorts((ports) => fillBasket(ports, order));
       if (!filled.ok) return fail(describeFillError(filled.error));
       const { recipes: read, list, basket, short } = filled.value;

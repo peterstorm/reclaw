@@ -174,6 +174,7 @@ describe('the message', () => {
     burgers: recipe({ title: 'Smashburger ', portions: 4, minutes: null }),
     dishes: [{ recipe: recipe(), bookmarked: false }],
     unread: [],
+    low: { kind: 'read', items: [], unavailable: [], inBasket: [], unnumbered: [], later: [] },
     slots: [
       slot(),
       slot({ day: day('2027-01-02'), to: 16, hundredths: 0, orderBefore: '2027-01-01T16:00' }),
@@ -194,6 +195,7 @@ B. Smashburger: about 180 kr for 4 portions, 100 kr not organic
 • With burgers: Friday 12-17, 11 kr, order by Thursday at midnight
 • Without: Saturday 12-16, 0 kr, order by Friday at 16:00
 • nemlig.com delivers from 500 kr of products.
+• With B: 1 comes to 360 kr.
 
 Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic". I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.`);
   });
@@ -209,6 +211,38 @@ Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" o
     expect(text).toContain('1. Gryderet (your bookmark): 3.5 hours, about 180 kr');
     expect(text).toContain('stew-1\n   Not at nemlig.com: Oksebov\n');
     expect(text).toContain('Could not be read this time: Arla, your bookmarks.');
+  });
+
+  it('has what runs low, and what each dish makes of the order with it', () => {
+    const product = {
+      id: '7',
+      name: 'Test cola',
+      size: '1 l',
+      hundredths: 1000,
+      available: true,
+      organic: false,
+      spice: false,
+    };
+    const supply = {
+      product: { name: 'Cola', priceIds: [], boughtAs: [] },
+      times: 3,
+      lastBought: FRIDAY,
+      usuallyPaid: 1000,
+      habit: null,
+    };
+    const low = { ...plan.low, items: [{ need: { supply, pieces: 2 }, product }] };
+    const two = [recipe(), recipe({ ingredients: [] })].map((r) => ({
+      recipe: r,
+      bookmarked: false,
+    }));
+    const text = foodPlanMessage({ ...plan, low, dishes: two });
+    expect(text).toContain('\n\n🧺 Probably running low, to add to the same order\n• 2 × Cola');
+    expect(text).toContain('• With B and low: 1 comes to 380 kr, 2 comes to 200 kr.');
+    expect(text).toContain('"1, B and low"');
+    const without = foodPlanMessage({ ...plan, low, burgers: null });
+    expect(without).toContain('• With low: 1 comes to 200 kr.');
+    expect(foodPlanMessage({ ...plan, burgers: null })).not.toContain('comes to');
+    expect(foodPlanMessage(plan)).not.toContain('low"');
   });
 
   it('says so when no dish fits and no time is left', () => {

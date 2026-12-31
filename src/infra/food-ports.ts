@@ -7,6 +7,7 @@ import { GROCERY_LEDGER_PATH, openGroceryLedger } from './grocery-ledger.js';
 import { DEFAULT_VAULT_ROOT } from './learning-vault.js';
 import { readRecipeSites } from './recipe-sites.js';
 import { connectMeals } from './stores.js';
+import { readWatchlistNote } from './watchlist-note.js';
 
 const open = (now: () => Date) => ({
   ledger: openGroceryLedger(GROCERY_LEDGER_PATH),
@@ -15,6 +16,7 @@ const open = (now: () => Date) => ({
   readPage: readRecipeSites(),
   readSettings: () => readFoodPlanNote(DEFAULT_VAULT_ROOT),
   readBookmarks: () => readBookmarksNote(DEFAULT_VAULT_ROOT),
+  readWatchlist: () => readWatchlistNote(DEFAULT_VAULT_ROOT),
   now,
 });
 

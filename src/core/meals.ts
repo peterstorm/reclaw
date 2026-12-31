@@ -142,8 +142,15 @@ export type Wishes = {
   readonly leaveOut: readonly string[];
 };
 
+/** So many packs of a product, by the store's number. */
+export type Want = { readonly productId: string; readonly packs: number };
+
+/** What is bought beside the dishes. A wish can name it as the user or as the store does. */
+export type Extra = Want & { readonly name: string; readonly atStore: string };
+
 export type ShoppingList = {
   readonly buy: readonly Packs[];
+  readonly beside: readonly Extra[];
   /** Left out, because it probably is. */
   readonly atHome: readonly string[];
   readonly leftOut: readonly string[];
@@ -156,6 +163,16 @@ export type ShoppingList = {
 /** By its whole name, or by a word of it: `ris` is `basmati ris`, and `løg` is not `hvidløg`. */
 export const isIn = (names: readonly string[], { name }: Pick<Ingredient, 'name'>): boolean =>
   names.some((wanted) => ` ${spelled(name)} `.includes(` ${spelled(wanted)} `));
+
+const wordsOf = (text: string): string =>
+  spelled(text)
+    .split(/[^\p{L}\d]+/u)
+    .join(' ')
+    .trim();
+
+/** By whole words of either name: `cola` is `Coca-Cola Zero`. */
+export const isCalled = (names: readonly string[], { name, atStore }: Extra): boolean =>
+  isIn(names.map(wordsOf), { name: wordsOf(`${name} ${atStore}`) });
 
 /** These end in the name of another thing: `gris` is no `ris`, and `pålæg` is no `æg`. */
 const OTHER_THING = /gris$|pålæg$|karamel$|^hvidløg$|^forårsløg$/;
@@ -195,23 +212,28 @@ const fateOf = (
   return ingredient.leave === null ? 'buy' : 'yours';
 };
 
-/** What to buy for these dishes. A wish that names no ingredient of them is an error: it would be missed. */
+/** What to buy for these dishes and beside them. A wish that names nothing of it is an error: it would be missed. */
 export const shoppingList = (
   recipes: readonly Recipe[],
   { organicFirst, ...wishes }: Wishes,
+  beside: readonly Extra[] = [],
 ): Result<ShoppingList, { readonly unknown: readonly string[] }> => {
   const all = recipes.flatMap(({ ingredients }) => ingredients);
   const unknown = [...wishes.buyAlso, ...wishes.leaveOut].filter(
-    (name) => !all.some((ingredient) => isIn([name], ingredient)),
+    (name) =>
+      !all.some((ingredient) => isIn([name], ingredient)) &&
+      !beside.some((extra) => isCalled([name], extra)),
   );
   if (unknown.length > 0) return err({ unknown });
   const fates = Map.groupBy(all, (ingredient) => fateOf(ingredient, wishes));
   const those = (fate: Fate): readonly Ingredient[] => fates.get(fate) ?? [];
+  const isLeftOut = (extra: Extra): boolean => isCalled(wishes.leaveOut, extra);
   const needed = those('buy').map((i) => ({ name: i.name, packs: chosen(i, organicFirst) }));
   return ok({
     buy: together(needed.flatMap(({ packs }) => packs ?? [])),
+    beside: beside.filter((extra) => !isLeftOut(extra)),
     atHome: unique(those('atHome').map(({ name }) => name)),
-    leftOut: unique(those('leftOut').map(({ name }) => name)),
+    leftOut: unique([...those('leftOut'), ...beside.filter(isLeftOut)].map(({ name }) => name)),
     yours: unique(those('yours').map(({ name, leave }) => `${name} (${leave})`)),
     unavailable: unique(needed.filter(({ packs }) => packs === null).map(({ name }) => name)),
   });
@@ -224,9 +246,6 @@ export const listCost = ({ buy }: ShoppingList): number =>
 
 const packsIn = ({ lines }: Pick<Basket, 'lines'>, productId: string): number =>
   lines.filter((line) => line.productId === productId).reduce((sum, { packs }) => sum + packs, 0);
-
-/** So many packs of a product, by the store's number. */
-export type Want = { readonly productId: string; readonly packs: number };
 
 /** The products of a list and those beside it, one line per product. */
 export const wantedPacks = (
