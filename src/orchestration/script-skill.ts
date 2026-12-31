@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { resolveSkillEnvironment } from '../core/agent-environment.js';
-import type { ScriptModule, ScriptOutcome } from '../core/script-skill.js';
+import { type ScriptModule, type ScriptOutcome, scriptPathOf } from '../core/script-skill.js';
 import type { SkillConfig } from '../core/types.js';
 import { type Result, err, ok } from '../core/types.js';
 import { createScriptStateDir } from '../infra/script-workdir.js';
@@ -59,7 +59,7 @@ export const runScriptSkill = async (
   deps: ScriptSkillDeps,
 ): Promise<Result<ScriptOutcome, string>> => {
   try {
-    const mod = await deps.importModule(`${deps.skillsDir}/${skill.script}`);
+    const mod = await deps.importModule(scriptPathOf(deps.skillsDir, skill));
     const context = {
       skillId: skill.id,
       stateDir: createScriptStateDir(`${deps.stateRoot}/${skill.id}`),
