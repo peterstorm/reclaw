@@ -77,6 +77,17 @@ describe('an agent that asks', () => {
     ).toEqual([]);
   });
 
+  it('is told of once under a menu that cannot be read, however it changes', () => {
+    const menu = (row: string) => `${row}\n  esc to cancel`;
+    const looks = [
+      [0, works('5s')],
+      [M, menu('> One')],
+      [2 * M, menu('> Two')],
+      [9 * M, menu('> Three')],
+    ] as const;
+    expect(run(looks)).toEqual([[2 * M, { kind: 'asks' }]]);
+  });
+
   it('is not told of under a menu that the user opened, but is when it was at work', () => {
     expect(
       run([
@@ -138,6 +149,19 @@ describe('an agent that is done', () => {
         [30 * M, RESTS],
       ]),
     ).toEqual([]);
+  });
+
+  it('does not count the time that it waited for an answer', () => {
+    const asked = [
+      [0, works('5s')],
+      [6 * M, claudePermission],
+      [26 * M, works('1s')],
+    ] as const;
+    expect(run([...asked, [31 * M, RESTS], [32 * M, RESTS]]).at(-1)).toEqual([
+      32 * M,
+      { kind: 'done', workedMs: 11 * M + 5 * S },
+    ]);
+    expect(run([...asked, [28 * M, RESTS], [40 * M, RESTS]])).toEqual([]);
   });
 
   it('is not told of when it goes on by itself', () => {

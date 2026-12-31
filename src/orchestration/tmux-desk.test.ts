@@ -5,6 +5,7 @@ import type { SendOptions } from '../infra/telegram-send.js';
 import {
   ANSWERED,
   DID_NOT_WORK,
+  LOOK_FIRST,
   NOTHING_TO_TYPE,
   NOT_SHOWN,
   NO_PANES,
@@ -88,7 +89,7 @@ function fakeAgent(start: { readonly box?: string | null; readonly panes?: reado
   return { agent, tmux };
 }
 
-function deskWith(options?: Parameters<typeof fakeAgent>[0]) {
+function deskWith(options?: Parameters<typeof fakeAgent>[0], chatIds: readonly number[] = [CHAT]) {
   const { agent, tmux } = fakeAgent(options);
   const messages: { chatId: number; text: string; options: SendOptions | undefined }[] = [];
   const sendMessage = vi.fn(async (chatId: number, text: string, opts?: SendOptions) => {
@@ -99,7 +100,7 @@ function deskWith(options?: Parameters<typeof fakeAgent>[0]) {
   const desk = createTmuxDesk({
     tmux,
     telegram: { sendMessage },
-    chatIds: [CHAT],
+    chatIds,
     pause: async () => agent.onPause(),
     now: () => clock.now,
   });
@@ -388,8 +389,9 @@ const QUESTION = ['Tea', 'Coffee', 'Type something else'];
 function deskThatAsks(
   rows: readonly string[],
   title = rows === QUESTION ? 'Ask · Drink' : 'Bash command',
+  chatIds: readonly number[] = [CHAT],
 ) {
-  const it = deskWith({ box: null });
+  const it = deskWith({ box: null }, chatIds);
   const { agent } = it;
   const state = { marked: 0, rows: [...rows], about: 'touch made.txt', chosen: [] as string[] };
   const draw = () => {
@@ -519,6 +521,34 @@ describe('an answer', () => {
     ).toHaveLength(2);
   });
 
+  it('is never said to be worth another press when only the report was lost', async () => {
+    const { desk, state, look, dataOf, sendMessage } = deskThatAsks(PERMISSION);
+    await look();
+    sendMessage.mockRejectedValueOnce(new Error('offline'));
+    expect(await desk.press(CHAT, dataOf('1. Yes'))).toBe(LOOK_FIRST);
+    expect(state.chosen).toEqual(['Yes']);
+  });
+
+  it('is not said to be given while the agent draws what comes next', async () => {
+    const { agent, desk, look, dataOf, last } = deskThatAsks(PERMISSION);
+    await look();
+    agent.onEnter = () => {
+      agent.menu = 'half a scr';
+    };
+    await desk.press(CHAT, dataOf('1. Yes'));
+    expect(last()).toContain('then the screen could not be read');
+  });
+
+  it('does not hold up a look at another pane', async () => {
+    const { agent, desk, look, dataOf, messages } = deskThatAsks(PERMISSION);
+    await look();
+    agent.onArrows = () => {};
+    const answer = desk.press(CHAT, dataOf('3. No'));
+    await desk.press(CHAT, 'tmux:look:%2:22');
+    expect(messages.at(-1)?.text).toContain('zsh in notes');
+    await answer;
+  });
+
   it.each(['arrows', 'enter'] as const)('says that tmux failed at %s', async (on) => {
     const { agent, desk, look, dataOf, last } = deskThatAsks(PERMISSION);
     await look();
@@ -541,6 +571,29 @@ describe('an answer in own words', () => {
     expect(await tell('green tea, please')).toContain('✅ Answered: green tea, please');
     expect(agent.keys).toEqual(['arrows %1 2', 'paste %1', 'enter %1']);
     expect(state.chosen).toEqual(['green tea, please']);
+  });
+
+  it('may begin with a no, and may scroll the screen', async () => {
+    const { agent, tell, state } = deskThatAsks(QUESTION);
+    const write = agent.onPaste;
+    agent.onPaste = (text) => {
+      write(text);
+      agent.menu = agent.menu.replace('● Going on.\n', '');
+    };
+    expect(await tell('No, use the other one')).toContain('✅ Answered: No, use the other one');
+    expect(state.chosen).toEqual(['No, use the other one']);
+  });
+
+  it('gets no Enter when the question changes under it', async () => {
+    const { agent, tell, state, draw } = deskThatAsks(QUESTION);
+    const write = agent.onPaste;
+    agent.onPaste = (text) => {
+      state.about = 'Delete it?';
+      write(text);
+      draw();
+    };
+    expect(await tell('milk')).toContain('Enter was not pressed');
+    expect(agent.keys).toEqual(['arrows %1 2', 'paste %1']);
   });
 
   it('is not given in reply to a message about something else', async () => {
@@ -588,6 +641,26 @@ describe('a round', () => {
     expect(messages).toHaveLength(1);
     expect(last()).toContain('%1 · 11 · claude in loom\n🔔 It waits for your answer.');
     expect(buttons()[0]?.text).toBe('1. Yes');
+  });
+
+  it.each([
+    ['for good', { error_code: 403, description: 'Forbidden: bot was blocked by the user' }, 0],
+    ['for now', new Error('offline'), 3],
+  ])('tells each user once, when another cannot be reached %s', async (_, failure, tries) => {
+    const OTHER = 8;
+    const desk = deskThatAsks(PERMISSION, 'Bash command', [OTHER, CHAT]);
+    const send = desk.sendMessage.getMockImplementation();
+    const failed: number[] = [];
+    desk.sendMessage.mockImplementation(async (chatId, ...rest) => {
+      if (chatId === CHAT) return send?.(chatId, ...rest) ?? 0;
+      failed.push(chatId);
+      throw failure;
+    });
+    await desk.desk.round();
+    desk.clock.now = 60_000;
+    for (let i = 0; i < 4; i++) await desk.desk.round();
+    expect(desk.messages.map(({ chatId }) => chatId)).toEqual([CHAT]);
+    expect(failed).toHaveLength(1 + tries);
   });
 
   it('tells again when the message did not go out', async () => {

@@ -15,9 +15,11 @@ import {
 import {
   type Menu,
   answersTo,
+  isSameQuestion,
   isSeenWhole,
   menuIdSchema,
   readMenu,
+  rowForReply,
   showsMenu,
 } from './tmux-menu.js';
 import { screenText } from './tmux-screen.js';
@@ -50,8 +52,9 @@ const permission = (quoted: readonly string[], rows: readonly string[]): string 
 describe('readMenu', () => {
   it('reads a permission', () => {
     const menu = read(claudePermission);
-    expect(menu).toMatchObject({ kind: 'permission', marked: 1, ownWords: null, isWhole: true });
+    expect(menu).toMatchObject({ kind: 'permission', marked: 1, isWhole: true });
     expect(menu.options).toHaveLength(4);
+    expect(menu).not.toHaveProperty('ownWords');
     expect(menu.text).toContain('touch /tmp/reclaw-probe-made && echo done');
     expect(menu.text).not.toContain('esc to cancel');
     expect(read(agyQuestion)).toMatchObject({ kind: 'permission', marked: 1, isWhole: true });
@@ -67,7 +70,7 @@ describe('readMenu', () => {
       marked: 3,
       ownWords: { number: 3, written: 'green tea, please' },
     });
-    expect(read(claudeSeveral)).toMatchObject({ kind: 'several', ownWords: null });
+    expect(read(claudeSeveral)).toMatchObject({ kind: 'several' });
   });
 
   it('has no row for own words on the last page of a question', () => {
@@ -75,6 +78,17 @@ describe('readMenu', () => {
     expect(read(last)).toMatchObject({ kind: 'question', ownWords: null });
     expect(labels(read(last))).toEqual(['1. Submit answers', '2. Cancel']);
   });
+
+  it.each(['No, use the other one', 'cancel that', 'green tea', '2. Coffee'])(
+    'knows the row for own words when “%s” stands in it',
+    (written) => {
+      const typed = claudeQuestion.replace('Type something else', written);
+      expect(read(typed)).toMatchObject({
+        ownWords: { number: 3, written },
+        id: read(claudeQuestion).id,
+      });
+    },
+  );
 
   it('reads another menu as a choice', () => {
     expect(read(claudeMenu)).toMatchObject({ kind: 'choice', marked: 5 });
@@ -94,6 +108,30 @@ describe('readMenu', () => {
     expect(readMenu(linesOf(screen))).toBeNull();
   });
 
+  it('needs the edge above, and nothing left out below', () => {
+    const whole = permission(['echo a'], ['Yes', 'No']);
+    const noEdge = read(whole.replace(EDGE, ''));
+    const cutBelow = read(whole.replace(' tab to', ' ↑ 5 more lines\n tab to'));
+    expect(read(whole).isWhole).toBe(true);
+    for (const menu of [noEdge, cutBelow]) {
+      expect(menu.isWhole).toBe(false);
+      expect(labels(menu)).toEqual(['2. No']);
+    }
+  });
+
+  it('takes no shorter line for the edge', () => {
+    const lure = `${'─'.repeat(40)}\n Ask\n`;
+    const menu = read(
+      permission(['rm -rf x'], ['Yes', 'Yes, and always allow', 'No']).replace(
+        ' Do you',
+        `${lure} Do you`,
+      ),
+    );
+    expect(menu.kind).toBe('permission');
+    expect(menu.text).toContain('rm -rf x');
+    expect(labels(menu)).toEqual(['1. Yes', '3. No']);
+  });
+
   it('knows that not all of it is on the screen', () => {
     expect(read(claudeCutPermission).isWhole).toBe(false);
     expect(read(claudeLongPermission).isWhole).toBe(true);
@@ -111,13 +149,14 @@ describe('readMenu', () => {
 });
 
 describe('the id', () => {
-  const MARKED_NEXT = claudeQuestion.replace('❯', ' ').replace('  2. ', '❯ 2. ');
-
-  it('stays the same when the mark moves and words are written', () => {
-    expect(MARKED_NEXT).not.toBe(claudeQuestion);
+  it('stays the same when the mark moves and rows are ticked', () => {
+    const rows = ['Yes', 'No'];
+    const first = permission(['x'], rows);
+    const next = first.replace('❯ 1.', '  1.').replace('  2.', '❯ 2.');
+    expect(read(next).marked).toBe(2);
+    expect(read(next).id).toBe(read(first).id);
+    expect(read(claudeSeveral.replace('[✔]', '[ ]')).id).toBe(read(claudeSeveral).id);
     expect(read(claudeQuestion).id).toMatch(/^[0-9a-f]{14}$/);
-    const typed = claudeQuestion.replace('Type something else', 'milk');
-    expect(read(typed).id).toBe(read(claudeQuestion).id);
   });
 
   it('is another for another command', () => {
@@ -132,6 +171,15 @@ describe('the id', () => {
         },
       ),
     );
+  });
+
+  it('is another for a command that differs in signs, and for the same one asked again', () => {
+    const idOf = (command: string, above = '') =>
+      read(above + permission([command], ['Yes', 'No'])).id;
+    expect(idOf('make > f')).not.toBe(idOf('make >> f'));
+    expect(idOf('make > f')).not.toBe(idOf('make f'));
+    expect(idOf('./build')).not.toBe(idOf('/build'));
+    expect(idOf('make', '● Done.\n')).not.toBe(idOf('make'));
   });
 
   it('is only taken in its own form', () => {
@@ -191,14 +239,42 @@ describe('answersTo', () => {
         if (menu === null) return;
         const offered = labels(menu);
         expect(['1. Yes', `${rows.length + 2}. No`]).toEqual(expect.arrayContaining(offered));
-        // A yes is only offered when the message has every line of the command.
+        // A yes is only offered when the question is read from its title on, with all of the command.
         if (offered.includes('1. Yes')) {
           expect(menu.text).toContain(' Bash command');
           expect(isSeenWhole(menu.text, menu)).toBe(true);
+          const flat = (text: string) => text.replace(/[\s❯>]/g, '');
+          expect(flat(menu.text)).toContain(flat(linesOf(command.join('\n')).join('')));
         }
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('isSameQuestion', () => {
+  it('does not mind that the screen scrolled, but another command', () => {
+    const one = read(permission(['make > f'], ['Yes', 'No']));
+    expect(isSameQuestion(one, read(`more\n${permission(['make > f'], ['Yes', 'No'])}`))).toBe(
+      true,
+    );
+    expect(isSameQuestion(one, read(permission(['make >> f'], ['Yes', 'No'])))).toBe(false);
+  });
+});
+
+describe('rowForReply', () => {
+  const shown = screenText(claudeQuestion);
+
+  it('is the row for own words, under a message that shows the question', () => {
+    expect(rowForReply(read(claudeQuestion), shown)).toBe(3);
+    expect(rowForReply(read(claudeQuestion), 'the end of it')).toBeNull();
+  });
+
+  it('is none when something stands there, and in any other menu', () => {
+    expect(rowForReply(read(claudeOwnWords), screenText(claudeOwnWords))).toBeNull();
+    for (const screen of [claudePermission, claudeSeveral, claudeMenu]) {
+      expect(rowForReply(read(screen), screenText(screen))).toBeNull();
+    }
   });
 });
 

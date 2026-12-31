@@ -9,7 +9,13 @@ import { match } from 'ts-pattern';
 import { createAsyncMutex } from '../core/async-mutex.js';
 import { errorMessage } from '../core/error-message.js';
 import { cut } from '../core/mail-text.js';
-import { type Menu, type MenuId, showsMenu } from '../core/tmux-menu.js';
+import {
+  type Answer,
+  type Menu,
+  type MenuId,
+  isSameQuestion,
+  rowForReply,
+} from '../core/tmux-menu.js';
 import {
   type Answered,
   type Pane,
@@ -27,6 +33,7 @@ import {
   findPane,
   holds,
   inputOf,
+  isTextOf,
   isTmuxCommand,
   menuOf,
   overviewPages,
@@ -40,10 +47,22 @@ import {
   toldNote,
   toldText,
 } from '../core/tmux-pane.js';
-import { NOTHING_WATCHED, noticeNote, told, watch } from '../core/tmux-watch.js';
+import {
+  NOTHING_WATCHED,
+  type Notice,
+  type Watch,
+  noticeNote,
+  told,
+  watch,
+} from '../core/tmux-watch.js';
 import { type Result, err, ok } from '../core/types.js';
 import type { ReplyHandler } from '../infra/telegram-ingress.js';
-import type { InlineButton, MessageOptions, TelegramSender } from '../infra/telegram-send.js';
+import {
+  type InlineButton,
+  type MessageOptions,
+  type TelegramSender,
+  isRefusedByTelegram,
+} from '../infra/telegram-send.js';
 import type { ButtonPressHandler } from '../infra/telegram.js';
 
 export const ONLY_IN_PRIVATE = 'tmux is shown only in your own chat with me.';
@@ -59,6 +78,8 @@ export const NOT_SHOWN = 'That did not work. Please press again.';
 export const SHOWN = 'Here it is.';
 export const ANSWERED = 'Answered.';
 export const SEE_BELOW = 'See the message.';
+export const LOOK_FIRST =
+  'What came of it could not be shown. Look with /tmux before you answer again.';
 export const WRITE_NOW = 'Write it as a reply.';
 
 const PLACEHOLDER = 'What to say';
@@ -67,7 +88,7 @@ const MAX_BUTTON_LENGTH = 40;
 /** Nothing on a screen is markup, and no link on it is fetched for a preview. */
 const PLAIN = { plain: true, noPreview: true } as const;
 
-/** How often, and how long apart, the screen is looked at after a paste and after Enter. */
+/** How often, and how long apart, the screen is looked at after the arrows, a paste and Enter. */
 const LOOKS = 25;
 const LOOK_MS = 120;
 /** The first Enter can choose from a list of completions instead. */
@@ -234,43 +255,59 @@ async function tell(deps: TmuxDeskDeps, seen: SeenPane, text: TypedText): Promis
 
 // ─── Answering ────────────────────────────────────────────────────────────────
 
+/** An answer that the chat may give, or the user's own words for the row that takes them. */
+type Given =
+  | { readonly kind: 'offered'; readonly answer: Answer }
+  | { readonly kind: 'words'; readonly row: number; readonly text: TypedText };
+
 /**
- * Marks a row of the menu and presses Enter once. `words` are written into that row first. Enter is
- * pressed only while the mark, and the words, are seen there under the same question.
+ * Marks the row of an answer and presses Enter once. Own words are written into the row first. Enter
+ * is pressed only while the mark, and the words, are seen there under the same question.
  */
 async function answerMenu(
   deps: TmuxDeskDeps,
   pane: Pane,
   menu: Menu,
-  number: number,
-  words: TypedText | null,
+  given: Given,
 ): Promise<Answered> {
   const { tmux } = deps;
+  const row = given.kind === 'words' ? given.row : given.answer.number;
   const isMarked = (seen: SeenPane): boolean => {
     const now = menuOf(seen);
-    return now?.id === menu.id && now.marked === number;
+    return now !== null && isSameQuestion(now, menu) && now.marked === row;
   };
-  const moved = await tmux.pressArrows(pane.id, number - menu.marked);
+  const moved = await tmux.pressArrows(pane.id, row - menu.marked);
   if (!moved.ok) return { kind: 'failed', failure: moved.error };
-  if (!isMarked(await lookUntil(deps, pane, isMarked))) return { kind: 'not-marked' };
+  let ready = await lookUntil(deps, pane, isMarked);
+  if (!isMarked(ready)) return { kind: 'not-marked' };
 
-  if (words !== null) {
+  if (given.kind === 'words') {
     const isWritten = (seen: SeenPane): boolean => {
-      const text = menuOf(seen)?.ownWords?.written ?? null;
-      return isMarked(seen) && text !== null && holds({ kind: 'draft', text }, words);
+      const now = menuOf(seen);
+      const written = now?.kind === 'question' ? (now.ownWords?.written ?? null) : null;
+      return isMarked(seen) && written !== null && isTextOf(written, given.text);
     };
-    const pasted = await tmux.paste(pane.id, words);
+    const pasted = await tmux.paste(pane.id, given.text);
     if (!pasted.ok) return { kind: 'failed', failure: pasted.error };
-    if (!isWritten(await lookUntil(deps, pane, isWritten))) return { kind: 'not-marked' };
+    ready = await lookUntil(deps, pane, isWritten);
+    if (!isWritten(ready)) return { kind: 'not-written' };
   }
 
   const pressed = await tmux.pressEnter(pane.id);
   if (!pressed.ok) return { kind: 'failed', failure: pressed.error };
-  const isGone = (seen: SeenPane): boolean =>
-    inputOf(seen) !== null && menuOf(seen)?.id !== menu.id;
-  const after = await lookUntil(deps, pane, isGone);
-  if (inputOf(after) === null) return { kind: 'not-known' };
-  return isGone(after) ? { kind: 'answered' } : { kind: 'still-asks' };
+  const asked = menuOf(ready)?.id;
+  const after = await lookUntil(deps, pane, (seen) => isPast(seen, asked) === true);
+  const isAnswered = isPast(after, asked);
+  if (isAnswered === null) return { kind: 'not-known' };
+  return { kind: isAnswered ? 'answered' : 'still-asks' };
+}
+
+/** Whether the pane shows something else than that question; null when that cannot be read, as while it is drawn. */
+function isPast(seen: SeenPane, asked: MenuId | undefined): boolean | null {
+  const input = inputOf(seen);
+  if (input === null) return null;
+  if (input.kind !== 'closed') return true;
+  return input.menu === null ? null : input.menu.id !== asked;
 }
 
 /** Tells the user what came of an answer, above what the agent shows after it. */
@@ -298,12 +335,12 @@ async function giveAnswer(
   if (!pane.ok) return pane.error;
   const seen = await see(deps.tmux, pane.value);
   const menu = menuOf(seen);
-  const option = answersIn(seen).find((one) => one.number === number);
+  const answer = answersIn(seen).find((one) => one.number === number);
   const answered: Answered =
-    menu === null || menu.id !== about || option === undefined
+    menu === null || menu.id !== about || answer === undefined
       ? { kind: 'other-question' }
-      : await answerMenu(deps, pane.value, menu, number, null);
-  await reportAnswer(deps, chatId, pane.value, answered, option?.label ?? '');
+      : await answerMenu(deps, pane.value, menu, { kind: 'offered', answer });
+  await reportAnswer(deps, chatId, pane.value, answered, answer?.label ?? '');
   return answered.kind === 'answered' ? ANSWERED : SEE_BELOW;
 }
 
@@ -326,9 +363,10 @@ async function pass(
   if (!pane.ok) return pane.error;
   const seen = await see(deps.tmux, pane.value);
   const menu = menuOf(seen);
-  if (menu?.ownWords?.written === null && to !== undefined && showsMenu(to, menu)) {
-    const { number } = menu.ownWords;
-    const answered = await answerMenu(deps, pane.value, menu, number, text.value);
+  const row = menu === null || to === undefined ? null : rowForReply(menu, to);
+  if (menu !== null && row !== null) {
+    const given = { kind: 'words', row, text: text.value } as const;
+    const answered = await answerMenu(deps, pane.value, menu, given);
     await reportAnswer(deps, chatId, pane.value, answered, text.value);
     return null;
   }
@@ -348,7 +386,8 @@ async function pass(
 
 /** Looks at every agent each time it is called, and tells the users of one that waits for them. */
 function createRound(deps: TmuxDeskDeps): TmuxDesk['round'] {
-  let watched = NOTHING_WATCHED;
+  /** By chat: one that cannot be sent to must not make the others hear of something twice. */
+  const watchedFor = new Map<number, Watch>();
   let failedAs = '';
   return async () => {
     const panes = await deps.tmux.panes();
@@ -361,26 +400,44 @@ function createRound(deps: TmuxDeskDeps): TmuxDesk['round'] {
     }
     failedAs = '';
     const seen = await Promise.all(panes.value.map((pane) => see(deps.tmux, pane)));
-    const looked = watch(watched, seen, deps.now());
-    watched = looked.watched;
-    for (const notice of looked.notices) {
-      try {
-        for (const chatId of deps.chatIds) {
-          await show(deps, chatId, notice.seen, noticeNote(notice));
-        }
-        watched = told(watched, notice);
-        console.info(`[tmux] Told that pane ${notice.seen.pane.id} ${notice.about.kind}`);
-      } catch (thrown) {
-        console.error(`[tmux] A notice was not sent, and comes again: ${errorMessage(thrown)}`);
+    const now = deps.now();
+    for (const chatId of deps.chatIds) {
+      const { watched, notices } = watch(watchedFor.get(chatId) ?? NOTHING_WATCHED, seen, now);
+      watchedFor.set(chatId, watched);
+      for (const notice of notices) {
+        if (!(await notify(deps, chatId, notice))) continue;
+        watchedFor.set(chatId, told(watchedFor.get(chatId) ?? watched, notice));
       }
     }
   };
 }
 
+/** Sends a notice. Answers whether that is dealt with: one that Telegram refuses would be refused again. */
+async function notify(deps: TmuxDeskDeps, chatId: number, notice: Notice): Promise<boolean> {
+  const what = `that pane ${notice.seen.pane.id} ${notice.about.kind}`;
+  try {
+    await show(deps, chatId, notice.seen, noticeNote(notice));
+    console.info(`[tmux] Told ${what}`);
+    return true;
+  } catch (thrown) {
+    const isFinal = isRefusedByTelegram(thrown);
+    const next = isFinal ? 'It is not tried again' : 'It is tried again';
+    console.error(`[tmux] Chat ${chatId} was not told ${what}. ${next}: ${errorMessage(thrown)}`);
+    return isFinal;
+  }
+}
+
 // ─── The desk ─────────────────────────────────────────────────────────────────
 
+type Alone = <T>(type: () => Promise<T>) => Promise<T>;
+
 /** Does what a button says, and gives the answer to the press. */
-const act = (deps: TmuxDeskDeps, chatId: number, pressed: TmuxPress): Promise<string> =>
+const act = (
+  deps: TmuxDeskDeps,
+  chatId: number,
+  pressed: TmuxPress,
+  alone: Alone,
+): Promise<string> =>
   match(pressed)
     .with({ kind: 'all' }, async () => {
       await showAll(deps, chatId);
@@ -389,12 +446,21 @@ const act = (deps: TmuxDeskDeps, chatId: number, pressed: TmuxPress): Promise<st
     .with({ kind: 'look' }, ({ ref }) => look(deps, chatId, ref))
     .with({ kind: 'write' }, ({ ref }) => askForText(deps, chatId, ref))
     .with({ kind: 'answer' }, ({ ref, number, menu }) =>
-      giveAnswer(deps, chatId, ref, number, menu),
+      alone(() => giveAnswer(deps, chatId, ref, number, menu)),
     )
     .exhaustive();
 
 export function createTmuxDesk(deps: TmuxDeskDeps): TmuxDesk {
   const typing = createAsyncMutex();
+  /** Two at once would type into each other's text, or move the mark under each other. */
+  const alone: Alone = async (type) => {
+    const release = await typing.acquire();
+    try {
+      return await type();
+    } finally {
+      release();
+    }
+  };
   const isPrivate = (chatId: number): boolean => deps.chatIds.includes(chatId);
 
   return {
@@ -406,15 +472,12 @@ export function createTmuxDesk(deps: TmuxDeskDeps): TmuxDesk {
       const pressed = parseTmuxPress(data);
       if (pressed === null) return undefined;
       if (!isPrivate(chatId)) return ONLY_IN_PRIVATE;
-      // Two at once would move the mark under each other.
-      const release = await typing.acquire();
       try {
-        return await act(deps, chatId, pressed);
+        return await act(deps, chatId, pressed, alone);
       } catch (thrown) {
         console.error(`[tmux] “${pressed.kind}” did not work: ${errorMessage(thrown)}`);
-        return NOT_SHOWN;
-      } finally {
-        release();
+        // Enter can have been pressed before it broke.
+        return pressed.kind === 'answer' ? LOOK_FIRST : NOT_SHOWN;
       }
     },
     reply: async (chatId, to, said) => {
@@ -423,15 +486,13 @@ export function createTmuxDesk(deps: TmuxDeskDeps): TmuxDesk {
       if (about === null || isTmuxCommand(said)) return undefined;
       if (!isPrivate(chatId)) return ONLY_IN_PRIVATE;
       if (about.kind === 'overview') return WHICH_PANE;
-      const release = await typing.acquire();
+      const { ref } = about;
       try {
-        return await pass(deps, chatId, about.ref, to.text, said);
+        return await alone(() => pass(deps, chatId, ref, to.text, said));
       } catch (thrown) {
         // Thrown on, the update would come again, and the text could be typed twice.
         console.error(`[tmux] A message was not passed on: ${errorMessage(thrown)}`);
         return DID_NOT_WORK;
-      } finally {
-        release();
       }
     },
     round: createRound(deps),

@@ -125,7 +125,7 @@ Decisions: `docs/adr/0033-tmux-in-the-chat.md`, `docs/adr/0036-agents-in-tmux-as
 | **Agent** | A program that can be written to: `claude`, `pi` or `agy` in a pane. | The agent that reclaw runs for a chat message |
 | **Input box** | Where an agent takes text: empty, with something in it, in shell mode, or closed (a menu or a question takes the keys). | — |
 | **Overview** | Every pane with its number and what it is at. | — |
-| **Menu** | The numbered rows that an agent shows when it asks: a question, a permission, or a choice (any other menu). One row is marked, and Enter chooses it. | The buttons under the message, which leave out what allows more than this once |
+| **Menu** | The numbered rows that an agent shows when it asks: a question, a permission, or a choice (any other menu). One row is marked, and Enter chooses it, except where rows are ticked. | The buttons under the message, which leave out what allows more than this once |
 | **Own words** | An answer that is written into the last row of a question. | A message to the agent, which goes into its input box |
 | **Notice** | A message that nobody asked for: an agent waits for an answer, or is done after long work. | — |
 

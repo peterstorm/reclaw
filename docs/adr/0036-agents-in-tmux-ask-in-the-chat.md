@@ -15,10 +15,11 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
 ## Decision
 
 - **The chat is told of two things.** An agent that has asked the same thing for a minute, and an agent that rests for a minute after ten or
-  more at work. Each is told once, with the end of the screen, to every authorized user in their private chat. A menu that the user opened, and an
-  agent that already rested when reclaw started, are not told of. `RECLAW_TMUX_NOTICES=off` turns it off.
-- **Each answer is a button.** It names the pane, the number of the answer and the question, by a short hash of the letters and digits on the
-  screen down to the last answer. When the pane asks anything else by then, nothing is pressed and the user sees what it asks now.
+  more at work. Each is told once, with the end of the screen, to every authorized user in their private chat. One who cannot be reached holds up no other.
+  A menu without a yes or a no, such as that of a command, is told of only when the agent was at work before it. An agent that already rested when
+  reclaw started is not told of. `RECLAW_TMUX_NOTICES=off` turns it off.
+- **Each answer is a button.** It names the pane, the number of the answer and the question, by a short hash of the screen down to
+  the last answer, without spaces and the mark. When the pane asks anything else by then, nothing is pressed and the user sees what it asks now.
 - **Mark, look, Enter, look.** The mark is moved with the arrows. Enter is pressed once, and only while the mark is seen on that answer under that
   same question. A digit would choose at once in Claude, before anything could be seen, and what it does in agy is not known.
 - **A permission is given for this once, and only by words that are known**: "Yes" and agy's "Yes, run command". Every other yes ("always allow",
@@ -28,20 +29,23 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
 - **What a model wrote cannot pass for the frame.** Agents set what they quote at least one column in, so only a line from the first column across
   the whole pane counts as the edge. A menu is a question of Claude, where every answer has a button, only when Claude's title "Ask" is the first
   line under that edge.
+- **What came of Enter is never guessed.** When it cannot be read or shown, the chat says to look, and not to press again.
 - **A question can be answered in own words.** A reply to the message that shows it goes into the row "Type something else", and Enter follows once
   the words are seen there. A reply to an older message is not an answer, and is refused as before.
-- **Nothing is stored.** After a restart, a question that still stands is told of again. How long an agent worked is what it says itself.
+- **Nothing is stored.** After a restart, a question that still stands is told of again. How long an agent worked is what reclaw saw
+  or what the agent says itself, whichever is longer. The time that it waited for an answer does not count.
 
 ## Consequences
 
 - The end of a screen goes to Telegram without being asked for. Nothing of it is logged, nor is an answer.
-- Questions where rows are ticked, menus without numbers (pi's, and agy's settings) and any other menu are answered at the computer. Such a menu
-  is told of when the agent was at work before it.
+- Questions where rows are ticked are told of like others, and are answered at the computer. So are menus without numbers (pi's, and agy's
+  settings) and any other menu.
 - A long command has no yes in the chat. The message says so.
 - How an agent draws its menu is no interface. When one changes, buttons go missing before a wrong one appears.
 - agy's permission is read as it was recorded. Answering one in agy was not tried on a real one yet: its quota was used up.
 - A question that is asked again with nothing else changed on the screen has the same hash. An old button then answers it, with the same words
   in sight.
+- Own words that are pasted but not seen in their row stay where they are. The chat says that they have to be removed at the computer.
 - When the screen changes size while a question stands, it counts as another, and is told of again.
 - Between the last look and Enter, somebody at the computer can move the mark. That is a moment of milliseconds.
 

@@ -8,13 +8,14 @@ import { match } from 'ts-pattern';
 import { z } from 'zod';
 import { cut, visibleLine } from './mail-text.js';
 import {
+  type Answer,
   type Menu,
   type MenuId,
-  type Option,
   answersTo,
   isSeenWhole,
   lettersOf,
   menuIdSchema,
+  rowForReply,
 } from './tmux-menu.js';
 import {
   type AgentScreen,
@@ -348,7 +349,7 @@ const shownOf = ({ shows }: SeenPane): string =>
   shows.kind === 'unseen' ? NOT_SEEN : endOf(shows.text, MAX_SCREEN_LENGTH);
 
 /** The answers that the chat may give to what the pane asks. */
-export function answersIn(seen: SeenPane): readonly Option[] {
+export function answersIn(seen: SeenPane): readonly Answer[] {
   const menu = menuOf(seen);
   return menu === null ? [] : answersTo(menu, shownOf(seen));
 }
@@ -357,15 +358,16 @@ export function answersIn(seen: SeenPane): readonly Option[] {
 function howToAnswer(seen: SeenPane): string | null {
   const menu = menuOf(seen);
   if (menu === null) return null;
-  return match(menu.kind)
-    .with('question', () =>
-      menu.ownWords === null
-        ? null
-        : 'Press an answer, or reply to this message in your own words.',
-    )
-    .with('several', () => 'It takes several answers. Those are given at the computer.')
-    .with('choice', () => 'This menu is answered at the computer.')
-    .with('permission', () => {
+  return match(menu)
+    .with({ kind: 'question' }, ({ ownWords }) => {
+      if (ownWords === null) return null;
+      return rowForReply(menu, shownOf(seen)) === null
+        ? 'Press an answer. Your own words can only be given at the computer now.'
+        : 'Press an answer, or reply to this message in your own words.';
+    })
+    .with({ kind: 'several' }, () => 'It takes several answers. Those are given at the computer.')
+    .with({ kind: 'choice' }, () => 'This menu is answered at the computer.')
+    .with({ kind: 'permission' }, () => {
       if (!isSeenWhole(shownOf(seen), menu)) {
         return 'You may not see all of it here, so a yes is given at the computer.';
       }
@@ -414,16 +416,19 @@ export function parseTypedText(said: string): Result<TypedText, NotTyped> {
 const PASTED = /^\[(?:pasted text|paste) #\d+\b[^\]]*\]$/i;
 
 /** Whether what stands in the input box is this text, or the part of it that fits. Only then may Enter be pressed. */
-export function holds(input: Input | null, text: TypedText): boolean {
-  if (input?.kind !== 'draft') return false;
-  if (PASTED.test(input.text)) return true;
-  const [seen, typed] = [lettersOf(input.text), lettersOf(text)];
+export const holds = (input: Input | null, text: TypedText): boolean =>
+  input?.kind === 'draft' && isTextOf(input.text, text);
+
+/** Whether what is seen is this text, or the part of it that fits. */
+export function isTextOf(shown: string, text: TypedText): boolean {
+  if (PASTED.test(shown)) return true;
+  const [seen, typed] = [lettersOf(shown), lettersOf(text)];
   return seen === '' ? typed === '' : typed.includes(seen);
 }
 
 export type Refusal =
   | { readonly kind: 'no-agent' }
-  | { readonly kind: 'closed'; readonly menu: Menu | null }
+  | { readonly kind: 'closed' }
   | { readonly kind: 'shell' }
   | { readonly kind: 'draft'; readonly text: string }
   | { readonly kind: 'unseen' };
@@ -476,8 +481,10 @@ export type Answered =
   | { readonly kind: 'answered' }
   /** The pane asks something else by now, or nothing. */
   | { readonly kind: 'other-question' }
-  /** The answer was not seen to be marked, or the words not to stand there. Enter was not pressed. */
+  /** The answer was not seen to be marked. Enter was not pressed. */
   | { readonly kind: 'not-marked' }
+  /** The words were not seen in their row, where they can still turn up. Enter was not pressed. */
+  | { readonly kind: 'not-written' }
   | { readonly kind: 'not-known' }
   /** Enter was pressed, and the question is still there. */
   | { readonly kind: 'still-asks' }
@@ -495,6 +502,11 @@ export const answeredNote = (answered: Answered, answer: string): string =>
     .with(
       { kind: 'not-known' },
       () => '⚠️ Enter was pressed, but then the screen could not be read.',
+    )
+    .with(
+      { kind: 'not-written' },
+      () =>
+        '⚠️ Not answered. Your words were not seen in their row, so Enter was not pressed. Look if they stand there now: they have to be removed at the computer.',
     )
     .with({ kind: 'still-asks' }, () => '⚠️ Enter was pressed, and the question is still there.')
     .with({ kind: 'failed' }, ({ failure }) => `⚠️ ${describeTmuxFailure(failure)}`)

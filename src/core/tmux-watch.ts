@@ -4,7 +4,8 @@
 // while, and when it is done after a long time at work (ADR 0036). Pure: the desk looks
 // at the panes, and hands what it saw and the time to `watch`.
 
-import { type PaneRef, type SeenPane, menuOf } from './tmux-pane.js';
+import type { MenuId } from './tmux-menu.js';
+import type { PaneRef, SeenPane } from './tmux-pane.js';
 
 const MINUTE_MS = 60_000;
 /** A question that stands this long is not being answered at the computer. */
@@ -18,10 +19,10 @@ type Watched =
   | { readonly kind: 'works'; readonly since: number }
   | {
       readonly kind: 'asks';
-      /** Tells one question from the next. */
-      readonly question: string;
+      /** Tells one question from the next; null for a menu that cannot be read, where every change looks the same. */
+      readonly question: MenuId | null;
       readonly since: number;
-      /** Since when it was at work before it asked; null when it was not. */
+      /** Since when it was at work when it began to ask; null when it was not. */
       readonly workedSince: number | null;
       readonly isTold: boolean;
     }
@@ -53,9 +54,11 @@ export const lengthOf = (time: string | null): number =>
     0,
   );
 
-const workedSince = (before: Watched | undefined): number | null => {
+/** Since when it is at work, without the time that it waited for an answer; null when it was not. */
+const workedSince = (before: Watched | undefined, now: number): number | null => {
   if (before?.kind === 'works') return before.since;
-  return before?.kind === 'asks' ? before.workedSince : null;
+  if (before?.kind !== 'asks' || before.workedSince === null) return null;
+  return before.workedSince + (now - before.since);
 };
 
 /** What is known of a pane after this look; null when no agent runs there. */
@@ -64,11 +67,11 @@ function next(before: Watched | undefined, seen: SeenPane, now: number): Watched
   if (shows.kind === 'program') return null;
   // A look that failed says nothing.
   if (shows.kind === 'unseen') return before ?? null;
-  const since = workedSince(before);
+  const since = workedSince(before, now);
 
   if (shows.input.kind === 'closed') {
-    const menu = menuOf(seen);
-    const question = menu?.id ?? shows.text;
+    const { menu } = shows.input;
+    const question = menu?.id ?? null;
     if (before?.kind === 'asks' && before.question === question) return before;
     // The menu of a command that the user gave is open because the user sits there.
     const isAsked = (menu !== null && menu.kind !== 'choice') || since !== null;

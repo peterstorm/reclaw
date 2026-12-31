@@ -7,6 +7,7 @@ import {
   claudeCutPermission,
   claudeDraft,
   claudeMenu,
+  claudeOwnWords,
   claudePermission,
   claudeQuestion,
   claudeQueued,
@@ -332,6 +333,7 @@ describe('what a pane asks', () => {
       '❓ asks you something',
       'It takes several answers',
     ],
+    ['one with words in it', claudeOwnWords, '❓ asks', 'can only be given at the computer now'],
     ['another menu', claudeMenu, '📋 has a menu open', 'answered at the computer'],
   ])('is said of %s, with how to answer', (_, screen, state, how) => {
     const said = paneText(seePane(loom, screen), '🔔 A note.');
@@ -361,6 +363,7 @@ describe('answeredNote', () => {
     expect(said({ kind: 'answered' })).toBe('✅ Answered: Yes');
     expect(said({ kind: 'other-question' })).toContain('Not answered. That question is not there');
     expect(said({ kind: 'not-marked' })).toContain('Enter was not pressed');
+    expect(said({ kind: 'not-written' })).toContain('have to be removed at the computer');
     expect(said({ kind: 'not-known' })).toContain('Enter was pressed, but');
     expect(said({ kind: 'still-asks' })).toContain('the question is still there');
     expect(said({ kind: 'failed', failure: { kind: 'not-running' } })).toContain('No tmux');
@@ -400,9 +403,7 @@ describe('toldText', () => {
     expect(said({ kind: 'refused', why: { kind: 'shell' } })).toContain('shell mode');
     expect(said({ kind: 'not-sent' })).toContain('Enter did not send it');
     expect(said({ kind: 'failed', failure: { kind: 'not-running' } })).toContain('No tmux');
-    expect(said({ kind: 'refused', why: { kind: 'closed', menu: null } })).toMatch(
-      /^⚠️ Nothing was typed\./,
-    );
+    expect(said({ kind: 'refused', why: { kind: 'closed' } })).toMatch(/^⚠️ Nothing was typed\./);
     expect(said({ kind: 'refused', why: { kind: 'no-agent' } })).toContain('No agent');
     expect(said({ kind: 'refused', why: { kind: 'unseen' } })).toContain('could not be read');
     const draft = said({ kind: 'refused', why: { kind: 'draft', text: `a\nb${'c'.repeat(900)}` } });

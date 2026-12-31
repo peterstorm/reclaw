@@ -929,7 +929,7 @@ describe('bootstrap', () => {
     });
 
     it.each([
-      ['on', 1],
+      ['on', 2],
       ['off', 0],
     ] as const)(
       'watches the agents when notices are %s, until it stops',
@@ -943,10 +943,17 @@ describe('bootstrap', () => {
           pressArrows: async () => ok(undefined),
         });
         const deps = makeDepsWithConfig({ ...mockConfig, tmuxNotices });
-        const stop = await bootstrap({ ...deps, createTmuxFn });
-        await vi.waitFor(() => expect(panes).toHaveBeenCalledTimes(looks));
-        await stop();
-        expect(panes).toHaveBeenCalledTimes(looks);
+        vi.useFakeTimers();
+        try {
+          const stop = await bootstrap({ ...deps, createTmuxFn });
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(panes).toHaveBeenCalledTimes(looks);
+          await stop();
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(panes).toHaveBeenCalledTimes(looks);
+        } finally {
+          vi.useRealTimers();
+        }
       },
     );
   });
