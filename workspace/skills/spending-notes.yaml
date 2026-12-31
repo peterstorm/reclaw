@@ -1,0 +1,9 @@
+name: Spending Notes
+# Keeps the history in the vault: personal/spending/overview (what is left, trends, food against the
+# budget) and a note per month. Runs the in-process script below, no LLM. After the 06:40 and 06:50 syncs.
+# Silent: the messages are daily-spending and bank-summary (ADR 0029).
+schedule: "5 7 * * *"
+permissionProfile: scheduled
+script: spending-notes.ts
+validityWindowMinutes: 600
+timeout: 60

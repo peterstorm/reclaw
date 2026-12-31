@@ -47,6 +47,9 @@ type Fetched = {
   readonly today: string;
 };
 
+/** What the bank said an account held on the day of a read. */
+export type AccountBalances = DatedBalances & { readonly accountId: string };
+
 export type BankLedger = {
   readonly rememberAuthorization: (state: string, now: Date) => void;
   readonly knowsAuthorization: (state: string) => boolean;
@@ -83,5 +86,7 @@ export type BankLedger = {
   readonly transactions: (from: string, to: string) => readonly StoredTransaction[];
   /** The newest stored balances of an account and their date. */
   readonly latestBalances: (accountId: string) => DatedBalances | null;
+  /** Those of every read day and account, oldest first. */
+  readonly balances: () => readonly AccountBalances[];
   readonly close: () => void;
 };

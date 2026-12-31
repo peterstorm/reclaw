@@ -321,6 +321,10 @@ describe('syncing', () => {
       balances: [{ type: 'CLBD', hundredths: 500000, currency: 'DKK' }],
     });
     expect(ledger.latestBalances('unknown')).toBeNull();
+    // Each read day of an account once, with all its balances.
+    const all = ledger.balances();
+    expect(all.at(-1)).toEqual({ accountId: 'a', ...ledger.latestBalances('a') });
+    expect(new Set(all.map(({ accountId, date }) => `${accountId}|${date}`)).size).toBe(all.length);
   });
 });
 

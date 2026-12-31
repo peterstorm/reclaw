@@ -234,6 +234,28 @@ const latestBalances =
       : { date: first.date, balances: rows.map(({ date: _date, ...balance }) => balance) };
   };
 
+const datedBalanceRow = balanceRow.extend({ account_id: z.string() });
+
+const allBalances = (db: DatabaseSync): BankLedger['balances'] => {
+  const query = `SELECT account_id, date, type, hundredths, currency FROM balance
+    ORDER BY date, account_id, type`;
+  return () => {
+    const rows = z.array(datedBalanceRow).parse(db.prepare(query).all());
+    return [...Map.groupBy(rows, (row) => `${row.date}|${row.account_id}`).values()].flatMap(
+      (same) => {
+        const [first] = same;
+        if (first === undefined) return [];
+        const balances = same.map(({ type, hundredths, currency }) => ({
+          type,
+          hundredths,
+          currency,
+        }));
+        return [{ accountId: first.account_id, date: first.date, balances }];
+      },
+    );
+  };
+};
+
 // ─── The ledger ───────────────────────────────────────────────────────────────
 
 const openDatabase = (path: string): DatabaseSync => {
@@ -293,6 +315,7 @@ export const openBankLedger = (path: string): BankLedger => {
         to,
       ),
     latestBalances: latestBalances(db),
+    balances: allBalances(db),
     close: () => db.close(),
   };
 };

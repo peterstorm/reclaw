@@ -677,6 +677,7 @@ src/
     prej.ts                   # shop prices from a Danish price service (ADR 0026)
     price-history.ts          # SQLite file with the prices of each day
     watchlist-note.ts         # reads the user's grocery watchlist from the vault (ADR 0026)
+    generated-notes.ts        # writes notes that code makes whole, only those that changed (ADR 0029)
     store-request.ts          # one request to a store account, shared by the store adapters
     stores.ts                 # which adapter reads which store
     grocery-ledger.ts         # SQLite file with every receipt read, and the store logins
@@ -691,6 +692,7 @@ src/
     polling.ts                # one thing over and over, without overlap, until stopped
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
+    spending-notes.ts         # the spending history in the vault: an overview and a note per month (ADR 0029)
     grocery-sync.ts           # reads new store receipts into the grocery ledger
     food-shopping.ts          # the price alert and the Sunday food message (ADR 0026)
     scheduler.ts              # cron scheduling + dependency resolution

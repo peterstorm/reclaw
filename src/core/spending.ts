@@ -3,7 +3,12 @@
 // What the monthly summary and the daily message share: months, money out per category, how far the
 // ledger can be trusted, and the words for all of it.
 
-import type { LedgerTransaction, SpendingLine } from './bank.js';
+import {
+  type Balance,
+  type LedgerTransaction,
+  type SpendingLine,
+  spendingByPayee,
+} from './bank.js';
 import { MS_PER_DAY } from './credential-health.js';
 import { type IsoDate, isoDateSchema } from './iso-date.js';
 import { type Category, type CategoryRules, categorise } from './spending-categories.js';
@@ -89,6 +94,38 @@ export const categorised = (groups: readonly CategorySpending[]): readonly Categ
 /** Money put aside left the account and is still the user's. */
 export const withoutSavings = (groups: readonly CategorySpending[]): readonly CategorySpending[] =>
   groups.filter(({ category }) => category !== 'savings');
+
+/** What was spent per category. Savings are not spent. */
+export const spentOn = (
+  transactions: readonly LedgerTransaction[],
+  rules: CategoryRules,
+): readonly CategorySpending[] =>
+  withoutSavings(spendingByCategory(spendingByPayee(transactions), rules));
+
+export const inCategories = (
+  spent: readonly CategorySpending[],
+  categories: ReadonlySet<Category>,
+): readonly CategorySpending[] =>
+  spent.filter(({ category }) => category !== null && categories.has(category));
+
+// ─── What an account holds ────────────────────────────────────────────────────
+
+/**
+ * Jyske names no card purchase before it is booked, only two balances: the booked one, and what is
+ * left of it after the purchases it has reserved money for. More left than booked is a credit limit,
+ * which is not the user's money. Null: the bank did not send both.
+ */
+export const standingOf = (
+  balances: readonly Balance[],
+): { readonly left: number; readonly reserved: number } | null => {
+  const inKroner = (type: string) =>
+    balances.find((b) => b.type === type && b.currency === CURRENCY)?.hundredths;
+  const booked = inKroner('ITAV');
+  const available = inKroner('FWAV');
+  if (booked === undefined || available === undefined) return null;
+  const left = Math.min(booked, available);
+  return { left, reserved: booked - left };
+};
 
 // ─── What the ledger covers ───────────────────────────────────────────────────
 

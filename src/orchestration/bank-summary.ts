@@ -22,7 +22,7 @@ export type SummaryPorts = {
 
 /** Older than any payment a bank still shows. */
 export const LEDGER_START = '1970-01-01';
-const LEDGER_END = '9999-12-31';
+export const LEDGER_END = '9999-12-31';
 
 /** How far the accounts were read. */
 export const readState = (

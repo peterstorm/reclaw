@@ -5,14 +5,12 @@
 import {
   BANK_TIME_ZONE,
   type DatedBalances,
-  type LedgerTransaction,
   type StoredTransaction,
   ownTransfers,
-  spendingByPayee,
 } from './bank.js';
 import { localDate } from './clock.js';
 import type { IsoDate } from './iso-date.js';
-import { BILLS, type Category, type CategoryRules, FOOD } from './spending-categories.js';
+import { BILLS, type CategoryRules, FOOD } from './spending-categories.js';
 import {
   CURRENCY,
   type CategorySpending,
@@ -22,17 +20,18 @@ import {
   firstDayOf,
   firstLost,
   foreignLine,
+  inCategories,
   kroner,
   lostLine,
   monthBefore,
   monthOf,
   plural,
   shortDay,
-  spendingByCategory,
+  spentOn,
+  standingOf,
   total,
   unsortedLines,
   within,
-  withoutSavings,
 } from './spending.js';
 
 /** The hour in `workspace/skills/daily-spending.yaml`: what is read later is the next day's news. */
@@ -100,28 +99,11 @@ const newlyBooked = (
 
 type Spent = readonly CategorySpending[];
 
-const spentOn = (transactions: readonly LedgerTransaction[], rules: CategoryRules): Spent =>
-  withoutSavings(spendingByCategory(spendingByPayee(transactions), rules));
-
-const inCategories = (spent: Spent, categories: ReadonlySet<Category>): Spent =>
-  spent.filter(({ category }) => category !== null && categories.has(category));
-
-/**
- * Jyske names no card purchase before it is booked, only two balances: the booked one, and what is
- * left of it after the purchases it has reserved money for. An older balance may have reserved what
- * is booked by now, so only those of the day count.
- */
+/** An older balance may have reserved what is booked by now, so only those of the day count. */
 const reserved = (accounts: DailyView['balances'], day: IsoDate): number =>
   accounts
     .filter(({ date }) => date === day)
-    .reduce((sum, { balances }) => {
-      const inKroner = (type: string) =>
-        balances.find((b) => b.type === type && b.currency === CURRENCY)?.hundredths;
-      const booked = inKroner('ITAV');
-      const left = inKroner('FWAV');
-      // More left than booked is a credit limit, and hides no reservation of another account.
-      return booked === undefined || left === undefined ? sum : sum + Math.max(0, booked - left);
-    }, 0);
+    .reduce((sum, { balances }) => sum + (standingOf(balances)?.reserved ?? 0), 0);
 
 // ─── Lines ────────────────────────────────────────────────────────────────────
 
