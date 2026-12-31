@@ -14,6 +14,7 @@ import {
   listCost,
   shoppingList,
 } from './meals.js';
+import { LOW, type RunningLow, hasLow, lowCost, lowLines } from './running-low.js';
 import { hash53Hex } from './short-hash.js';
 import { kroner } from './spending.js';
 
@@ -184,6 +185,7 @@ export type FoodPlan = {
   readonly dishes: readonly Suggestion[];
   /** What could not be asked for dishes this time. */
   readonly unread: readonly string[];
+  readonly low: RunningLow;
   readonly slots: readonly DeliverySlot[];
   /** The store delivers nothing below it. */
   readonly minimum: number;
@@ -230,6 +232,24 @@ export const offer = (
   ].join('\n');
 };
 
+/** What each dish makes of the order, with all that can come along: the store does not deliver a small one. */
+const orderCosts = ({
+  dishes,
+  burgers,
+  low,
+  settings,
+}: Pick<FoodPlan, 'dishes' | 'burgers' | 'low' | 'settings'>): readonly string[] => {
+  const along = [...(burgers === null ? [] : [BURGERS]), ...(hasLow(low) ? [LOW] : [])];
+  if (along.length === 0 || dishes.length === 0) return [];
+  const beside = lowCost(low) + (burgers === null ? 0 : listCost(listFor(burgers, settings)));
+  const costs = dishes.map(
+    ({ recipe }, i) => `${i + 1} comes to ${kroner(listCost(listFor(recipe, settings)) + beside)}`,
+  );
+  return [`• With ${along.join(' and ')}: ${costs.join(', ')}.`];
+};
+
+const LOW_USAGE = ` "${LOW}" takes all that runs low: "1, B and ${LOW}", "${LOW} without cola" or just "${LOW}". One thing goes by its name: "1 with cola".`;
+
 export const foodPlanMessage = ({
   friday,
   now,
@@ -237,6 +257,7 @@ export const foodPlanMessage = ({
   burgers,
   dishes,
   unread,
+  low,
   slots,
   minimum,
 }: FoodPlan): string => {
@@ -256,13 +277,15 @@ export const foodPlanMessage = ({
           '🍔 Burgers on Friday, if you make them yourselves',
           offer(BURGERS, burgers, settings),
         ]),
+    ...lowLines(low),
     '',
     '🚚 Delivery',
     ...(onFriday === null ? [] : [`• With burgers: ${slotLine(onFriday)}`]),
     ...(onSaturday === null ? [] : [`• Without: ${slotLine(onSaturday)}`]),
     ...(onFriday === null && onSaturday === null ? [`• ${NO_TIME}`] : []),
     `• nemlig.com delivers from ${kroner(minimum)} of products.`,
+    ...orderCosts({ dishes, burgers, low, settings }),
     '',
-    'Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic". I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.',
+    `Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic".${hasLow(low) ? LOW_USAGE : ''} I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.`,
   ].join('\n');
 };

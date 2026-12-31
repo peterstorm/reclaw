@@ -39,10 +39,18 @@ const price = async (
 const fill = async (
   ports: FoodPlanPorts,
   settings: FoodPlanSettings,
-  { dishes, withBurgers, buyAlso, leaveOut, notOrganic }: Extract<FoodRequest, { kind: 'fill' }>,
+  {
+    dishes,
+    beside,
+    withBurgers,
+    buyAlso,
+    leaveOut,
+    notOrganic,
+  }: Extract<FoodRequest, { kind: 'fill' }>,
 ): Promise<string> => {
   const filled = await fillBasket(ports, {
     recipes: dishes,
+    beside,
     products: [],
     wishes: {
       organicFirst: settings.organicFirst && !notOrganic,

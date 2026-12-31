@@ -15,6 +15,7 @@ import {
 import { addDays } from './household-supply.js';
 import { isoDateSchema } from './iso-date.js';
 import type { DeliverySlot, Dish, Recipe } from './meals.js';
+import { MAX_REPLY_CONTEXT_CHARS } from './types.js';
 
 const day = (text: string) => isoDateSchema.parse(text);
 const FRIDAY = day('2027-01-01');
@@ -174,6 +175,15 @@ describe('the message', () => {
     burgers: recipe({ title: 'Smashburger ', portions: 4, minutes: null }),
     dishes: [{ recipe: recipe(), bookmarked: false }],
     unread: [],
+    low: {
+      kind: 'read',
+      items: [],
+      unavailable: [],
+      unknown: [],
+      inBasket: [],
+      unnumbered: [],
+      later: [],
+    },
     slots: [
       slot(),
       slot({ day: day('2027-01-02'), to: 16, hundredths: 0, orderBefore: '2027-01-01T16:00' }),
@@ -194,6 +204,7 @@ B. Smashburger: about 180 kr for 4 portions, 100 kr not organic
 • With burgers: Friday 12-17, 11 kr, order by Thursday at midnight
 • Without: Saturday 12-16, 0 kr, order by Friday at 16:00
 • nemlig.com delivers from 500 kr of products.
+• With B: 1 comes to 360 kr.
 
 Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic". I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.`);
   });
@@ -209,6 +220,81 @@ Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" o
     expect(text).toContain('1. Gryderet (your bookmark): 3.5 hours, about 180 kr');
     expect(text).toContain('stew-1\n   Not at nemlig.com: Oksebov\n');
     expect(text).toContain('Could not be read this time: Arla, your bookmarks.');
+  });
+
+  it('has what runs low, and what each dish makes of the order with it', () => {
+    const product = {
+      id: '7',
+      name: 'Test cola',
+      size: '1 l',
+      hundredths: 1000,
+      available: true,
+      organic: false,
+      spice: false,
+    };
+    const supply = {
+      product: { name: 'Cola', priceIds: [], boughtAs: [] },
+      times: 3,
+      lastBought: FRIDAY,
+      usuallyPaid: 1000,
+      habit: null,
+    };
+    const low = { ...plan.low, items: [{ need: { supply, pieces: 2 }, product }] };
+    const two = [recipe(), recipe({ ingredients: [] })].map((r) => ({
+      recipe: r,
+      bookmarked: false,
+    }));
+    const text = foodPlanMessage({ ...plan, low, dishes: two });
+    expect(text).toContain('\n\n🧺 Probably running low, to add to the same order\n• 2 × Cola');
+    expect(text).toContain('• With B and low: 1 comes to 380 kr, 2 comes to 200 kr.');
+    expect(text).toContain('"1, B and low"');
+    const without = foodPlanMessage({ ...plan, low, burgers: null });
+    expect(without).toContain('• With low: 1 comes to 200 kr.');
+    expect(foodPlanMessage({ ...plan, burgers: null })).not.toContain('comes to');
+    expect(foodPlanMessage(plan)).not.toContain('low"');
+    expect(foodPlanMessage({ ...plan, low, dishes: [] })).not.toContain('• With B and');
+  });
+
+  it('is one message, which a reply can be read against, however much runs low', () => {
+    const long = (at: number) => `A followed product with a long name, no. ${at}`;
+    const need = (at: number) => ({
+      pieces: 12,
+      supply: {
+        product: { name: long(at), priceIds: [], boughtAs: [] },
+        times: 3,
+        lastBought: FRIDAY,
+        usuallyPaid: 9900,
+        habit: null,
+      },
+    });
+    const names = Array.from({ length: 30 }, (_, at) => long(at));
+    const items = names.slice(0, 10).map((name, at) => ({
+      need: need(at),
+      product: {
+        id: '5000000',
+        name,
+        size: '1,50 l',
+        hundredths: 9000,
+        available: true,
+        organic: false,
+        spice: false,
+      },
+    }));
+    const text = foodPlanMessage({
+      ...plan,
+      dishes: Array.from({ length: 3 }, () => ({ recipe: recipe(), bookmarked: true })),
+      low: {
+        kind: 'read',
+        items,
+        unavailable: names,
+        unknown: [],
+        inBasket: [],
+        later: names,
+        unnumbered: names,
+      },
+    });
+    expect(text.length).toBeLessThan(MAX_REPLY_CONTEXT_CHARS);
+    expect(text).toContain('no. 5 and 24 more');
   });
 
   it('says so when no dish fits and no time is left', () => {

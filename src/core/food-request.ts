@@ -1,11 +1,13 @@
 // ─── What the user asks of the food plan (functional core) ────────────────────
 //
-// `/food`, and a reply to a food message such as `1 and B` or `2 without ris`. The reply is read against the
+// `/food`, and a reply to a food message such as `1, B and low` or `2 without ris`. The reply is read against the
 // message it answers, so nothing has to be kept in between. What is not one of these is for chat.
 
 import { BURGERS, FOOD_MARKER } from './food-plan.js';
+import { type Extra, isCalled } from './meals.js';
 import { RECIPE_ID, RECIPE_PAGE } from './nemlig-meals.js';
 import { SITES, parseRecipeUrl } from './recipe-sites.js';
+import { LOW, lowIn } from './running-low.js';
 import { type ReplyContext, type Result, err, ok } from './types.js';
 
 export type DishOrder = { readonly id: string; readonly portions: number };
@@ -18,6 +20,8 @@ export type FoodRequest =
   | {
       readonly kind: 'fill';
       readonly dishes: readonly DishOrder[];
+      /** What runs low and comes along. */
+      readonly beside: readonly Extra[];
       readonly withBurgers: boolean;
       readonly buyAlso: readonly string[];
       readonly leaveOut: readonly string[];
@@ -34,17 +38,24 @@ const dishAt = (address: string): string | null => {
 
 // ─── A reply ──────────────────────────────────────────────────────────────────
 
-/** The dishes a food message offers, by their sign. The other side of `offer` in `food-plan.ts`. */
-export const offersIn = (message: string): ReadonlyMap<string, DishOrder> => {
-  const offers = new Map<string, DishOrder>();
-  if (!message.startsWith(FOOD_MARKER)) return offers;
+/** What a food message offers. */
+export type Offers = {
+  /** By their sign. */
+  readonly dishes: ReadonlyMap<string, DishOrder>;
+  readonly low: readonly Extra[];
+};
+
+/** The other side of `offer` in `food-plan.ts` and of `lowLines` in `running-low.ts`. */
+export const offersIn = (message: string): Offers => {
+  const dishes = new Map<string, DishOrder>();
+  if (!message.startsWith(FOOD_MARKER)) return { dishes, low: [] };
   const lines = message.split('\n');
   for (const [at, line] of lines.entries()) {
     const [, sign, portions] = /^([1-9]|B)\. .* for (\d{1,2}) portions/.exec(line) ?? [];
     const id = dishAt((lines[at + 1] ?? '').trim());
-    if (sign !== undefined && id !== null) offers.set(sign, { id, portions: Number(portions) });
+    if (sign !== undefined && id !== null) dishes.set(sign, { id, portions: Number(portions) });
   }
-  return offers;
+  return { dishes, low: lowIn(message) };
 };
 
 const SEPARATOR = /\s*(?:,|\+|&|\s(?:and|og)\s)\s*/;
@@ -62,7 +73,7 @@ const WISH = /\s(without|uden|with|med)\s/;
 const signsOf = (text: string): readonly string[] | null => {
   const parts = text.split(/[\s,+&]+/).filter((part) => !/^(?:and|og|)$/.test(part));
   const signs = parts.map((part) =>
-    /^(?:b|burgers?)$/.test(part) ? BURGERS : /^[1-9]$/.test(part) ? part : null,
+    /^(?:b|burgers?)$/.test(part) ? BURGERS : /^(?:[1-9]|low)$/.test(part) ? part : null,
   );
   return signs.length === 0 || signs.includes(null) ? null : signs.flatMap((sign) => sign ?? []);
 };
@@ -70,32 +81,35 @@ const signsOf = (text: string): readonly string[] | null => {
 /** Null: it is not a choice, and so for chat. An error is what to tell the user. */
 export const parseChoice = (
   text: string,
-  offers: ReadonlyMap<string, DishOrder>,
+  { dishes, low }: Offers,
 ): Result<FoodRequest, string> | null => {
-  if (offers.size === 0) return null;
+  const offered = [...dishes.keys(), ...(low.length === 0 ? [] : [LOW])];
+  if (offered.length === 0) return null;
   const said = text.toLowerCase().replace(/\s+/g, ' ');
   const [chosen = '', ...wishes] = said
     .replace(NOT_ORGANIC, '')
     .replace(/[.!\s]+$/, '')
     .trim()
     .split(WISH);
-  const signs = signsOf(chosen);
-  if (signs === null) return null;
-  const unknown = signs.filter((sign) => !offers.has(sign));
-  if (unknown.length > 0)
-    return err(
-      `That message offers ${[...offers.keys()].join(', ')}, and no ${unknown.join(', ')}.`,
-    );
+  const named = signsOf(chosen);
+  if (named === null) return null;
   const buyAlso: string[] = [];
   const leaveOut: string[] = [];
   for (const [at, word] of wishes.entries())
     if (at % 2 === 0)
       (LEAVE_OUT.test(word) ? leaveOut : buyAlso).push(...listed(wishes[at + 1] ?? ''));
+  // `1 with low` is `1 and low`.
+  const signs = buyAlso.includes(LOW) ? [...named, LOW] : named;
+  const unknown = signs.filter((sign) => !offered.includes(sign));
+  if (unknown.length > 0)
+    return err(`That message offers ${offered.join(', ')}, and no ${unknown.join(', ')}.`);
   return ok({
     kind: 'fill',
-    dishes: [...new Set(signs)].flatMap((sign) => offers.get(sign) ?? []),
+    dishes: [...new Set(signs)].flatMap((sign) => dishes.get(sign) ?? []),
+    // One thing can be asked for by its name: `1 with cola`.
+    beside: signs.includes(LOW) ? low : low.filter((extra) => isCalled(buyAlso, extra)),
     withBurgers: signs.includes(BURGERS),
-    buyAlso,
+    buyAlso: buyAlso.filter((name) => name !== LOW),
     leaveOut,
     notOrganic: NOT_ORGANIC.test(said),
   });

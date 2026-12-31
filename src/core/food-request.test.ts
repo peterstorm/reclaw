@@ -10,6 +10,7 @@ import {
 } from './food-request.js';
 import type { Recipe } from './meals.js';
 import { RECIPE_PAGE } from './nemlig-meals.js';
+import { LOW } from './running-low.js';
 
 const recipe = (
   id: string,
@@ -35,13 +36,22 @@ const message = [
   '🍔 Burgers on Friday',
   offer('B', recipe('sliders-2', `${RECIPE_PAGE}sliders-2`, 4), SETTINGS),
 ].join('\n');
+const withLow = [
+  message,
+  '',
+  '🧺 Probably running low, to add to the same order',
+  '• 2 × Fizz 1.5 L: 36 kr, usually 28 kr (Test-Cola Zero, 1,50 l, no. 20)',
+  '• 1 × Rye bread, sliced: 22 kr (Rugbrød, no. 21)',
+].join('\n');
+const COLA = { productId: '20', packs: 2, name: 'Fizz 1.5 L', atStore: 'Test-Cola Zero, 1,50 l' };
+const BREAD = { productId: '21', packs: 1, name: 'Rye bread, sliced', atStore: 'Rugbrød' };
 const STEW = { id: 'stew-1', portions: 8 };
 const LASAGNE = { id: SITE, portions: 8 };
 const SLIDERS = { id: 'sliders-2', portions: 4 };
 
 describe('the offers of a message', () => {
   it('are the dishes that were written into it', () => {
-    expect([...offersIn(message)]).toEqual([
+    expect([...offersIn(message).dishes]).toEqual([
       ['1', STEW],
       ['2', LASAGNE],
       ['B', SLIDERS],
@@ -55,16 +65,16 @@ describe('the offers of a message', () => {
         fc.integer({ min: 1, max: 32 }),
         (title, portions) => {
           const text = `🍲 x\n${offer('1', recipe('stew-1', `${RECIPE_PAGE}stew-1`, portions, title), SETTINGS)}`;
-          expect(offersIn(text).get('1')).toEqual({ id: 'stew-1', portions });
+          expect(offersIn(text).dishes.get('1')).toEqual({ id: 'stew-1', portions });
         },
       ),
     );
   });
 
   it('are none in another message, or with an address of another site', () => {
-    expect(offersIn(message.slice(2)).size).toBe(0);
+    expect(offersIn(withLow.slice(2))).toEqual({ dishes: new Map(), low: [] });
     expect(
-      offersIn('🍲 x\n1. Dish: about 1 kr for 8 portions\n   https://example.test/a/').size,
+      offersIn('🍲 x\n1. Dish: about 1 kr for 8 portions\n   https://example.test/a/').dishes.size,
     ).toBe(0);
   });
 });
@@ -76,6 +86,7 @@ describe('a choice', () => {
     value: {
       kind: 'fill',
       dishes: [],
+      beside: [],
       withBurgers: false,
       buyAlso: [],
       leaveOut: [],
@@ -109,6 +120,36 @@ describe('a choice', () => {
     },
   );
 
+  it.each([
+    ['1, B and low', { dishes: [STEW, SLIDERS], withBurgers: true, beside: [COLA, BREAD] }],
+    ['low', { beside: [COLA, BREAD] }],
+    ['Low.', { beside: [COLA, BREAD] }],
+    ['1 with low', { dishes: [STEW], beside: [COLA, BREAD] }],
+    ['1 and low without cola', { dishes: [STEW], beside: [COLA, BREAD], leaveOut: ['cola'] }],
+    ['1 with cola', { dishes: [STEW], beside: [COLA], buyAlso: ['cola'] }],
+    ['1 med rugbrød og ris', { dishes: [STEW], beside: [BREAD], buyAlso: ['rugbrød', 'ris'] }],
+    ['1', { dishes: [STEW] }],
+  ])('%s is read when something runs low', (text, fields) => {
+    expect(parseChoice(text, offersIn(withLow))).toEqual(fill(fields));
+  });
+
+  it('can be of what runs low in a message without dishes', () => {
+    const onlyLow = `🍲 x\n${withLow.slice(withLow.indexOf('🧺'))}`;
+    expect(parseChoice('low', offersIn(onlyLow))).toEqual(fill({ beside: [COLA, BREAD] }));
+  });
+
+  it('of what runs low is told when nothing does', () => {
+    expect(choose(`1 and ${LOW}`)).toEqual({
+      ok: false,
+      error: 'That message offers 1, 2, B, and no low.',
+    });
+    expect(choose('1 with low')).toEqual(choose('1 and low'));
+    expect(parseChoice('2', offersIn(withLow.replace(/^2\..*$/m, '')))).toEqual({
+      ok: false,
+      error: 'That message offers 1, B, low, and no 2.',
+    });
+  });
+
   it('of what is not there is told', () => {
     expect(choose('3 and B')).toEqual({
       ok: false,
@@ -127,6 +168,8 @@ describe('a choice', () => {
     expect(foodChoice('1', reply)).toEqual(fill({ dishes: [STEW] }));
     expect(foodChoice('1', { ...reply, author: 'user' })).toBeNull();
     expect(foodChoice('1', undefined)).toBeNull();
+    // It offers nothing, so a number is about something else.
+    expect(foodChoice('1', { ...reply, text: 'Which of the two?' })).toBeNull();
   });
 });
 

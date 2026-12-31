@@ -86,6 +86,7 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
     now: () => new Date('2026-12-31T08:00:00Z'),
     readPage: async () => err({ reason: 'HTTP 404' }),
     readBookmarks: async () => null,
+    readWatchlist: async () => err({ kind: 'missing' }),
     readSettings: async () =>
       ok({ people: 4, notForUs: [], atHome: [], organicFirst: true, ...settings }),
   };
@@ -95,6 +96,7 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
 const fill = (fields: Partial<Extract<FoodRequest, { kind: 'fill' }>> = {}): FoodRequest => ({
   kind: 'fill',
   dishes: [{ id: 'stew', portions: 8 }],
+  beside: [],
   withBurgers: false,
   buyAlso: [],
   leaveOut: [],
@@ -117,6 +119,46 @@ The basket has 60 kr of products.
 https://www.nemlig.com/kurv
 🚚 Saturday 12-16, 0 kr, order by Friday at midnight
 You choose the time and pay.`);
+  });
+
+  it('brings what runs low, alone or with a dish, and once', async () => {
+    const { ask, basket } = setUp();
+    const cola = { productId: '20', packs: 2, name: 'Fizz', atStore: 'Test-Cola, 1 l' };
+    const bread = { productId: '21', packs: 1, name: 'Bread', atStore: 'Rugbrød' };
+    const both = await ask(fill({ beside: [cola, bread], leaveOut: ['rugbrød'] }));
+    expect(both).toContain('🧺 In the basket: stew for 8 and what runs low\n');
+    expect(both).toContain('60 kr\n• 2 × Fizz (Test-Cola, 1 l)\n\n');
+    expect(both).toContain('Left out: Bread');
+    expect([...basket]).toEqual([
+      ['rice-organic', 2],
+      ['20', 2],
+    ]);
+    const alone = await ask(fill({ dishes: [], beside: [cola] }));
+    expect(alone).toContain('🧺 In the basket: what runs low\n');
+    expect(basket.get('20')).toBe(2);
+    expect(await ask(fill({ dishes: [], beside: [cola], leaveOut: ['cola'] }))).toContain(
+      '🧺 In the basket: nothing new\n',
+    );
+  });
+
+  it('names what of it the store does not give', async () => {
+    const { ask, ports } = setUp();
+    const store = ports.connect('', () => {});
+    const declining = foodDesk((work) =>
+      work({
+        ...ports,
+        connect: () => ({
+          ...store,
+          setPacks: async (id, packs) =>
+            id === '20' ? ok({ kind: 'declined', status: 400 }) : store.setPacks(id, packs),
+        }),
+      }),
+    );
+    const cola = { productId: '20', packs: 2, name: 'Fizz', atStore: 'Test-Cola, 1 l' };
+    expect(await declining(fill({ beside: [cola] }))).toContain(
+      'Less than needed, sold out or limited: Fizz',
+    );
+    expect(await ask(fill())).not.toContain('Fizz');
   });
 
   it('does not call a time that could not be read a time that is not left', async () => {
@@ -161,7 +203,7 @@ You choose the time and pay.`);
   it('adds nothing when a wish names nothing', async () => {
     const { ask, basket } = setUp();
     expect(await ask(fill({ leaveOut: ['fisk'] }))).toBe(
-      '🍲 That did not work: these dishes have no fisk. Nothing was added.',
+      '🍲 That did not work: nothing of it is called fisk. Nothing was added.',
     );
     expect(basket.size).toBe(0);
   });

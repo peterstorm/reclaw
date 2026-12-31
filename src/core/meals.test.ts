@@ -8,6 +8,7 @@ import {
   type Want,
   type Wishes,
   chosen,
+  isCalled,
   listCost,
   missingFrom,
   parsePacks,
@@ -103,6 +104,7 @@ describe('the shopping list', () => {
       ok: true,
       value: {
         buy: [packs(onions, 2), packs(product('9', 'Sukkerærter'))],
+        beside: [],
         atHome: ['Spidskommen', 'Neutral solsikkeolie', 'Terning', 'Salt'],
         leftOut: [],
         yours: [],
@@ -139,6 +141,43 @@ describe('the shopping list', () => {
       ok: false,
       error: { unknown: ['Fisk'] },
     });
+  });
+
+  it('has what is bought beside the dishes, unless a wish leaves it out', () => {
+    const cola = {
+      productId: '20',
+      packs: 2,
+      name: 'Fizz 1.5 L',
+      atStore: 'Test-Cola Zero, 1,50 l',
+    };
+    const milk = { productId: '21', packs: 1, name: 'Milk', atStore: 'Mælk' };
+    const list = (fields: Partial<Wishes>) => shoppingList([stew], wishes(fields), [cola, milk]);
+    expect(list({ leaveOut: ['cola'] })).toMatchObject({
+      value: { beside: [milk], leftOut: ['Fizz 1.5 L'] },
+    });
+    // It is no wish of a dish, and it is not unknown.
+    expect(list({ buyAlso: ['milk'] })).toMatchObject({ value: { beside: [cola, milk] } });
+    expect(list({ leaveOut: ['fisk'] })).toEqual({ ok: false, error: { unknown: ['fisk'] } });
+    expect(list({ leaveOut: ['løg'] })).toMatchObject({ value: { beside: [cola, milk] } });
+  });
+
+  it.each([
+    ['cola', true],
+    ['Test cola', true],
+    ['test-cola zero', true],
+    ['1.5 l', true],
+    ['fizz', true],
+    ['col', false],
+    ['zero fizz', false],
+    ['...', false],
+  ])('finds what is called %j by its words: %s', (name, called) => {
+    const cola = {
+      productId: '20',
+      packs: 2,
+      name: 'Fizz 1.5 L',
+      atStore: 'Test-Cola Zero, 1,50 l',
+    };
+    expect(isCalled([name], cola)).toBe(called);
   });
 
   it('leaves to the user what is optional or a matter of taste, unless asked for it', () => {
@@ -191,8 +230,8 @@ describe('filling a basket', () => {
   it('gives at least what is wanted, takes nothing away, and has nothing to do the second time', () => {
     fc.assert(
       fc.property(wants, wants, (own, asked) => {
-        const start = wantedPacks({ buy: [] }, own);
-        const wanted = wantedPacks({ buy: [] }, asked);
+        const start = wantedPacks({ buy: [], beside: [] }, own);
+        const wanted = wantedPacks({ buy: [], beside: [] }, asked);
         const filled = fill(start, wanted);
         for (const id of ['a', 'b', 'c', 'd']) {
           expect(packsOf(filled, id)).toBeGreaterThanOrEqual(packsOf(wanted, id));
@@ -204,8 +243,10 @@ describe('filling a basket', () => {
   });
 
   it('counts a product of a dish that is also asked for by itself', () => {
-    expect(wantedPacks({ buy: [packs(onions, 2)] }, [{ productId: '1', packs: 1 }])).toEqual([
-      { productId: '1', packs: 3 },
+    const more = { productId: '1', packs: 1, name: 'Onions', atStore: 'Løg' };
+    const list = { buy: [packs(onions, 2)], beside: [more] };
+    expect(wantedPacks(list, [{ productId: '1', packs: 1 }])).toEqual([
+      { productId: '1', packs: 4 },
     ]);
   });
 });

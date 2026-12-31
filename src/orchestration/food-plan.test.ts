@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { FoodPlanSettings } from '../core/food-plan-note.js';
 import { BURGER_SHELF } from '../core/food-plan.js';
-import type { StoreError } from '../core/groceries.js';
+import type { Receipt, StoreError } from '../core/groceries.js';
+import type { Watchlist, WatchlistError } from '../core/grocery-watchlist.js';
 import type { Found } from '../core/ingredients.js';
 import { isoDateSchema } from '../core/iso-date.js';
 import type { Ingredient, MealStore, Recipe, Want } from '../core/meals.js';
-import { err, ok } from '../core/types.js';
+import { type Result, err, ok } from '../core/types.js';
 import { openDishHistory } from '../infra/dish-history.js';
 import { openGroceryLedger } from '../infra/grocery-ledger.js';
 import {
@@ -48,6 +49,11 @@ const FOUND: Readonly<Record<string, readonly Found[]>> = {
     holds: { unit: 'g', count: 40 },
     shelf: 'Krydderier',
   })),
+};
+/** What the store answers to a number: that product. */
+const BY_NUMBER: Readonly<Record<string, readonly Found[]>> = {
+  '10': FOUND.løg ?? [],
+  '11': FOUND.paprika ?? [],
 };
 const page = (title: string, ...lines: readonly string[]) =>
   `<script type="application/ld+json">${JSON.stringify({
@@ -114,7 +120,7 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
     },
     search: async (text) => {
       nemlig.searched.push(text);
-      return failureOf('search') ?? ok(FOUND[text] ?? []);
+      return failureOf('search') ?? ok(FOUND[text] ?? BY_NUMBER[text] ?? []);
     },
     slots: async () => ok([]),
     basket: async () => failureOf('basket') ?? ok(basketNow()),
@@ -128,7 +134,15 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
     },
   };
   const pages = new Map<string, string>();
-  const notes = { bookmarks: null as string | null };
+  const notes = {
+    bookmarks: null as string | null,
+    watchlist: ok({
+      shops: [],
+      products: [],
+      notFollowed: [],
+      weeklyBudget: null,
+    }) as Result<Watchlist, WatchlistError>,
+  };
   const clock = { now: new Date('2026-12-31T08:00:00Z') };
   const ports: FoodPlanPorts = {
     ledger,
@@ -140,6 +154,7 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
       return html === undefined ? err({ reason: 'HTTP 404' }) : ok(html);
     },
     readBookmarks: async () => notes.bookmarks,
+    readWatchlist: async () => notes.watchlist,
     readSettings: async () =>
       ok({ people: 4, notForUs: [], atHome: [], organicFirst: false, ...settings }),
   };
@@ -237,6 +252,77 @@ describe('the suggestion', () => {
   });
 });
 
+describe('what runs low', () => {
+  /** Bought every ten days until three weeks ago, so it has run out. */
+  const receipts: readonly Receipt[] = ['2026-11-20', '2026-11-30', '2026-12-10'].map((date) => ({
+    store: 'coop',
+    id: date,
+    date: isoDateSchema.parse(date),
+    hundredths: 4000,
+    lines: ['OAT DRINK', 'RICE MILK', 'OATS', 'RYE BREAD'].map((name) => ({
+      productId: name,
+      name,
+      description: '',
+      group: '',
+      quantity: 1,
+      hundredths: 2000,
+    })),
+  }));
+  const follow = (name: string, ...numbers: readonly string[]) => ({
+    name,
+    priceIds: [],
+    boughtAs: [
+      { store: 'coop' as const, name },
+      ...numbers.map((number) => ({ store: 'nemlig' as const, name: number })),
+    ],
+  });
+  const setUpLow = () => {
+    const all = setUp();
+    for (const receipt of receipts) all.ledger.saveReceipt(receipt);
+    all.notes.watchlist = ok({
+      shops: [],
+      products: [
+        follow('oat drink', '10'),
+        follow('rice milk', '11'),
+        follow('oats', '12'),
+        follow('rye bread'),
+      ],
+      notFollowed: [],
+      weeklyBudget: null,
+    });
+    return all;
+  };
+  it('is offered at the price of the store, and what has no number there is named', async () => {
+    const all = setUpLow();
+    const text = await planOf(all.ports);
+    expect(all.nemlig.searched).toEqual(['10', '11', '12']);
+    expect(text).toContain('• 1 × oat drink: 50 kr, usually 20 kr (Løg, 500 g, no. 10)');
+    expect(text).toContain('• 1 × rice milk: 50 kr, usually 20 kr (Paprika, 500 g, no. 11)');
+    expect(text).toContain('no product with this number, ask me to find it: oats (12)');
+    expect(text).toContain('in your note yet, ask me to find it: rye bread');
+    expect(all.nemlig.writes).toEqual([]);
+  });
+
+  it.each([
+    ['the note', 'grocery-watchlist'],
+    ['the store', 'HTTP 503'],
+  ])('is told and stops no plan when %s cannot be read', async (what, reason) => {
+    const all = setUpLow();
+    if (what === 'the note') all.notes.watchlist = err({ kind: 'missing' });
+    else all.nemlig.failing.set('search', { kind: 'refused', status: 503 });
+    const text = await planOf(all.ports);
+    expect(dishesIn(text)).toHaveLength(4);
+    expect(text).toMatch(new RegExp(`What runs low could not be read this time: .*${reason}`));
+  });
+
+  it('tells that the login ended when it ends there', async () => {
+    const { ports, nemlig, ledger } = setUpLow();
+    nemlig.failing.set('search', { kind: 'login-ended' });
+    expect((await suggestFoodPlan(ports)).ok).toBe(false);
+    expect(ledger.login('nemlig').kind).toBe('ended');
+  });
+});
+
 describe('a dish of a recipe site', () => {
   const STEW = 'https://mummum.dk/kyllingegryde/';
   const KORMA = 'https://www.valdemarsro.dk/kyllinge-korma/';
@@ -279,7 +365,7 @@ describe('a dish of a recipe site', () => {
     pages.set(STEW, page('Kyllingegryde', '800 g løg', '1 tsk salt', '2 dl rødvin'));
     const wishes = { organicFirst: false, atHome: [], buyAlso: [], leaveOut: [] };
     const recipes = [{ id: STEW, portions: 8 }];
-    const filled = await fillBasket(ports, { recipes, products: [], wishes });
+    const filled = await fillBasket(ports, { recipes, beside: [], products: [], wishes });
     expect(filled.ok && filled.value.list).toMatchObject({
       atHome: ['salt'],
       yours: ['rødvin (your choice)'],
@@ -300,7 +386,7 @@ describe('a dish of a recipe site', () => {
     pages.set(STEW, page('Kyllingegryde', '800 g løg', '1 tsk paprika'));
     const wishes = { organicFirst: false, atHome: [], buyAlso: ['paprika'], leaveOut: [] };
     const recipes = [{ id: STEW, portions: 4 }];
-    const filled = await fillBasket(ports, { recipes, products: [], wishes });
+    const filled = await fillBasket(ports, { recipes, beside: [], products: [], wishes });
     expect(filled.ok && filled.value.list.unavailable).toEqual([]);
     expect(Object.fromEntries(nemlig.basket)).toEqual({ '10': 2, '11': 1 });
   });
@@ -312,7 +398,7 @@ describe('a dish of a recipe site', () => {
     const { ports, pages, nemlig } = setUp();
     if (html !== undefined) pages.set(STEW, html);
     const wishes = { organicFirst: false, atHome: [], buyAlso: [], leaveOut: [] };
-    const order = { recipes: [{ id: STEW, portions: 8 }], products: [], wishes };
+    const order = { recipes: [{ id: STEW, portions: 8 }], beside: [], products: [], wishes };
     expect(await fillBasket(ports, order)).toEqual({
       ok: false,
       error: { kind: 'no-page', url: STEW, reason },
@@ -360,6 +446,7 @@ describe('filling the basket', () => {
       { id: 'suppe-1', portions: 8 },
       { id: 'beef-burger', portions: 4 },
     ],
+    beside: [],
     products: [],
     wishes: { organicFirst: false, atHome: [], buyAlso: [], leaveOut: [] },
     ...fields,
