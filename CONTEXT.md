@@ -255,7 +255,7 @@ skills `grocery-prices` (daily) and `food-week` (Sunday). Decision: `docs/adr/00
 Code: `src/core/{meals,food-plan,running-low,food-plan-note,food-request,food-answer,ingredients,recipe-page,recipe-sites,nemlig-meals,dish-history}.ts`,
 `src/infra/{nemlig-meals,recipe-sites,dish-history,food-plan-note,food-ports}.ts`,
 `src/orchestration/{food-plan,site-recipes,food-desk}.ts`, `scripts/meals.ts`, the bot's `/food`, skill `food-plan` (Thursday). Decisions: `docs/adr/0030-food-plan-and-the-nemlig-basket.md`,
-`docs/adr/0033-what-runs-low-in-the-nemlig-order.md`.
+`docs/adr/0034-what-runs-low-in-the-nemlig-order.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
