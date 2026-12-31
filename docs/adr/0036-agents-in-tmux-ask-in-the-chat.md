@@ -18,6 +18,10 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
   more at work. Each is told once, with the end of the screen, to every authorized user in their private chat. One who cannot be reached holds up no other.
   A menu without a yes or a no, such as that of a command, is told of only when the agent was at work before it. An agent that already rested when
   reclaw started is not told of. `RECLAW_TMUX_NOTICES=off` turns it off.
+- **A question in words counts too**. Agents often ask at the end of an answer, where the screen looks like that of one that is done. When
+  the last paragraph of an answer has a question mark, the chat is told of it after a minute, however short the work was. A list belongs to the
+  paragraph above it. For Claude the answer is what stands above the line that says how long the turn took, since what it shows below that line has
+  question marks of its own. A reply to the message is typed into the input box, as in ADR 0033.
 - **Each answer is a button.** It names the pane, the number of the answer and the question, by a short hash of the screen down to
   the last answer, without spaces and the mark. When the pane asks anything else by then, nothing is pressed and the user sees what it asks now.
 - **Mark, look, Enter, look.** The mark is moved with the arrows. Enter is pressed once, and only while the mark is seen on that answer under that
@@ -40,6 +44,10 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
 - The end of a screen goes to Telegram without being asked for. Nothing of it is logged, nor is an answer.
 - Questions where rows are ticked are told of like others, and are answered at the computer. So are menus without numbers (pi's, and agy's
   settings) and any other menu.
+- How agy ends an answer was not recorded yet. It is read like pi's: the last paragraph above the box.
+- An agent that needs the user and does not ask is not noticed. A rule for the agents says to end with the question. A question that is only polite is
+  told of as well. A model that judges each ending would find more, and would cost something each time that an agent stops.
+- A question in words that stood there before reclaw started is not told of, unlike one in a menu: most of those are old.
 - A long command has no yes in the chat. The message says so.
 - How an agent draws its menu is no interface. When one changes, buttons go missing before a wrong one appears.
 - agy's permission is read as it was recorded. Answering one in agy was not tried on a real one yet: its quota was used up.

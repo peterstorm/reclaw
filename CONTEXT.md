@@ -127,7 +127,8 @@ Decisions: `docs/adr/0033-tmux-in-the-chat.md`, `docs/adr/0036-agents-in-tmux-as
 | **Overview** | Every pane with its number and what it is at. | — |
 | **Menu** | The numbered rows that an agent shows when it asks: a question, a permission, or a choice (any other menu). One row is marked, and Enter chooses it, except where rows are ticked. | The buttons under the message, which leave out what allows more than this once |
 | **Own words** | An answer that is written into the last row of a question. | A message to the agent, which goes into its input box |
-| **Notice** | A message that nobody asked for: an agent waits for an answer, or is done after long work. | — |
+| **Ending** | The last paragraph of an agent's answer, once its turn is over. It can ask something in words. | A menu, where the agent stands still until it is answered |
+| **Notice** | A message that nobody asked for: an agent waits for an answer, ends with a question, or is done after long work. | — |
 
 ## Mail search (/mail)
 

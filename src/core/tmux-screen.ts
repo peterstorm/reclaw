@@ -27,6 +27,8 @@ export type AgentScreen = {
   readonly activity: Activity;
   /** What it said or did last, on one line. Empty on an empty screen. */
   readonly last: string;
+  /** The last paragraph of its answer, once its turn is over. Empty when that cannot be told. */
+  readonly ending: string;
   /** What stands above the input box, or everything when there is none. */
   readonly text: string;
 };
@@ -203,6 +205,39 @@ const agyAsked = (lines: readonly string[]): string | null => {
   return lines.findLast((line) => line.trimEnd().endsWith('?'))?.trim() ?? null;
 };
 
+// ─── How its answer ends ──────────────────────────────────────────────────────
+
+/**
+ * What Claude said in a turn stands above the line that tells how long it took. What stands below that
+ * line is not its answer, though some of it has a question mark: a hint, or how it is doing. Without
+ * the line, or with another message of the user below it, the turn was broken off or goes on.
+ */
+function claudeAnswer(lines: readonly string[]): readonly string[] {
+  const end = lines.findLastIndex((line) => CLAUDE_DONE.test(line));
+  return lines.slice(end + 1).some((line) => /^[❯>](?:\s|$)/.test(line))
+    ? []
+    : lines.slice(0, Math.max(end, 0));
+}
+
+const LIST_ITEM = /^\s*(?:● )?(?:[-•*]|\d+[.)])\s/;
+/** A message of the user, or what a tool gave. */
+const NOT_ANSWER = /^\s*(?:[❯>](?:\s|$)|⎿)/;
+
+/** The last paragraph of an answer. A list belongs to the paragraph above it, which can ask to choose from it. */
+function endingOf(answer: readonly string[], activityIn: Agent['activityIn']): string {
+  const paragraphs = answer
+    .filter((line) => !NOT_SAID.test(line) && activityIn(line) === null)
+    .join('\n')
+    .split(/\n\s*\n/)
+    .filter((paragraph) => /[\p{L}\p{N}]/u.test(paragraph));
+  const start = paragraphs.findLastIndex((paragraph) => !LIST_ITEM.test(paragraph));
+  const lines = paragraphs.slice(Math.max(start, 0)).flatMap((paragraph) => paragraph.split('\n'));
+  return lines.some((line) => NOT_ANSWER.test(line)) ? '' : onOneLine(lines).trim();
+}
+
+/** Whether an ending asks something. A question mark inside a word is one of an address or of code. */
+export const asksInWords = (ending: string): boolean => /\?(?=[\s)\]"'”’*_]|$)/.test(ending);
+
 // ─── The agents ───────────────────────────────────────────────────────────────
 
 /** How one agent draws its screen. */
@@ -219,7 +254,11 @@ export type Agent = {
   readonly activityIn: (line: string) => Activity | null;
   /** What it did last, when its screen marks that. Null for the last lines. */
   readonly lastIn: (lines: readonly string[]) => string | null;
+  /** The lines above its box up to where its answer ends. */
+  readonly answerIn: (lines: readonly string[]) => readonly string[];
 };
+
+const allOf = (lines: readonly string[]): readonly string[] => lines;
 
 const withoutSign = (title: string): string => title.replace(/^[^\s\p{L}\p{N}] /u, '');
 const unless = (untitled: string, name: string): string => (name === untitled ? '' : name);
@@ -231,6 +270,7 @@ const CLAUDE: Agent = {
   hasMenuKeys,
   activityIn: claudeActivity,
   lastIn: lastMarked,
+  answerIn: claudeAnswer,
 };
 
 const PI: Agent = {
@@ -240,6 +280,7 @@ const PI: Agent = {
   hasMenuKeys,
   activityIn: (line) => workIn(line, PI_WORKS),
   lastIn: () => null,
+  answerIn: allOf,
 };
 
 const AGY: Agent = {
@@ -250,6 +291,7 @@ const AGY: Agent = {
   hasMenuKeys: hasAgyMenuKeys,
   activityIn: (line) => workIn(line, AGY_WORKS),
   lastIn: agyAsked,
+  answerIn: allOf,
 };
 
 const AGENTS: ReadonlyMap<string, Agent> = new Map([
@@ -280,10 +322,13 @@ export function readAgentScreen(captured: string, agent: Agent): AgentScreen {
   const box = boxOf(lines, agent);
   const texts = lines.map(({ text }) => text);
   const above = texts.slice(0, box?.top);
+  const activity = activityOf(box === null ? texts : texts.slice(0, box.top + 1), agent.activityIn);
+  const isOver = box !== null && activity.kind === 'resting';
   return {
     input: box?.input ?? { kind: 'closed', menu: readMenu(texts) },
-    activity: activityOf(box === null ? texts : texts.slice(0, box.top + 1), agent.activityIn),
+    activity,
     last: agent.lastIn(above) ?? lastSaid(above, agent.activityIn),
+    ending: isOver ? endingOf(agent.answerIn(above), agent.activityIn) : '',
     text: tidy(above),
   };
 }

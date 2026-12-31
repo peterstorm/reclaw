@@ -11,6 +11,7 @@ import {
   agyShell,
   agyTrust,
   agyWorks,
+  claudeAsksInWords,
   claudeDone,
   claudeDraft,
   claudeFresh,
@@ -19,13 +20,14 @@ import {
   claudeQueued,
   claudeShell,
   claudeShellTyped,
+  piAsksInWords,
   piDraft,
   piFresh,
   piSettings,
   piShell,
   piWorks,
 } from './__fixtures__/tmux-screens.js';
-import { type Agent, agentNamed, readAgentScreen, screenText } from './tmux-screen.js';
+import { type Agent, agentNamed, asksInWords, readAgentScreen, screenText } from './tmux-screen.js';
 
 const agentOf = (command: string): Agent => {
   const agent = agentNamed(command);
@@ -234,6 +236,82 @@ describe('what it did last', () => {
   it('is empty when nothing is there', () => {
     expect(last('')).toBe('');
   });
+});
+
+describe('how its answer ends', () => {
+  const DONE = '✻ Worked for 20s · done 1:42 PM';
+  const ending = (above: string, box = '❯ '): string =>
+    readAgentScreen(claude(above, box), CLAUDE).ending;
+  const plain = (above: string, agent = PI): string =>
+    readAgentScreen(claude(above, agent === PI ? '' : '> '), agent).ending;
+
+  it('is the last paragraph, on one line', () => {
+    expect(ending(`● Is it?\n\n  All is\n  done.\n\n${DONE}`)).toBe('All is done.');
+    expect(ending(`● Shall I go on?\n\n${DONE}`)).toContain('Shall I go on?');
+    expect(plain(' Say it\n\n Done.\n\n Shall I go on?\n')).toBe('Shall I go on?');
+    expect(plain('> Say it\n\n  Done.\n\n  Shall I go on?\n└ Tip: Ask?', AGY)).toBe(
+      'Shall I go on?',
+    );
+  });
+
+  it('is read from the screens of real agents', () => {
+    expect(readAgentScreen(claudeAsksInWords, CLAUDE).ending).toBe('Shall I also update the docs?');
+    expect(readAgentScreen(piAsksInWords, PI).ending).toBe('Shall I also update the docs?');
+  });
+
+  it('has the paragraph above a list with it', () => {
+    const list = '  1. The first\n\n  2. The second';
+    expect(ending(`● Done.\n\n  Which one?\n\n${list}\n\n${DONE}`)).toBe(
+      'Which one? 1. The first 2. The second',
+    );
+  });
+
+  it.each([
+    ['a hint', '    new task? /clear to save 228k tokens'],
+    ['how it is doing', '● How is Claude doing this session? (optional)'],
+    ['its tokens', '        45489 tokens'],
+  ])('leaves out %s under it', (_, below) => {
+    expect(ending(`● All is done.\n\n${DONE}\n\n${below}`)).toContain('All is done.');
+    expect(ending(`● All is done.\n\n${DONE}\n\n${below}`)).not.toContain('?');
+  });
+
+  it.each([
+    [
+      'the turn was broken off',
+      `● Why?\n${DONE}\n\n❯ go on\n  ⎿  Interrupted · What should Claude do instead?`,
+    ],
+    ['no turn was seen to end', '● Shall I go on?'],
+    ['it works', '● Shall I go on?\n\n✶ Grooving… (3s)'],
+    ['the last is what a tool gave', `● Bash(cat x)\n  ⎿  Really?\n\n${DONE}`],
+    ['nothing is there', ''],
+  ])('is empty when %s', (_, above) => {
+    expect(ending(above)).toBe('');
+  });
+
+  it('is empty under a menu, at work, and when only the user said something', () => {
+    const menu = '❯ 1. Yes\n  2. No\n  esc to cancel';
+    expect(readAgentScreen(`● Shall I?\n\n${DONE}\n\n${menu}`, CLAUDE).ending).toBe('');
+    expect(readAgentScreen(piWorks, PI).ending).toBe('');
+    expect(plain('> what is this?', AGY)).toBe('');
+  });
+});
+
+describe('asksInWords', () => {
+  it.each([
+    'Shall I do that?',
+    'Shall I do that, or do you want all? To see them, send /tmux.',
+    'Is it “done?” or not',
+    'Which one? 1. The first 2. The second',
+  ])('is true of “%s”', (said) => {
+    expect(asksInWords(said)).toBe(true);
+  });
+
+  it.each(['All is done.', '', 'See https://example.com/?page=2 for it.', 'It reads a?.b now.'])(
+    'is false of “%s”',
+    (said) => {
+      expect(asksInWords(said)).toBe(false);
+    },
+  );
 });
 
 describe('the text', () => {
