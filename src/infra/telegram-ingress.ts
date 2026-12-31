@@ -102,7 +102,7 @@ export type IngressDeps = {
 /** The message that a text replies to. `text` is undefined for one without, such as a photo. */
 export type RepliedTo = { readonly messageId: number; readonly text: string | undefined };
 
-/** The message that answers a reply; undefined when what was replied to is not the handler's. */
+/** The message that answers a reply; undefined passes the text on to the message handler. */
 export type ReplyHandler = (
   chatId: number,
   to: RepliedTo,
@@ -435,13 +435,13 @@ function routeDocument(deps: IngressDeps, upload: DocumentUpload): Promise<void>
 
 // ─── Per-update handlers ──────────────────────────────────────────────────────
 
-/** A failed send is only logged: what it answers was done, and must not be delivered again. */
+/** A failed send is only logged, with what the user did not get to see: the reply was dealt with, and must not be delivered again. */
 async function sendAnswer(deps: IngressDeps, chatId: number, answer: string): Promise<void> {
   try {
     await deps.sendMessage(chatId, answer);
   } catch (err) {
     console.warn(
-      '[telegram] The answer to a reply was not sent:',
+      `[telegram] The answer to a reply in chat ${chatId} was not sent (“${answer}”):`,
       err instanceof Error ? err.message : err,
     );
   }

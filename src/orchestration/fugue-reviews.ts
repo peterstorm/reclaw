@@ -14,22 +14,24 @@ import {
   type FugueFailure,
   type OpenReview,
   type Progress,
+  type ReviewAction,
   type ReviewToken,
   type ShownReview,
   type ShownReviews,
   WHY_QUESTION,
   decidedText,
   describeFugueFailure,
-  isAbout,
+  isAskedIn,
   outputText,
   parseReviewPress,
+  planReply,
   planRound,
   progressOf,
-  replyMeaning,
   reviewCallbackData,
   reviewText,
 } from '../core/fugue-review.js';
 import { splitMessage } from '../core/message-splitter.js';
+import type { ReplyHandler } from '../infra/telegram-ingress.js';
 import {
   type InlineButton,
   type TelegramSender,
@@ -42,7 +44,8 @@ export const REVIEW_OVER = 'This review is over. Nothing was decided now.';
 type Way = 'press' | 'reply';
 const AGAIN: Readonly<Record<Way, string>> = {
   press: 'Please press again: it counts once.',
-  reply: 'Please send it again: it counts once.',
+  // Sent again as a message of its own, it would go to an agent.
+  reply: 'Please reply to that message once more: it counts once.',
 };
 /** The decision may have arrived all the same. Fugue takes one for each review, so giving it again is safe. */
 export const noAnswer = (way: Way): string => `No good answer from Fugue. ${AGAIN[way]}`;
@@ -50,13 +53,13 @@ export const refusedBy = (status: number, way: Way): string =>
   `Fugue refused it (${status}). Another ${way} will not help.`;
 export const notWorked = (way: Way): string => `That did not work. ${AGAIN[way]}`;
 
-export const SAY_WHY = 'Write what has to change.';
+export const SAY_WHY = 'Reply with what has to change.';
 export const REJECTED_WITH_REASON = '❌ Rejected, with what you wrote as the reason.';
 export const PRESS_APPROVE =
   'Nothing was decided: words cannot approve. Press ✅ Approve on the review.';
-/** A stop between the question and its save leaves one that nobody knows, about a review that still waits. */
-export const QUESTION_OVER =
-  'Nothing was decided now: the review is over, or this question was lost. If the review still has its buttons, press ❌ Reject again.';
+/** A stop between a send and its save leaves a message that nobody knows, about a review that still waits. */
+export const NOT_KNOWN =
+  'Nothing was decided now: the review is over, or this message of it was lost. If the review still has its buttons, press one.';
 
 export const ALL_SHOWN = 'That is the whole output.';
 export const NOT_ALL_SHOWN = 'That is not the whole output: it is too long for the chat.';
@@ -91,21 +94,26 @@ export type FugueReviews = {
   /** Answer the press of a review button with a toast; undefined for any other button. */
   readonly press: (chatId: number, data: string) => Promise<string | undefined>;
   /**
-   * Rejects a review for the reason in a text that replies to it, or to the question why.
-   * Answers what to tell the user; undefined for a reply to any other message.
+   * Rejects a review for the reason in a text that replies to it, or to the question why;
+   * a yes decides nothing. Answers what to tell the user, also about a review that is over;
+   * undefined for a command and for a reply to any other message.
    */
-  readonly reply: (
-    chatId: number,
-    to: { readonly messageId: number; readonly text: string | undefined },
-    said: string,
-  ) => Promise<string | undefined>;
+  readonly reply: ReplyHandler;
 };
 
-const buttonsOf = ({ token, whole }: ShownReview): readonly InlineButton[] => [
-  { text: '✅ Approve', callbackData: reviewCallbackData('approve', token) },
-  { text: '❌ Reject', callbackData: reviewCallbackData('reject', token) },
-  ...(whole ? [] : [{ text: '📄 Show all', callbackData: reviewCallbackData('show', token) }]),
-];
+const buttonsOf = (review: ShownReview, chatId: number): readonly InlineButton[] => {
+  const button = (text: string, action: ReviewAction): InlineButton => ({
+    text,
+    callbackData: reviewCallbackData(action, review.token),
+  });
+  return [
+    button('✅ Approve', 'approve'),
+    isAskedIn(review, chatId)
+      ? button('❌ Just reject', 'just-reject')
+      : button('❌ Reject', 'reject'),
+    ...(review.whole ? [] : [button('📄 Show all', 'show')]),
+  ];
+};
 
 type ProblemLog = {
   /** Logs a problem when it begins or changes: a round every few seconds would repeat it. */
@@ -215,7 +223,7 @@ const deliver = (desk: Desk, token: ReviewToken): Promise<void> =>
       messages.map(({ chatId }) => chatId),
     );
     await inEachChat(desk, missing, async ({ chatId }) => {
-      const options = { ...PLAIN, buttons: buttonsOf(current) };
+      const options = { ...PLAIN, buttons: buttonsOf(current, chatId) };
       const messageId = await unlessRefused(() =>
         desk.telegram.sendMessage(chatId, current.text, options),
       );
@@ -302,6 +310,7 @@ async function claim(
     state: { phase: 'waiting' },
     messages: [],
     questions: [],
+    outputs: [],
     alarmed: [],
   });
 }
@@ -359,6 +368,15 @@ async function round(desk: Desk): Promise<void> {
 const logFailed = (what: string, problem: string): void =>
   console.warn(`[fugue-reviews] ${what} did not work: ${problem}`);
 
+/** For what comes after a thing that was done: that is what the user is told, whether or not this works too. */
+async function andThen(what: string, act: () => Promise<unknown>): Promise<void> {
+  try {
+    await act();
+  } catch (err) {
+    logFailed(what, errorMessage(err));
+  }
+}
+
 /** A refusal is final. After a 429 or a failure of Fugue itself, another try can work. */
 const failedText = (failure: FugueFailure, way: Way): string =>
   failure.kind === 'refused' &&
@@ -384,36 +402,41 @@ async function decide(
   }
   if (answer.value === 'over') return REVIEW_OVER;
   const { phase, said } = DECIDED[decision.kind];
-  try {
-    await advance(desk, token, (now) =>
+  await andThen(`The message about run ${review.runId}`, () =>
+    advance(desk, token, (now) =>
       progressOf({ ...now, state: { phase, said: null } }, { kind: 'going' }, false),
-    );
-  } catch (err) {
-    // Fugue has the decision, so that is what the user is told.
-    logFailed(`The message about run ${review.runId}`, errorMessage(err));
-  }
+    ),
+  );
   return decision.kind === 'reject' && decision.reason !== null ? REJECTED_WITH_REASON : said;
 }
 
 /**
- * The first press of Reject in a chat asks why, since Fugue takes no reason after the
- * decision. The second rejects without one.
+ * Asks once in a chat why the review is rejected, since Fugue takes no reason after the
+ * decision, and puts “Just reject” in the place of Reject. Pressing Reject any number of
+ * times decides nothing.
  */
-async function pressReject(desk: Desk, chatId: number, token: ReviewToken): Promise<string> {
-  const asked = await desk.changing(token, async (current) => {
-    if (current.state.phase !== 'waiting') return 'over';
-    if (current.questions.some((question) => question.chatId === chatId)) return 'before';
+async function askWhy(desk: Desk, chatId: number, token: ReviewToken): Promise<string> {
+  const { shown, telegram } = desk;
+  const answer = await desk.changing(token, async (current) => {
+    if (current.state.phase !== 'waiting') return REVIEW_OVER;
     const about = current.messages.find((message) => message.chatId === chatId)?.messageId ?? null;
-    const asks = { about, placeholder: WHY_PLACEHOLDER };
-    const messageId = await desk.telegram.sendMessage(chatId, WHY_QUESTION, { ...PLAIN, asks });
-    await desk.shown.save({ ...current, questions: [...current.questions, { chatId, messageId }] });
-    return 'now';
+    const ask = async (): Promise<ShownReview> => {
+      const asks = { about, placeholder: WHY_PLACEHOLDER };
+      const messageId = await telegram.sendMessage(chatId, WHY_QUESTION, { ...PLAIN, asks });
+      const next = { ...current, questions: [...current.questions, { chatId, messageId }] };
+      await shown.save(next);
+      return next;
+    };
+    const asked = isAskedIn(current, chatId) ? current : await ask();
+    if (about !== null) {
+      const options = { ...PLAIN, buttons: buttonsOf(asked, chatId) };
+      await andThen(`The button “Just reject” for run ${current.runId}`, () =>
+        telegram.editMessage(chatId, about, current.text, options),
+      );
+    }
+    return SAY_WHY;
   });
-  return match(asked)
-    .with('over', undefined, () => REVIEW_OVER)
-    .with('now', () => SAY_WHY)
-    .with('before', () => decide(desk, token, { kind: 'reject', reason: null }, 'press'))
-    .exhaustive();
+  return answer ?? REVIEW_OVER;
 }
 
 async function showAll(desk: Desk, chatId: number, token: ReviewToken): Promise<string> {
@@ -427,11 +450,21 @@ async function showAll(desk: Desk, chatId: number, token: ReviewToken): Promise<
   }
   if (read.value?.opening !== review.opening) return REVIEW_OVER;
   const chunks = splitMessage(outputText(read.value.output));
-  await telegram.sendChunkedMessage(chatId, chunks.slice(0, MAX_OUTPUT_MESSAGES), PLAIN);
-  if (chunks.length <= MAX_OUTPUT_MESSAGES) return ALL_SHOWN;
-  const where = `GET /runs/${review.runId}/review`;
-  await telegram.sendMessage(chatId, `⚠️ There is more. Fugue has all of it: ${where}`, PLAIN);
-  return NOT_ALL_SHOWN;
+  const isAll = chunks.length <= MAX_OUTPUT_MESSAGES;
+  const more = `⚠️ There is more. Fugue has all of it: GET /runs/${review.runId}/review`;
+  const sent = await telegram.sendChunkedMessage(
+    chatId,
+    [...chunks.slice(0, MAX_OUTPUT_MESSAGES), ...(isAll ? [] : [more])],
+    PLAIN,
+  );
+  // A reply to one of them is one to the review.
+  await andThen(`Keeping what was shown of run ${review.runId}`, () =>
+    desk.changing(token, (current) => {
+      const outputs = sent.map((messageId) => ({ chatId, messageId }));
+      return shown.save({ ...current, outputs: [...current.outputs, ...outputs] });
+    }),
+  );
+  return isAll ? ALL_SHOWN : NOT_ALL_SHOWN;
 }
 
 async function press(desk: Desk, chatId: number, data: string): Promise<string | undefined> {
@@ -442,7 +475,8 @@ async function press(desk: Desk, chatId: number, data: string): Promise<string |
     return await match(action)
       .with('show', () => showAll(desk, chatId, token))
       .with('approve', (kind) => decide(desk, token, { kind }, 'press'))
-      .with('reject', () => pressReject(desk, chatId, token))
+      .with('reject', () => askWhy(desk, chatId, token))
+      .with('just-reject', () => decide(desk, token, { kind: 'reject', reason: null }, 'press'))
       .exhaustive();
   } catch (err) {
     logFailed(`“${action}”`, errorMessage(err));
@@ -450,33 +484,32 @@ async function press(desk: Desk, chatId: number, data: string): Promise<string |
   }
 }
 
-/** Throws when the stored reviews cannot be read: then nobody knows whose reply it is. */
-async function reply(
-  desk: Desk,
-  chatId: number,
-  to: Parameters<FugueReviews['reply']>[1],
-  said: string,
-): Promise<string | undefined> {
-  const meaning = replyMeaning(said);
-  if (meaning.kind === 'command') return undefined;
-  const review = (await desk.shown.all()).find((one) => isAbout(one, chatId, to.messageId));
-  // A late reason must not go on to an agent, which would take it for an order.
-  if (review === undefined) return to.text === WHY_QUESTION ? QUESTION_OVER : undefined;
-  if (review.state.phase !== 'waiting') return REVIEW_OVER;
-  if (meaning.kind === 'yes') return PRESS_APPROVE;
+async function rejectFor(desk: Desk, token: ReviewToken, reason: string): Promise<string> {
   try {
-    return await decide(desk, review.token, meaning, 'reply');
+    return await decide(desk, token, { kind: 'reject', reason }, 'reply');
   } catch (err) {
-    logFailed(`A reply about run ${review.runId}`, errorMessage(err));
+    logFailed('A reply to a review', errorMessage(err));
     return notWorked('reply');
   }
 }
+
+/** Throws when the stored reviews cannot be read: then nobody knows whose reply it is. */
+const replyTo =
+  (desk: Desk): ReplyHandler =>
+  async (chatId, to, said) =>
+    match(planReply(await desk.shown.all(), chatId, to, said))
+      .with({ kind: 'pass-on' }, () => undefined)
+      .with({ kind: 'forgotten' }, () => NOT_KNOWN)
+      .with({ kind: 'over' }, () => REVIEW_OVER)
+      .with({ kind: 'yes' }, () => PRESS_APPROVE)
+      .with({ kind: 'reject' }, ({ token, reason }) => rejectFor(desk, token, reason))
+      .exhaustive();
 
 export function createFugueReviews(deps: FugueReviewsDeps): FugueReviews {
   const desk = openDesk(deps);
   return {
     round: () => round(desk),
     press: (chatId, data) => press(desk, chatId, data),
-    reply: (chatId, to, said) => reply(desk, chatId, to, said),
+    reply: replyTo(desk),
   };
 }

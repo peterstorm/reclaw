@@ -283,7 +283,7 @@ describe('receiveText', () => {
       expect(handler).not.toHaveBeenCalled();
       expect(lifecycle.hasFailed()).toBe(false);
       expect(warn).toHaveBeenCalledWith(
-        '[telegram] The answer to a reply was not sent:',
+        expect.stringMatching(/in chat \d+ was not sent \(“Rejected\.”\)/),
         'network',
       );
     });

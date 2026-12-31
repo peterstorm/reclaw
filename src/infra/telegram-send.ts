@@ -19,11 +19,12 @@ export type MessageOptions = TextOptions & {
    * message had, so a status edit must repeat it and the final edit drops it.
    */
   readonly buttons?: readonly InlineButton[];
+  readonly asks?: never;
 };
 
 /** A message is sent with buttons or as a question: Telegram has none that is both. */
 export type SendOptions =
-  | (MessageOptions & { readonly asks?: never })
+  | MessageOptions
   | (TextOptions & {
       readonly buttons?: never;
       /** Opens the user's keyboard for a reply to this message. */
@@ -78,7 +79,7 @@ function questionOf(asks: SendOptions['asks']) {
 }
 
 /** What `options` add to a send or an edit besides the text itself, and besides a question. */
-function extrasOf(options: MessageOptions | undefined) {
+function extrasOf(options: Pick<SendOptions, 'buttons' | 'noPreview'> | undefined) {
   return {
     ...keyboardOf(options?.buttons),
     ...(options?.noPreview ? { link_preview_options: { is_disabled: true } } : {}),

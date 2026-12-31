@@ -42,7 +42,7 @@ import type {
 } from './infra/telegram.js';
 import { type BootstrapDeps, bootstrap } from './main.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
-import { QUESTION_OVER } from './orchestration/fugue-reviews.js';
+import { NOT_KNOWN } from './orchestration/fugue-reviews.js';
 import type { ResearchJobLike, handleResearchJob } from './orchestration/research-handler.js';
 import type { handleScheduledJob } from './orchestration/scheduled-handler.js';
 import type { createWorkers } from './orchestration/worker.js';
@@ -851,7 +851,7 @@ describe('bootstrap', () => {
       const [press] = mockTelegram.onButtonPressed.mock.calls[0] ?? [];
       const [reply] = mockTelegram.onReply.mock.calls[0] ?? [];
       const lost = { messageId: -1, text: WHY_QUESTION };
-      expect(await reply?.(AUTHORIZED_USER_ID, lost, 'no')).toBe(QUESTION_OVER);
+      expect(await reply?.(AUTHORIZED_USER_ID, lost, 'no')).toBe(NOT_KNOWN);
       expect(await press?.(AUTHORIZED_USER_ID, buttons[0]?.callbackData)).toBe('Approved.');
       expect(fetched).toHaveBeenLastCalledWith(
         'https://fugue.example/runs/run-1/approve',
