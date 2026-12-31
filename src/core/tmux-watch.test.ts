@@ -1,6 +1,12 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { claudeMenu, claudePermission, claudeQuestion } from './__fixtures__/tmux-screens.js';
+import {
+  agyConfig,
+  claudeMenu,
+  claudePermission,
+  claudeQuestion,
+  piOverwritten,
+} from './__fixtures__/tmux-screens.js';
 import { type Pane, type SeenPane, parsePanes, seePane } from './tmux-pane.js';
 import {
   ASKS_FOR_MS,
@@ -108,6 +114,89 @@ describe('an agent that asks', () => {
 
 const says = (text: string) => `● ${text}\n\n✻ Worked for 20s · done 1:42 PM\n\n${box('')}`;
 const ASKS = says('Shall I go on?');
+
+describe('an agent that waits for its own agents', () => {
+  const waits = (text: string, what = '2 background agents') =>
+    `● ${text}\n\n✻ Worked for 20s · done 1:42 PM · ${what} still running\n\n${box('')}`;
+
+  it('is not told of while they run, and once when all is done', () => {
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, waits('They look at it.')],
+        [30 * M, waits('They look at it.')],
+        [31 * M, works('5s')],
+        [32 * M, RESTS],
+        [33 * M, RESTS],
+        [60 * M, RESTS],
+      ]),
+    ).toEqual([[33 * M, { kind: 'done', workedMs: 32 * M + 5 * S }]]);
+  });
+
+  it('is told of when it asks something meanwhile', () => {
+    const asks = waits('They look at it. Shall I go on?', '1 monitor');
+    expect(
+      run([
+        [0, works('5s')],
+        [M, asks],
+        [2 * M, asks],
+        [40 * M, asks],
+      ]),
+    ).toEqual([[2 * M, { kind: 'asks-in-words' }]]);
+  });
+
+  it('is told of as done when only a shell runs, which can be a server', () => {
+    const served = waits('It is up.', '1 shell');
+    expect(
+      run([
+        [0, works('5s')],
+        [12 * M, served],
+        [13 * M, served],
+      ]),
+    ).toMatchObject([[13 * M, { kind: 'done' }]]);
+  });
+
+  it('is not told of when an extension of pi prints over its input box', () => {
+    const pi = paneOf(1, 'pi');
+    const busy = `Hello\n\n── ⠹ Working ${EDGE}\n\n${EDGE}\n`;
+    const over = [M, 2 * M, 5 * M, 30 * M].map((at) => [at, piOverwritten] as const);
+    const looks = [[0, busy] as const, ...over];
+    expect(seePane(pi, piOverwritten).shows).toMatchObject({
+      activity: { kind: 'working' },
+      input: { kind: 'closed', menu: null },
+    });
+    expect(run(looks, pi)).toEqual([]);
+  });
+
+  it('is still told of when it stands in a menu, though its screen says that it works', () => {
+    const asks = claudePermission.replace(/^/, '✶ Grooving… (3s)\n');
+    expect(seePane(pane, asks).shows).toMatchObject({
+      activity: { kind: 'working' },
+      input: { menu: { kind: 'permission' } },
+    });
+    expect(
+      run([
+        [0, asks],
+        [M, asks],
+      ]),
+    ).toEqual([[M, { kind: 'asks' }]]);
+  });
+
+  it('is still told of when it stands in a menu that cannot be read', () => {
+    const agy = paneOf(1, 'agy');
+    const busy = `⢿  Running command... 5s\n${EDGE}\n>\n${EDGE}\n`;
+    expect(
+      run(
+        [
+          [0, busy],
+          [M, agyConfig],
+          [2 * M, agyConfig],
+        ],
+        agy,
+      ),
+    ).toEqual([[2 * M, { kind: 'asks' }]]);
+  });
+});
 
 describe('an agent whose answer ends with a question', () => {
   const IN_WORDS = { kind: 'asks-in-words' };

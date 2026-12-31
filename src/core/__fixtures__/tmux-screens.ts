@@ -697,3 +697,15 @@ export const agySays = screen(
   '\u001b[38;5;239m──────────────────────────────────────────────────────────────────────────────────────────',
   '\u001b[38;5;103m? for shortcuts\u001b[39m                                                  \u001b[38;5;215mauto\u001b[38;5;103m · Gemini Neon · high',
 );
+
+export const piOverwritten = screen(
+  '\u001b[39m \u001b[38;2;157;165;169m  "kind": "standalone-review",\u001b[39m',
+  ' \u001b[38;2;157;165;169m(Ctrl+O to expand)\u001b[39m',
+  '\u001b[49m{"event":"loom-emission-route","kind":"extraction-only","requestId":"request:63502cefc6d580a0a7b215beacb4bd27e20c9219aa03801ce6f49aca72273270","reason":"model routing launches this child on agy/gemini-4-neon, not the issued frozen route desktop-vllm/deepseek-v4.1-flash-1214-}',
+  '{"event":"loom-emission-route","kind":"extraction-only","requestId":"request:4422fb44636a2de1d58ba4caa663f1b13f9146bb22d1694f5d8159a97680ddb7","reason":"model routing launches this child on agy/gemini-4-neon, not the issued frozen route desktop-vllm/deepseek-v4.1-flash-1214-}',
+  '\u001b[38;2;222;84;193m── ⠦\u001b[39m \u001b[38;2;222;84;193mWorking ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+  '\u001b[39mn\u001b[7m \u001b[0m',
+  '{"event":"loom-emission-route","kind":"extraction-only","requestId":"request:a4244aa57ee3c1cda64538dedd2f9819b649f82fd815bb5f52685e137ee3ef7b","reason":"model routing launches this child on agy/gemini-helium, not the issued frozen route desktop-vllm/deepseek-v4.1-flash-1214-}',
+  '{"event":"loom-emission-route","kind":"extraction-only","requestId":"request:e79b60d2e596a4de01f5755c94dd19b9bf2404d49ebf76476f31f6e65c7d6ce9","reason":"model routing launches this child on agy/gemini-4-neon, not the issued frozen route desktop-vllm/deepseek-v4.1-flash-1214-}',
+  '\u001b[38;2;126;136;142m↑639k ↓98k R33M CH97.4% $0.000 (sub) 54.1%/1.0M (auto)                                                                                                                                                                                       (google-ai-ultra) gemini-4-neon • xhigh',
+);

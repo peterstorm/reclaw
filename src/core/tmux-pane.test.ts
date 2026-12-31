@@ -159,6 +159,11 @@ describe('the overview', () => {
     const says = (screen: string) => overviewPages([seePane(loom, screen)])[0]?.text;
     expect(says(claudeQuestion)).toContain('❓ asks you something');
     expect(says(RESTING)).toContain('💤 waits for you\nDone.');
+    const waits = RESTING.replace(
+      '● Done.',
+      '● Done.\n\n✻ Worked for 9s · done 1:42 PM · 1 monitor still running\n',
+    );
+    expect(says(waits)).toContain('⏳ goes on by itself, done 1:42 PM · 1 monitor still running');
     expect(says(claudeDraft)).toMatch(
       /💤 waits for you, done \d+:\d\d PM · ✏️ something stands in its input/,
     );

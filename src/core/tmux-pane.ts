@@ -275,7 +275,10 @@ const stateOf = ({ input, activity }: AgentScreen): string => {
   if (input.kind === 'closed') return asksOf(input.menu);
   const state = match(activity)
     .with({ kind: 'working' }, ({ time }) => `⏳ works${time === null ? '' : ` for ${time} now`}`)
-    .with({ kind: 'resting' }, ({ at }) => `💤 waits for you${at === null ? '' : `, done ${at}`}`)
+    .with({ kind: 'resting' }, ({ at, goesOn }) => {
+      const state = goesOn ? '⏳ goes on by itself' : '💤 waits for you';
+      return at === null ? state : `${state}, done ${at}`;
+    })
     .exhaustive();
   return match(input)
     .with({ kind: 'empty' }, () => state)

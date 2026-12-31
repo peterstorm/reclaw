@@ -20,7 +20,12 @@ export type Activity =
   /** `time`: how long, in the agent's words; null when it does not say. */
   | { readonly kind: 'working'; readonly time: string | null }
   /** `at`: when it was done, in the agent's words; null when it does not say. */
-  | { readonly kind: 'resting'; readonly at: string | null };
+  | {
+      readonly kind: 'resting';
+      readonly at: string | null;
+      /** Whether something of its own still runs that it goes on after, such as an agent it started. */
+      readonly goesOn: boolean;
+    };
 
 /** The last paragraph of an agent's answer, on one line, once its turn is over. */
 export type Ending =
@@ -156,6 +161,12 @@ const PI_WORKS = /^── [\u2800-\u28FF] \S/;
 /** "✻ Cogitated for 16s · done 3:22 PM" */
 const CLAUDE_DONE = new RegExp(`^${SIGN} \\S+ for (?:\\d+[hms] ?)+(?: · done (.+)| · .+)?$`);
 
+/**
+ * "· done 6:40 PM · 1 monitor still running". Claude goes on when one of these ends. It does after a shell
+ * too, but a shell can be a server that never ends, so one alone does not count.
+ */
+const GOES_ON = / · .*\b(?:agent|workflow|monitor|task)s?\b.* still running$/;
+
 /** "2h 24m 36s" is read better as "2h 24m". */
 const roughly = (time: string): string => time.replace(/(?<=[hm]) \d+s$/, '');
 
@@ -170,7 +181,9 @@ function claudeActivity(line: string): Activity | null {
   const works = workIn(line, CLAUDE_WORKS);
   if (works !== null) return works;
   const done = CLAUDE_DONE.exec(line);
-  return done === null ? null : { kind: 'resting', at: done[1] ?? null };
+  return done === null
+    ? null
+    : { kind: 'resting', at: done[1] ?? null, goesOn: GOES_ON.test(line) };
 }
 
 /** The lowest line that tells an activity wins: one that says "done" stays on the screen when the next turn begins. */
@@ -179,7 +192,7 @@ function activityOf(lines: readonly string[], activityIn: Agent['activityIn']): 
     const activity = activityIn(line);
     if (activity !== null) return activity;
   }
-  return { kind: 'resting', at: null };
+  return { kind: 'resting', at: null, goesOn: false };
 }
 
 const BULLET = '● ';

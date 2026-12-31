@@ -166,12 +166,21 @@ describe('what it does', () => {
     expect(readAgentScreen(claudeQueued, CLAUDE).activity).toEqual({ kind: 'working', time: '6s' });
     expect(readAgentScreen(claudeDone, CLAUDE).activity).toEqual({
       kind: 'resting',
+      goesOn: false,
       at: expect.stringMatching(/^\d+:\d\d [AP]M$/),
     });
     expect(readAgentScreen(piWorks, PI).activity).toEqual({ kind: 'working', time: null });
-    expect(readAgentScreen(piFresh, PI).activity).toEqual({ kind: 'resting', at: null });
+    expect(readAgentScreen(piFresh, PI).activity).toEqual({
+      kind: 'resting',
+      at: null,
+      goesOn: false,
+    });
     expect(readAgentScreen(agyWorks, AGY).activity).toEqual({ kind: 'working', time: null });
-    expect(readAgentScreen(agyRests, AGY).activity).toEqual({ kind: 'resting', at: null });
+    expect(readAgentScreen(agyRests, AGY).activity).toEqual({
+      kind: 'resting',
+      at: null,
+      goesOn: false,
+    });
   });
 
   it.each([
@@ -208,7 +217,19 @@ describe('what it does', () => {
     ['  Working… (3s)', null],
     ['Loading… (3s)', null],
   ])('rests: %s', (line, at) => {
-    expect(activity(line)).toEqual({ kind: 'resting', at });
+    expect(activity(line)).toEqual({ kind: 'resting', at, goesOn: false });
+  });
+
+  it.each([
+    [' · done 6:40 PM · 1 monitor still running', true],
+    [' · done 6:40 PM · 2 background agents still running', true],
+    [' · done 6:40 PM · 1 shell, 1 background dynamic workflow still running', true],
+    [' · 1 background agent still running', true],
+    [' · done 6:40 PM · 1 shell still running', false],
+    [' · done 6:40 PM · 3 shells still running', false],
+    [' · done 6:40 PM', false],
+  ])('goes on by itself after “%s”: %s', (more, goesOn) => {
+    expect(activity(`✻ Cooked for 1m 3s${more}`)).toMatchObject({ kind: 'resting', goesOn });
   });
 });
 

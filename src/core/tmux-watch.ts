@@ -8,7 +8,7 @@
 import { match } from 'ts-pattern';
 import type { MenuId } from './tmux-menu.js';
 import type { PaneRef, SeenPane } from './tmux-pane.js';
-import { type Ending, asksInWords, isSameEnding } from './tmux-screen.js';
+import { type AgentScreen, type Ending, asksInWords, isSameEnding } from './tmux-screen.js';
 
 const MINUTE_MS = 60_000;
 /** A question that stands this long is not being answered at the computer. */
@@ -73,6 +73,16 @@ const workedSince = (before: Watched | undefined, now: number): number | null =>
   return before.workedSince + (now - before.since);
 };
 
+/**
+ * Whether it needs nobody. An agent whose turn is over is still at work while agents or monitors of
+ * its own run, unless it asks something. No agent says that it works while its menu is open, so
+ * without a menu that can be read its input box is only drawn over, as pi's is by what an extension prints.
+ */
+function isAtWork({ input, activity, ending }: AgentScreen): boolean {
+  if (input.kind === 'closed') return input.menu === null && activity.kind === 'working';
+  return activity.kind === 'working' || (activity.goesOn && !asksInWords(ending));
+}
+
 /** What is known of a pane after this look; null when no agent runs there. */
 function next(before: Watched | undefined, seen: SeenPane, now: number): Watched | null {
   const { shows } = seen;
@@ -81,6 +91,10 @@ function next(before: Watched | undefined, seen: SeenPane, now: number): Watched
   if (shows.kind === 'unseen') return before ?? null;
   const since = workedSince(before, now);
 
+  if (isAtWork(shows)) {
+    const time = shows.activity.kind === 'working' ? shows.activity.time : null;
+    return { kind: 'works', since: Math.min(since ?? now, now - lengthOf(time)) };
+  }
   if (shows.input.kind === 'closed') {
     const { menu } = shows.input;
     const question = menu?.id ?? null;
@@ -88,9 +102,6 @@ function next(before: Watched | undefined, seen: SeenPane, now: number): Watched
     // The menu of a command that the user gave is open because the user sits there.
     const isAsked = (menu !== null && menu.kind !== 'choice') || since !== null;
     return { kind: 'asks', question, since: now, workedSince: since, isTold: !isAsked };
-  }
-  if (shows.activity.kind === 'working') {
-    return { kind: 'works', since: Math.min(since ?? now, now - lengthOf(shows.activity.time)) };
   }
   const isWrittenTo = shows.input.kind !== 'empty';
   const { ending } = shows;
