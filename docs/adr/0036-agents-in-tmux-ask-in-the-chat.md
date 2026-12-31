@@ -18,6 +18,11 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
   minute ago, and one that rests for a minute after ten or more at work. Each is told once, with the end of the screen, to every authorized user in their private chat. One who cannot be reached holds up no other.
   A menu without a yes or a no, such as that of a command, is told of only when the agent was at work before it. An agent that already rested when
   reclaw started is not told of. `RECLAW_TMUX_NOTICES=off` turns it off.
+- **An agent that goes on by itself is at work.** Claude says under its answer what of its own still runs. While that is an agent, a workflow, a
+  monitor or a task, it is not done, and only a question is told of. A shell alone does not count, since it can be a server that never ends. It
+  counts only under an answer that can be seen, since the line stays there when a later turn is broken off. pi says that it works in the edge of
+  its input box, so where that stands and no menu can be read, the box is only printed over, as by an extension. The overview and the notices
+  ask the same function what an agent is at.
 - **A question in words counts too.** Agents often ask at the end of an answer, where the screen looks like that of one that is done. When
   the last paragraph of an answer has a question mark, the chat is told of it, however short the work was. A list belongs to the
   paragraph above it. For Claude the answer is what stands above the line that says how long the turn took, since what it shows below that line has
@@ -45,6 +50,7 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
 - The end of a screen goes to Telegram without being asked for. Nothing of it is logged, nor is an answer.
 - Questions where rows are ticked are told of like others, and are answered at the computer. So are menus without numbers (pi's, and agy's
   settings) and any other menu.
+- A monitor that never ends keeps an agent from being told of as done.
 - An agent that needs the user and does not ask is not noticed. Reclaw counts on the agents' own instructions to have them end with the
   question (the rule on when to stop, in the user's dotfiles), and cannot see to it. A question that is only polite is
   told of as well. A model that judges each ending would find more, and would cost something each time that an agent stops.

@@ -13,6 +13,8 @@ export type Input =
   | { readonly kind: 'draft'; readonly text: string }
   /** What is typed now is a command for the shell: the user put a `!` in front. */
   | { readonly kind: 'shell' }
+  /** It is there, and something was printed over it, so nobody can see what stands in it. */
+  | { readonly kind: 'covered' }
   /** There is no box: a menu or a question takes the keys, or the screen is not known. */
   | { readonly kind: 'closed'; readonly menu: Menu | null };
 
@@ -20,13 +22,26 @@ export type Activity =
   /** `time`: how long, in the agent's words; null when it does not say. */
   | { readonly kind: 'working'; readonly time: string | null }
   /** `at`: when it was done, in the agent's words; null when it does not say. */
-  | { readonly kind: 'resting'; readonly at: string | null };
+  | {
+      readonly kind: 'resting';
+      readonly at: string | null;
+      /** What it started and still runs, in its words, such as "1 monitor still running"; null for nothing. */
+      readonly stillRuns: string | null;
+    };
 
 /** The last paragraph of an agent's answer, on one line, once its turn is over. */
 export type Ending =
   | { readonly kind: 'said'; readonly text: string }
   /** It is at work, waits in a menu, or its screen does not show where its answer ends. */
   | { readonly kind: 'unknown' };
+
+/** What an agent is at, and so whether it needs the user. */
+export type Doing =
+  | { readonly kind: 'works'; readonly time: string | null }
+  /** Its turn is over, and it goes on by itself once something that it started ends. */
+  | { readonly kind: 'goes-on'; readonly at: string | null; readonly stillRuns: string }
+  | { readonly kind: 'in-menu'; readonly menu: Menu | null }
+  | { readonly kind: 'rests'; readonly at: string | null; readonly stillRuns: string | null };
 
 export type AgentScreen = {
   readonly input: Input;
@@ -154,7 +169,15 @@ const AGY_WORKS = /^[\u2800-\u28FF] +\S.*?(?: ((?:\d+h )?(?:\d+m )?\d+s))?$/;
 /** "── ⠹ Working ─────", the upper edge of its box. */
 const PI_WORKS = /^── [\u2800-\u28FF] \S/;
 /** "✻ Cogitated for 16s · done 3:22 PM" */
-const CLAUDE_DONE = new RegExp(`^${SIGN} \\S+ for (?:\\d+[hms] ?)+(?: · done (.+)| · .+)?$`);
+const CLAUDE_DONE = new RegExp(
+  `^${SIGN} \\S+ for (?:\\d+[hms] ?)+(?: · done ([^·]+?))?(?: · (.+))?$`,
+);
+
+/**
+ * Claude goes on when one of these ends. It does after a shell too, but a shell can be a server that
+ * never ends, so one alone does not count.
+ */
+const WAITED_FOR = /\b(?:agent|workflow|monitor|task)s?\b.* still running$/;
 
 /** "2h 24m 36s" is read better as "2h 24m". */
 const roughly = (time: string): string => time.replace(/(?<=[hm]) \d+s$/, '');
@@ -170,7 +193,9 @@ function claudeActivity(line: string): Activity | null {
   const works = workIn(line, CLAUDE_WORKS);
   if (works !== null) return works;
   const done = CLAUDE_DONE.exec(line);
-  return done === null ? null : { kind: 'resting', at: done[1] ?? null };
+  return done === null
+    ? null
+    : { kind: 'resting', at: done[1] ?? null, stillRuns: done[2] ?? null };
 }
 
 /** The lowest line that tells an activity wins: one that says "done" stays on the screen when the next turn begins. */
@@ -179,7 +204,7 @@ function activityOf(lines: readonly string[], activityIn: Agent['activityIn']): 
     const activity = activityIn(line);
     if (activity !== null) return activity;
   }
-  return { kind: 'resting', at: null };
+  return { kind: 'resting', at: null, stillRuns: null };
 }
 
 const BULLET = '● ';
@@ -251,6 +276,29 @@ function endingOf(answer: readonly string[], activityIn: Agent['activityIn']): E
   return lines.length === 0 || lines.some(isNotAnswer)
     ? { kind: 'unknown' }
     : { kind: 'said', text: onOneLine(lines).trim().replace(BULLET, '') };
+}
+
+/** What is there when no box is found. pi says in the upper edge of its box that it works, so where that stands, the box is. */
+function withoutBox(lines: readonly string[], { activityIn }: Agent): Input {
+  const menu = readMenu(lines);
+  const isCovered = lines.some(
+    (line) => UPPER_EDGE.test(line) && activityIn(line)?.kind === 'working',
+  );
+  return menu === null && isCovered ? { kind: 'covered' } : { kind: 'closed', menu };
+}
+
+/**
+ * What an agent is at. What still runs counts only under an answer that can be seen: the line that
+ * names it stays on the screen when a later turn is broken off.
+ */
+export function doingOf({ input, activity, ending }: AgentScreen): Doing {
+  if (input.kind === 'closed') return { kind: 'in-menu', menu: input.menu };
+  if (activity.kind === 'working') return { kind: 'works', time: activity.time };
+  const { at, stillRuns } = activity;
+  const isWaiting = stillRuns !== null && WAITED_FOR.test(stillRuns);
+  return isWaiting && ending.kind === 'said' && !asksInWords(ending)
+    ? { kind: 'goes-on', at, stillRuns }
+    : { kind: 'rests', at, stillRuns };
 }
 
 /** Whether an ending asks something. A question mark inside a word is one of an address or of code. */
@@ -351,7 +399,7 @@ export function readAgentScreen(captured: string, agent: Agent): AgentScreen {
   const activity = activityOf(box === null ? texts : texts.slice(0, box.top + 1), agent.activityIn);
   const isOver = box !== null && activity.kind === 'resting';
   return {
-    input: box?.input ?? { kind: 'closed', menu: readMenu(texts) },
+    input: box?.input ?? withoutBox(texts, agent),
     activity,
     last: agent.lastIn(above) ?? lastSaid(above, agent.activityIn),
     ending: isOver ? endingOf(agent.answerIn(above), agent.activityIn) : { kind: 'unknown' },

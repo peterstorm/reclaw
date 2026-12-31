@@ -17,6 +17,7 @@ import {
   claudeDraft,
   claudeFresh,
   claudeMenu,
+  claudePermission,
   claudeQuestion,
   claudeQueued,
   claudeShell,
@@ -24,6 +25,7 @@ import {
   piAsksInWords,
   piDraft,
   piFresh,
+  piOverwritten,
   piSettings,
   piShell,
   piWorks,
@@ -33,6 +35,7 @@ import {
   type Ending,
   agentNamed,
   asksInWords,
+  doingOf,
   isSameEnding,
   readAgentScreen,
   screenText,
@@ -166,12 +169,21 @@ describe('what it does', () => {
     expect(readAgentScreen(claudeQueued, CLAUDE).activity).toEqual({ kind: 'working', time: '6s' });
     expect(readAgentScreen(claudeDone, CLAUDE).activity).toEqual({
       kind: 'resting',
+      stillRuns: null,
       at: expect.stringMatching(/^\d+:\d\d [AP]M$/),
     });
     expect(readAgentScreen(piWorks, PI).activity).toEqual({ kind: 'working', time: null });
-    expect(readAgentScreen(piFresh, PI).activity).toEqual({ kind: 'resting', at: null });
+    expect(readAgentScreen(piFresh, PI).activity).toEqual({
+      kind: 'resting',
+      at: null,
+      stillRuns: null,
+    });
     expect(readAgentScreen(agyWorks, AGY).activity).toEqual({ kind: 'working', time: null });
-    expect(readAgentScreen(agyRests, AGY).activity).toEqual({ kind: 'resting', at: null });
+    expect(readAgentScreen(agyRests, AGY).activity).toEqual({
+      kind: 'resting',
+      at: null,
+      stillRuns: null,
+    });
   });
 
   it.each([
@@ -208,7 +220,16 @@ describe('what it does', () => {
     ['  Working… (3s)', null],
     ['Loading… (3s)', null],
   ])('rests: %s', (line, at) => {
-    expect(activity(line)).toEqual({ kind: 'resting', at });
+    expect(activity(line)).toEqual({ kind: 'resting', at, stillRuns: null });
+  });
+
+  it.each([
+    [' · done 6:40 PM · 1 monitor still running', '6:40 PM', '1 monitor still running'],
+    [' · 1 background agent still running', null, '1 background agent still running'],
+    [' · done 6:40 PM', '6:40 PM', null],
+    ['', null, null],
+  ])('reads when it was done and what still runs from “%s”', (more, at, stillRuns) => {
+    expect(activity(`✻ Cooked for 1m 3s${more}`)).toEqual({ kind: 'resting', at, stillRuns });
   });
 });
 
@@ -331,6 +352,55 @@ describe('how its answer ends', () => {
     expect(endingOn(`● Shall I?\n\n${DONE}\n\n${menu}`, CLAUDE)).toBeNull();
     expect(endingOn(piWorks, PI)).toBeNull();
     expect(plain('> what is this?', AGY)).toBeNull();
+  });
+});
+
+describe('what it is at', () => {
+  const doing = (screen: string, agent = CLAUDE) => doingOf(readAgentScreen(screen, agent));
+  const waits = (what: string, said = 'All is well.', below = '') =>
+    doing(
+      claude(`● ${said}\n\n✻ Worked for 9s · done 6:40 PM · ${what} still running${below}`, '❯ '),
+    );
+
+  it.each([
+    '1 monitor',
+    '2 background agents',
+    '1 background dynamic workflow',
+    '1 MCP task',
+    '1 shell, 1 monitor',
+  ])('goes on by itself while there is %s', (what) => {
+    expect(waits(what)).toEqual({
+      kind: 'goes-on',
+      at: '6:40 PM',
+      stillRuns: `${what} still running`,
+    });
+  });
+
+  it.each([
+    ['only a shell runs', () => waits('3 shells')],
+    ['it asks something', () => waits('1 monitor', 'Shall I go on?')],
+    [
+      'a later turn was broken off',
+      () => waits('1 monitor', 'Well.', '\n\n❯ go on\n  ⎿  Interrupted'),
+    ],
+  ])('rests when %s', (_, look) => {
+    expect(look().kind).toBe('rests');
+  });
+
+  it('works when something was printed over the box in which pi says so', () => {
+    expect(readAgentScreen(piOverwritten, PI).input).toEqual({ kind: 'covered' });
+    expect(doing(piOverwritten, PI)).toEqual({ kind: 'works', time: null });
+  });
+
+  it('is in a menu wherever there is no box, also when a line above says that it works', () => {
+    expect(doing(`✶ Grooving… (3s)\n${claudePermission}`)).toMatchObject({
+      kind: 'in-menu',
+      menu: { kind: 'permission' },
+    });
+    expect(doing('✶ Grooving… (3s)\n\nWhich?\n  a\n  b\n')).toEqual({
+      kind: 'in-menu',
+      menu: null,
+    });
   });
 });
 
