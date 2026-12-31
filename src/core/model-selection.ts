@@ -1,6 +1,6 @@
 import { type AgentBackendName, type Result, err, ok } from './types.js';
 
-/** Which model an agent run uses. Pi takes both fields; Claude only reads `model`. */
+/** Which model an agent run uses. Pi takes both fields; Claude and agy only read `model`. */
 export type AgentModelSelection = {
   readonly provider?: string;
   readonly model?: string;
@@ -32,11 +32,11 @@ export function makeClaudeModel(raw: string): Result<ClaudeModel, string> {
 /** Claude with an optional pinned model. */
 export type ClaudeTarget = { readonly backend: 'claude'; readonly model?: ClaudeModel };
 
-/**
- * A concrete agent to run a skill on. Only Claude can pin a model per skill: Pi's model is
- * service-wide (RECLAW_PI_MODEL).
- */
-export type AgentTarget = { readonly backend: 'pi' } | ClaudeTarget;
+/** The backends whose model is service-wide: RECLAW_PI_MODEL, RECLAW_AGY_MODEL. */
+export type UnpinnedBackend = Exclude<AgentBackendName, 'claude'>;
+
+/** A concrete agent to run a skill on. Only Claude can pin a model per skill. */
+export type AgentTarget = { readonly backend: UnpinnedBackend } | ClaudeTarget;
 
 /** Why a backend/model pair is not an AgentTarget. */
 export type AgentTargetError =
@@ -87,7 +87,7 @@ export function makeFallbackChain(targets: readonly AgentTarget[]): Result<Fallb
 
 export const NO_FALLBACK = [] as readonly AgentTarget[] as FallbackChain;
 
-/** The per-run model request a target makes (none for Pi). */
+/** The per-run model request a target makes: only Claude targets make one. */
 export function requestedModel(target: AgentTarget): AgentModelSelection | undefined {
   return target.backend === 'claude' && target.model !== undefined
     ? { model: target.model }

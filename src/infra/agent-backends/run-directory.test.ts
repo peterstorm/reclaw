@@ -1,0 +1,290 @@
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { agyBackend } from './agy-backend.js';
+import { resolveStorePath } from './run-directory.js';
+import { runAgent, runAgentStreaming } from './runner.js';
+import type { AgentOptions, FileBackend, SpawnFn } from './types.js';
+
+const HAS_STORE = existsSync('/nix/store');
+const storeDirectory = (): string => {
+  const name = readdirSync('/nix/store').find((entry) =>
+    statSync(join('/nix/store', entry)).isDirectory(),
+  );
+  if (name === undefined) throw new Error('the Nix store has no directory');
+  return join('/nix/store', name);
+};
+
+const stream = (text: string) => new Response(text).body as ReadableStream;
+const lines = (...events: object[]) => events.map((event) => JSON.stringify(event)).join('\n');
+const INIT = { event: 'init', conversation_id: 'c-1' };
+const step = (step_index: number, step_type: string, state: string, text_delta?: string) => ({
+  event: 'step_update',
+  step_update: { step_index, step_type, state, text_delta },
+});
+const result = (more: object = {}) => ({
+  event: 'result',
+  result: { conversation_id: 'c-1', status: 'SUCCESS', ...more },
+});
+const ANSWER = step(1, 'agent_response', 'DONE', 'hi');
+const OUTPUT = lines(INIT, ANSWER, result());
+
+let cwd: string;
+beforeEach(async () => {
+  cwd = await mkdtemp(join(tmpdir(), 'reclaw-run-directory-test-'));
+});
+afterEach(() => rm(cwd, { recursive: true, force: true }));
+
+/** An agy that notes what it was given while its files still exist. */
+function fakeAgy({ stdout = OUTPUT, stderr = '', exitCode = 0 } = {}) {
+  const seen: {
+    argv: readonly string[];
+    path: string | undefined;
+    directory: string;
+    agent: string;
+    settings: string;
+    mode: number;
+    stdin: string;
+  }[] = [];
+  const spawn: SpawnFn = (argv, { env }) => {
+    const directory = argv[argv.indexOf('--add-dir') + 1] ?? '';
+    const run = {
+      argv,
+      path: env?.PATH,
+      directory,
+      agent: readFileSync(join(directory, '.agents/plugins/reclaw/agents/reclaw.md'), 'utf8'),
+      settings: readFileSync(join(directory, 'settings.json'), 'utf8'),
+      mode: statSync(join(directory, 'settings.json')).mode & 0o777,
+      stdin: '',
+    };
+    seen.push(run);
+    return {
+      stdin: {
+        write: (data) => {
+          run.stdin += typeof data === 'string' ? data : new TextDecoder().decode(data);
+          return 0;
+        },
+        end: () => {},
+        flush: () => {},
+      },
+      stdout: stream(stdout),
+      stderr: stream(stderr),
+      exited: Promise.resolve(exitCode),
+      kill: () => {},
+    };
+  };
+  const options: AgentOptions = {
+    prompt: 'the prompt',
+    cwd,
+    allowedTools: ['Read'],
+    timeoutMs: 1000,
+    _spawn: spawn,
+  };
+  return { seen, options };
+}
+
+const RUNNERS = [
+  ['runAgent', runAgent],
+  [
+    'runAgentStreaming',
+    (...[backend, options]: Parameters<typeof runAgent>) =>
+      runAgentStreaming(backend, options, () => {}),
+  ],
+] as const;
+
+describe.each(RUNNERS)('%s with a backend that needs files', (_, run) => {
+  it('writes them privately for the run, and removes them after it', async () => {
+    await writeFile(join(cwd, 'CLAUDE.md'), 'Workspace rules.');
+    const { seen, options } = fakeAgy();
+    expect(await run(agyBackend, options)).toMatchObject({
+      ok: true,
+      output: 'hi',
+      sessionId: 'c-1',
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.agent).toContain('Workspace rules.');
+    expect(seen[0]?.mode).toBe(0o600);
+    expect(JSON.parse(seen[0]?.stdin ?? '').message.content).toBe('the prompt');
+    expect(existsSync(seen[0]?.directory ?? '')).toBe(false);
+  });
+
+  it("removes them after a failed run, and reports agy's error rather than its stderr", async () => {
+    const error = 'conversation "c-0" not found';
+    const { seen, options } = fakeAgy({
+      stdout: JSON.stringify({ event: 'result', result: { status: 'ERROR', error } }),
+      stderr: 'AGY_ERROR: {"trace":"429429"}',
+      exitCode: 1,
+    });
+    expect(await run(agyBackend, options)).toMatchObject({
+      ok: false,
+      failure: { kind: 'session-invalid', detail: error },
+    });
+    expect(existsSync(seen[0]?.directory ?? '')).toBe(false);
+  });
+
+  it('keeps the answer when the files cannot be removed', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { seen, options } = fakeAgy();
+    const spawn: SpawnFn = (...args) => {
+      const proc = options._spawn?.(...args);
+      if (proc === undefined) throw new Error('no fake agy');
+      const locked = join(seen[0]?.directory ?? '', 'locked');
+      mkdirSync(locked);
+      writeFileSync(join(locked, 'file'), '');
+      chmodSync(locked, 0o500);
+      return proc;
+    };
+    const result = await run(agyBackend, { ...options, _spawn: spawn });
+    const directory = seen[0]?.directory ?? '';
+    chmodSync(join(directory, 'locked'), 0o700);
+    await rm(directory, { recursive: true });
+    expect(result).toMatchObject({ ok: true, output: 'hi' });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining(directory));
+    logged.mockRestore();
+  });
+
+  it('passes on the system prompt, model, session and skills', async () => {
+    const { seen, options } = fakeAgy();
+    await run(agyBackend, {
+      ...options,
+      allowedTools: ['Skill'],
+      appendSystemPrompt: 'Persona.',
+      modelSelection: { model: 'gemini-helium-high' },
+      resumeSessionId: 'c-0',
+      skillDirectories: ['/skills/vault'],
+    });
+    const argv = seen[0]?.argv ?? [];
+    expect(argv[argv.indexOf('--model') + 1]).toBe('gemini-helium-high');
+    expect(argv[argv.indexOf('--conversation') + 1]).toBe('c-0');
+    expect(seen[0]?.agent).toContain('Persona.');
+    expect(seen[0]?.agent).toContain('skills: ["/skills/vault"]');
+  });
+
+  it('takes a run out of the command sandbox only when it asks for the host', async () => {
+    const { seen, options } = fakeAgy();
+    const withCommands: AgentOptions = { ...options, allowedTools: ['Bash'] };
+    await run(agyBackend, withCommands);
+    await run(agyBackend, { ...withCommands, hostAccess: true });
+    expect(seen.map(({ settings }) => JSON.parse(settings).enableTerminalSandbox)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it.runIf(HAS_STORE)('gives it a PATH that works where /run is hidden', async () => {
+    const target = storeDirectory();
+    await symlink(target, join(cwd, 'bin'));
+    vi.stubEnv('PATH', join(cwd, 'bin'));
+    const { seen, options } = fakeAgy();
+    await run(agyBackend, options);
+    vi.unstubAllEnvs();
+    expect(seen[0]?.path).toBe(target);
+  });
+
+  it.each([
+    ['ends at a tool call', [INIT, ANSWER, step(2, 'tool', 'DONE'), result()], 'protocol'],
+    ['is cut off before the result', [INIT, ANSWER], 'protocol'],
+    [
+      'is refused what it needs',
+      [INIT, ANSWER, step(2, 'tool', 'ERROR'), result({ denied_actions: [{ action: 'command' }] })],
+      'configuration',
+    ],
+  ])('fails a run that %s, instead of delivering its narration', async (_, events, kind) => {
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { options } = fakeAgy({ stdout: lines(...events) });
+    expect(await run(agyBackend, options)).toMatchObject({
+      ok: false,
+      failure: { kind, backend: 'agy' },
+    });
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it('delivers an answer given despite a refusal, and logs what was refused', async () => {
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const denied = result({ denied_actions: [{ action: 'command' }] });
+    const { options } = fakeAgy({ stdout: lines(INIT, ANSWER, denied) });
+    expect(await run(agyBackend, options)).toMatchObject({ ok: true, output: 'hi' });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('refused: command'));
+    logged.mockRestore();
+  });
+
+  it('reports what agy wrote to stderr when it died without a result', async () => {
+    const { options } = fakeAgy({ stdout: lines(INIT), stderr: 'panic: no space', exitCode: 2 });
+    expect(await run(agyBackend, options)).toMatchObject({
+      ok: false,
+      failure: { detail: expect.stringContaining('panic: no space') },
+    });
+  });
+
+  it.each([
+    ['ENOSPC', 'spawn'],
+    ['EMFILE', 'spawn'],
+    ['EACCES', 'configuration'],
+  ])('calls %s while preparing the files a %s failure', async (code, kind) => {
+    const { seen, options } = fakeAgy();
+    const failing: FileBackend = {
+      ...agyBackend,
+      planLaunch: () => {
+        throw Object.assign(new Error(`${code}: write`), { code });
+      },
+    };
+    expect(await run(failing, options)).toMatchObject({
+      ok: false,
+      failure: { kind, backend: 'agy', detail: expect.stringContaining(code) },
+    });
+    expect(seen).toEqual([]);
+  });
+
+  it('leaves nothing behind when only some of the files could be written', async () => {
+    let directory = '';
+    const colliding: FileBackend = {
+      ...agyBackend,
+      planLaunch: ({ runDirectory }) => {
+        directory = runDirectory;
+        // `a` is a file by the time `a/b` needs it to be a directory.
+        return { argv: ['agy'], stdin: '', files: { a: 'the prompt', 'a/b': '' } };
+      },
+    };
+    const { seen, options } = fakeAgy();
+    expect(await run(colliding, options)).toMatchObject({
+      ok: false,
+      failure: { kind: 'configuration' },
+    });
+    expect(directory).not.toBe('');
+    expect(existsSync(directory)).toBe(false);
+    expect(seen).toEqual([]);
+  });
+
+  it('starts nothing when a context file cannot be read', async () => {
+    await mkdir(join(cwd, 'CLAUDE.md'));
+    const { seen, options } = fakeAgy();
+    expect(await run(agyBackend, options)).toMatchObject({
+      ok: false,
+      failure: { kind: 'configuration', backend: 'agy' },
+    });
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('resolveStorePath', () => {
+  it('leaves entries outside the store, and missing ones, as they are', async () => {
+    expect(await resolveStorePath(`${cwd}:/no/such/directory`)).toBe(`${cwd}:/no/such/directory`);
+  });
+
+  it.runIf(HAS_STORE)('replaces a link into the store by its target, once', async () => {
+    const target = storeDirectory();
+    await symlink(target, join(cwd, 'bin'));
+    expect(await resolveStorePath(`${join(cwd, 'bin')}:${target}:${cwd}`)).toBe(`${target}:${cwd}`);
+  });
+});

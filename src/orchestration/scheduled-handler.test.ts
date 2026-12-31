@@ -277,6 +277,45 @@ describe('handleScheduledJob', () => {
       config: makeConfig(),
     });
     expect(runAgent.mock.calls[0]?.[0]).not.toHaveProperty('sandbox');
+    expect(runAgent.mock.calls[0]?.[0]).not.toHaveProperty('hostAccess');
+  });
+
+  it('delivers a run whose session id is unusable, and logs that replies cannot resume it', async () => {
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: '', durationMs: 1 });
+    const result = await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry(),
+      config: makeConfig(),
+      completionMode: 'durable',
+    });
+    expect(result).toMatchObject({ kind: 'completed', response: 'Done', session: null });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('cannot resume'));
+    logged.mockRestore();
+  });
+
+  it('gives a skill that needs the host its access on every target', async () => {
+    const skill = makeSkillConfig({
+      permissionProfile: 'scheduled',
+      hostAccess: true,
+      fallback: fallbackChain({ backend: 'agy' }),
+    });
+    const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
+    runAgent.mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: 'provider-unavailable', backend: 'claude', detail: 'down' },
+    });
+    await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry([skill]),
+      config: makeConfig(),
+    });
+    expect(runAgent.mock.calls.map(([options]) => [options.backend, options.hostAccess])).toEqual([
+      ['claude', true],
+      ['agy', true],
+    ]);
   });
 
   it('interpolates date and dayOfWeek into the prompt, and sends the personality as the system prompt', async () => {

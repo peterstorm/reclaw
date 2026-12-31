@@ -48,6 +48,18 @@ describe('classifyAgentDiagnostic', () => {
       "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings",
       'provider-billing',
     ],
+    // agy 1.6.1.
+    [
+      'invalid model selection (--model "gemini-nope" --effort ""): model gemini-nope is not recognized as a known model or custom model in settings',
+      'model-unavailable',
+    ],
+    ['conversation "8318a530-0bf1-49cb-9044-694c58897ca0" not found', 'session-invalid'],
+    ["authentication required. Run 'agy' to log in", 'provider-authentication'],
+    ['RESOURCE_EXHAUSTED: try again later', 'provider-rate-limited'],
+    ['Model quota reached', 'provider-quota-exhausted'],
+    ['You have exhausted your capacity on this model.', 'provider-quota-exhausted'],
+    ['NON_RETRYABLE_QUOTA_EXCEEDED', 'provider-quota-exhausted'],
+    ['ERROR_REASON_QUOTA_EXHAUSTED', 'provider-quota-exhausted'],
     ['Connection error.', 'provider-unavailable'],
     ['Request timed out.', 'provider-unavailable'],
     [

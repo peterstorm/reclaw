@@ -16,6 +16,9 @@
 // most. `unknown` (the probe itself could not run) must never render as healthy,
 // and `repaired` must never render as an alert-worthy fault. See ProbeOutcome.
 
+import { z } from 'zod';
+import type { AgentBackendName } from './types.js';
+
 // ─── Time helpers ─────────────────────────────────────────────────────────────
 
 export const MS_PER_HOUR = 60 * 60 * 1000;
@@ -38,13 +41,14 @@ export function formatDuration(ms: number): string {
 
 // ─── Probe outcomes ───────────────────────────────────────────────────────────
 
-type CredentialId = 'notebooklm' | 'garmin' | 'agent-claude' | 'agent-pi';
+type CredentialId = 'notebooklm' | 'garmin' | `agent-${AgentBackendName}`;
 
 const CREDENTIAL_LABELS: Record<CredentialId, string> = {
   notebooklm: 'NotebookLM',
   garmin: 'Garmin Connect',
   'agent-claude': 'Claude OAuth (agent backend)',
   'agent-pi': 'Pi provider token (agent backend)',
+  'agent-agy': 'Antigravity login (agent backend)',
 };
 
 /**
@@ -512,6 +516,7 @@ export function parseClaudeCredentials(content: string): OAuthExpiry | null {
   try {
     parsed = JSON.parse(content);
   } catch {
+    // unread-failure: null makes the caller report the store as `unknown`.
     return null;
   }
   if (parsed === null || typeof parsed !== 'object') return null;
@@ -600,6 +605,52 @@ export function classifyApiKeyProbe(input: {
     remedy:
       'check that the inference server at the provider baseUrl is up (see ~/.pi/agent/models.json)',
   };
+}
+
+/** What `agy usage --json` did: printed its report, or failed with a message. */
+export type AgyUsageRun =
+  | { readonly kind: 'printed'; readonly stdout: string }
+  | { readonly kind: 'failed'; readonly error: string };
+
+const AgyUsageSchema = z.object({ status: z.string(), error: z.string().optional() });
+
+/** How much of an output that is no report is quoted. */
+const QUOTED_OUTPUT_MAX = 200;
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // unread-failure: not JSON, so the schema refuses it and the probe reports `unknown`.
+    return undefined;
+  }
+}
+
+/** What went wrong with `agy usage`, or null when it printed its report. */
+function agyUsageFault(run: AgyUsageRun): string | null {
+  if (run.kind === 'failed') return `failed: ${run.error}`;
+  const report = AgyUsageSchema.safeParse(parseJson(run.stdout));
+  if (!report.success) {
+    return `printed no report: ${run.stdout.trim().slice(0, QUOTED_OUTPUT_MAX) || '(nothing)'}`;
+  }
+  const { status, error } = report.data;
+  return status === 'SUCCESS' ? null : `ended with status ${status}: ${error ?? 'no error named'}`;
+}
+
+/**
+ * Asking for the quota uses the login and renews it, and costs no quota. Only agy's own words for
+ * a missing login make it `broken`: a network fault says nothing about the login.
+ */
+export function classifyAgyUsage(run: AgyUsageRun): ProbeOutcome {
+  const fault = agyUsageFault(run);
+  if (fault === null) return { kind: 'healthy', detail: 'agy is signed in' };
+  return /sign in|signed in|authentication (?:failed|required)/i.test(fault)
+    ? {
+        kind: 'broken',
+        detail: 'agy is not signed in',
+        remedy: 'run `agy login --no-browser` on the homelab, over SSH',
+      }
+    : { kind: 'unknown', detail: `\`agy usage\` ${fault}` };
 }
 
 // ─── Report rendering ─────────────────────────────────────────────────────────

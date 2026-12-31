@@ -8,7 +8,7 @@ import type {
   JobId,
   Result,
 } from './types.js';
-import { assertNever, err, makeAgentSessionId, ok } from './types.js';
+import { AGENT_BACKEND_NAMES, assertNever, err, makeAgentSessionId, ok } from './types.js';
 
 /** Durable identity of one expensive source-job execution. */
 export type ActivityId = string & { readonly __brand: 'ActivityId' };
@@ -357,7 +357,7 @@ const revisionSchema = z
   .int()
   .nonnegative()
   .transform((value) => value as ConversationRevision);
-const backendSchema = z.enum(['claude', 'pi']);
+const backendSchema = z.enum(AGENT_BACKEND_NAMES);
 
 const deliverySchema = z.union([
   z

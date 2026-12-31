@@ -9,10 +9,10 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentFailure } from '../core/agent-failure.js';
 import { type LoginError, claudeAccessToken, piAuthFile } from '../core/agent-login.js';
-import { type SandboxMount, sandboxArgv } from '../core/agent-sandbox.js';
+import { type SandboxMount, runsSandboxed, sandboxArgv } from '../core/agent-sandbox.js';
 import { errorMessage } from '../core/error-message.js';
 import type { FileGrant } from '../core/file-grants.js';
-import { type Result, err, ok } from '../core/types.js';
+import { type AgentBackendName, type Result, assertNever, err, ok } from '../core/types.js';
 import { startEgressProxy } from './egress-proxy.js';
 
 /** Reclaw's checkout: skills run its scripts. Named one by one, since the root holds credentials.json. */
@@ -22,8 +22,8 @@ const APP_PATHS = ['scripts', 'src', 'node_modules', 'package.json', 'tsconfig.j
 const PI_WEB_SEARCH = '.pi/agent/skills/web-search';
 
 export type SandboxRequest = {
-  /** An AgentBackend's name; one with no known login is refused. */
-  readonly backend: string;
+  /** One that cannot run in this sandbox is refused. */
+  readonly backend: AgentBackendName;
   /** Pi's provider: only its login enters the sandbox. */
   readonly provider: string | undefined;
   readonly grants: readonly FileGrant[];
@@ -60,7 +60,7 @@ async function readJson(path: string): Promise<unknown> {
     const raw: unknown = JSON.parse(await readFile(path, 'utf8'));
     return raw;
   } catch {
-    // Absent or broken: the login parser reports it by name.
+    // unread-failure: absent or broken, the login parser reports it by name.
     return undefined;
   }
 }
@@ -87,8 +87,10 @@ async function readLogin(
         ? ok({ env: {}, files: { '.pi/agent/auth.json': JSON.stringify(auth.value) } })
         : auth;
     }
+    case 'agy':
+      return err({ kind: 'unusable', detail: 'agy has no login for a sandbox it cannot run in' });
     default:
-      return err({ kind: 'unusable', detail: `no sandbox login for backend "${request.backend}"` });
+      return assertNever(request.backend);
   }
 }
 
@@ -147,9 +149,9 @@ async function resolveMounts(request: SandboxRequest, home: string): Promise<San
 
 /** PATH entries that resolve into the Nix store; the sandbox has no others. */
 async function storePath(path: string): Promise<string> {
-  const resolved = await Promise.all(
-    path.split(':').map((entry) => realpath(entry).catch(() => '')),
-  );
+  // unread-failure: an entry that does not exist holds no tool, and the filter drops it.
+  const resolve = (entry: string) => realpath(entry).catch(() => '');
+  const resolved = await Promise.all(path.split(':').map(resolve));
   return [...new Set(resolved.filter((entry) => entry.startsWith('/nix/store/')))].join(':');
 }
 
@@ -168,6 +170,12 @@ export async function openSandbox(
   request: SandboxRequest,
   host: SandboxHost = HOST,
 ): Promise<Result<OpenSandbox, AgentFailure>> {
+  // The skill parser refuses a skill that names such a backend; AGENT_BACKEND can still choose one.
+  // `configuration` sends the run to its next fallback.
+  if (!runsSandboxed(request.backend)) {
+    const detail = `web-reader skills cannot run on ${request.backend}`;
+    return err({ kind: 'configuration', backend: request.backend, detail });
+  }
   const login = await obtainLogin(request, host);
   if (!login.ok)
     return err({ kind: 'provider-authentication', backend: request.backend, detail: login.error });

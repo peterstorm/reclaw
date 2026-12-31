@@ -4,6 +4,7 @@ import { fallbackChain } from './__fixtures__/fallback-chain.js';
 import type { AgentFailure } from './agent-failure.js';
 import {
   type FailureScope,
+  backendsInUse,
   chatFallbackNotice,
   describeChatFallback,
   failureScope,
@@ -133,15 +134,40 @@ describe('primaryTarget', () => {
   });
 });
 
+const skill = (id: string, fields: string, body = 'promptTemplate: x') => {
+  const parsed = parseSkillConfig(
+    `name: x\n${body}\npermissionProfile: scheduled\n${fields}`,
+    `${id}.yaml`,
+  );
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+};
+
+describe('backendsInUse', () => {
+  it("is the service's backend, and all that skills run on or fall back to", () => {
+    const sorted = (...args: Parameters<typeof backendsInUse>) =>
+      [...backendsInUse(...args)].sort();
+    expect(sorted('agy', [])).toEqual(['agy']);
+    expect(sorted('pi', [skill('follows', '')])).toEqual(['pi']);
+    expect(sorted('pi', [skill('pinned', 'backend: agy')])).toEqual(['agy', 'pi']);
+    expect(sorted('pi', [skill('falls-back', 'fallback: [{ backend: claude }, agy]')])).toEqual([
+      'agy',
+      'claude',
+      'pi',
+    ]);
+  });
+
+  it('takes claude for an AGENT_BACKEND that is unset or unknown', () => {
+    expect([...backendsInUse(undefined, [])]).toEqual(['claude']);
+    expect([...backendsInUse('gemini', [])]).toEqual(['claude']);
+  });
+
+  it('counts no backend for a script skill, which runs in-process', () => {
+    expect([...backendsInUse('pi', [skill('job', '', 'script: job.ts')])]).toEqual(['pi']);
+  });
+});
+
 describe('skillsWithInertFallback', () => {
-  const skill = (id: string, fields: string) => {
-    const parsed = parseSkillConfig(
-      `name: x\npromptTemplate: x\npermissionProfile: scheduled\n${fields}`,
-      `${id}.yaml`,
-    );
-    if (!parsed.ok) throw new Error(parsed.error);
-    return parsed.value;
-  };
   const skills = [
     skill('sonnet-only', 'fallback: { backend: claude, model: sonnet }'),
     skill('both', 'fallback: [{ backend: claude, model: sonnet }, pi]'),

@@ -22,7 +22,7 @@
  *                 20:00 daily, so the cached token expiring is not news. Whether
  *                 GARMIN_EMAIL/GARMIN_PASSWORD still work is news, and that is
  *                 only learnable by attempting the login.
- *   agent token — probe only, no repair: re-authenticating either backend needs
+ *   agent token — probe only, no repair: re-authenticating any backend needs
  *                 an interactive login, so the useful thing is advance warning.
  *
  * Only backends that can actually take reclaw down are probed: the one named by
@@ -40,13 +40,13 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { format as formatLog, promisify } from 'node:util';
 import type { GarminConnect } from '@gooin/garmin-connect';
-import { primaryTarget } from '../src/core/backend-fallback.js';
+import { backendsInUse } from '../src/core/backend-fallback.js';
 import {
   type CredentialCheck,
   type CredentialsFile,
@@ -64,13 +64,17 @@ import {
   resolveNotebookLMSource,
   resolvePiProviderAuth,
 } from '../src/core/credential-health.js';
-import { parseSkillConfig } from '../src/core/skill-config.js';
+import { errorMessage } from '../src/core/error-message.js';
+import { AGENT_BACKEND_NAMES, type AgentBackendName } from '../src/core/types.js';
 import {
   type CallResult,
   type CheckContext,
   type NotebookLMPorts,
+  checkAgyLogin,
   checkGarmin,
   checkNotebookLM,
+  readSkills,
+  subprocessFailure,
 } from './credential-checks.js';
 
 const execFileAsync = promisify(execFile);
@@ -124,6 +128,7 @@ function readState(): State {
     };
     return { notebooklm: readOne('notebooklm'), garmin: readOne('garmin') };
   } catch {
+    // unread-failure: a missing or damaged state file means no repair was attempted.
     return EMPTY_STATE;
   }
 }
@@ -139,27 +144,6 @@ function writeState(state: State): void {
 }
 
 // ─── Small helpers ────────────────────────────────────────────────────────────
-
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
-
-/** Last few lines of a subprocess log, clipped — enough to diagnose, short enough for Telegram. */
-function tail(text: string, lines = 3, maxChars = 300): string {
-  const trimmed = text
-    .split('\n')
-    .filter((l) => l.trim() !== '')
-    .slice(-lines)
-    .join(' | ');
-  return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}…` : trimmed;
-}
-
-/** Why a failed execFile failed: the tail of its stderr when it wrote any, else the error itself. */
-function subprocessFailure(e: unknown): string {
-  const stderr =
-    typeof (e as { stderr?: unknown }).stderr === 'string' ? (e as { stderr: string }).stderr : '';
-  return stderr !== '' ? tail(stderr) : errorMessage(e);
-}
 
 /**
  * Retry a flaky remote call before believing its failure. Mirrors the retry
@@ -183,6 +167,7 @@ function readCredentialsFile(path: string): CredentialsFile | null {
   try {
     return { content: readFileSync(path, 'utf8'), mtimeMs: statSync(path).mtimeMs };
   } catch {
+    // unread-failure: without a file the source is `absent`, which the report names.
     return null;
   }
 }
@@ -309,37 +294,6 @@ async function probeGarmin(context: CheckContext): Promise<CredentialCheck> {
 
 // ─── Agent backends ───────────────────────────────────────────────────────────
 
-type Backend = 'claude' | 'pi';
-
-/**
- * Which backends reclaw relies on: the configured default plus every backend a
- * skill runs on or falls back to — a fallback whose login has expired is only
- * discovered in the outage it was meant for. Probing only these keeps the report
- * free of warnings about a backend nothing uses, without a hand-maintained list
- * that would silently go stale the next time AGENT_BACKEND flips.
- */
-function backendsInUse(): ReadonlySet<Backend> {
-  // Mirrors config.ts: the env var is an enum with a 'claude' default, so any
-  // value other than 'pi' resolves to claude.
-  const serviceBackend: Backend = process.env.AGENT_BACKEND === 'pi' ? 'pi' : 'claude';
-  const backends = new Set<Backend>([serviceBackend]);
-
-  const skillsDir = process.env.SKILLS_DIR ?? join(REPO_ROOT, 'workspace', 'skills');
-  try {
-    for (const entry of readdirSync(skillsDir)) {
-      if (!entry.endsWith('.yaml') && !entry.endsWith('.yml')) continue;
-      const skill = parseSkillConfig(readFileSync(join(skillsDir, entry), 'utf8'), entry);
-      // A malformed skill file is the skill loader's problem to report, not ours.
-      if (!skill.ok || 'script' in skill.value) continue;
-      backends.add(primaryTarget(skill.value, serviceBackend).backend);
-      for (const target of skill.value.fallback ?? []) backends.add(target.backend);
-    }
-  } catch {
-    // No skills dir: fall back to the configured backend alone.
-  }
-  return backends;
-}
-
 function probeClaudeToken(nowMs: number): Probe {
   const path = join(homedir(), '.claude', '.credentials.json');
   const remedy = 'run `claude /login` on the homelab, then restart reclaw';
@@ -386,6 +340,7 @@ function piTarget(): { provider: string; model: string } | null {
     if (typeof p === 'string' && typeof m === 'string') return { provider: p, model: m };
     return null;
   } catch {
+    // unread-failure: without settings there is no target, and the probe reports `unknown`.
     return null;
   }
 }
@@ -405,6 +360,7 @@ function piProviderEntry(provider: string): unknown {
     if (providers === null || typeof providers !== 'object') return null;
     return (providers as Record<string, unknown>)[provider] ?? null;
   } catch {
+    // unread-failure: without the store the provider is probed as an OAuth one.
     return null;
   }
 }
@@ -544,6 +500,14 @@ async function probePiBearerToken(target: PiTarget): Promise<Probe> {
   }
 }
 
+/** How each backend's login is probed. */
+const AGENT_PROBES: Readonly<Record<AgentBackendName, (nowMs: number) => Probe | Promise<Probe>>> =
+  {
+    claude: probeClaudeToken,
+    pi: probePiToken,
+    agy: () => checkAgyLogin(execFileAsync, process.env),
+  };
+
 // ─── Entry point ──────────────────────────────────────────────────────────────
 
 /**
@@ -578,10 +542,13 @@ async function main(): Promise<void> {
   const notebooklm = await checkNotebookLM(notebookLMPorts, context(state.notebooklm));
   const garmin = await probeGarmin(context(state.garmin));
 
-  const backends = backendsInUse();
+  // Probing only the backends in use keeps the report free of warnings about one nothing uses.
+  const skillsDir = process.env.SKILLS_DIR ?? join(REPO_ROOT, 'workspace', 'skills');
+  const backends = backendsInUse(process.env.AGENT_BACKEND, readSkills(skillsDir));
   const agentProbes: Probe[] = [];
-  if (backends.has('claude')) agentProbes.push(probeClaudeToken(nowMs));
-  if (backends.has('pi')) agentProbes.push(await probePiToken());
+  for (const name of AGENT_BACKEND_NAMES) {
+    if (backends.has(name)) agentProbes.push(await AGENT_PROBES[name](nowMs));
+  }
 
   writeState({
     notebooklm: {

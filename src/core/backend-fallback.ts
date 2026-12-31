@@ -6,7 +6,12 @@ import {
   describeTarget,
   sameTarget,
 } from './model-selection.js';
-import type { AgentBackendName, SkillAgent, SkillConfig } from './types.js';
+import {
+  AGENT_BACKEND_NAMES,
+  type AgentBackendName,
+  type SkillAgent,
+  type SkillConfig,
+} from './types.js';
 
 /**
  * How far a failure reaches:
@@ -78,6 +83,24 @@ export function primaryTarget(skill: SkillAgent, serviceBackend: AgentBackendNam
   return skill.model === undefined
     ? { backend: 'claude' }
     : { backend: 'claude', model: skill.model };
+}
+
+/**
+ * Which backends reclaw relies on: the service's own plus every one a skill runs on or falls back
+ * to. A fallback whose login has expired is otherwise only discovered in the outage it was meant
+ * for. `configured` is AGENT_BACKEND as it is in the environment: unset means claude, as in
+ * config.ts, and any other value stops the service itself.
+ */
+export function backendsInUse(
+  configured: string | undefined,
+  skills: Iterable<SkillConfig>,
+): ReadonlySet<AgentBackendName> {
+  const serviceBackend = AGENT_BACKEND_NAMES.find((name) => name === configured) ?? 'claude';
+  const ofSkills = [...skills]
+    .filter((skill) => !('script' in skill))
+    .flatMap((skill) => [primaryTarget(skill, serviceBackend), ...(skill.fallback ?? [])])
+    .map((target) => target.backend);
+  return new Set([serviceBackend, ...ofSkills]);
 }
 
 /** Whether some fallback is on another backend, so an outage of `primary` can be answered. */

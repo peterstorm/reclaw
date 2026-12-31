@@ -92,7 +92,8 @@ Defined in `personality.md`. Edit if the user asks to change assistant behavior.
   - `~/.dotfiles/claude/project/meta/rules/architecture.md`
   - `~/.dotfiles/claude/project/typescript/rules/typescript-patterns.md`
 - **Before interacting with external APIs** (Garmin, GitHub, etc.), check the relevant vault docs under `~/dev/notes/remotevault/reclaw/` for known gotchas, confirmed mappings, and JSON structure. Don't re-derive what's already documented.
-- **Web search exists — research, don't answer from memory.** On the Claude backend use the built-in WebSearch/WebFetch tools; on Pi use the `web-search` skill (`~/.pi/agent/skills/web-search/`: `search.sh "query"`, `fetch.sh URL`). Never say you have no search tool without checking. For recommendations, "what's best/rated", prices or current facts, search and cite sources.
+- **Web search exists — research, don't answer from memory.** On the Claude backend use the built-in WebSearch/WebFetch tools; on Pi use the `web-search` skill (`~/.pi/agent/skills/web-search/`: `search.sh "query"`, `fetch.sh URL`); on agy use the search_web tool, and `curl` to read a page. Never say you have no search tool without checking. For recommendations, "what's best/rated", prices or current facts, search and cite sources.
+- **Memory on agy.** agy has no `/recall`, `/remember` or `/forget`. Run the same commands from the shell: `bun ~/dev/claude-plugins/cortex/engine/src/cli.ts recall "$PWD" "query" --limit=5`, `… remember "$PWD" "content" --type=decision --tags=a,b`, `… forget "$PWD" "id or query"`. Claude and Pi have the commands themselves.
 
 # Startup Checklist
 1. Cortex memory surface is injected via hooks — check for recent context.

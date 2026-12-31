@@ -36,12 +36,16 @@ function streamThenHang(lines: readonly string[]): { spawn: SpawnFn; kills: () =
 }
 
 const backend: AgentBackend = {
-  name: 'mock',
+  name: 'claude',
+  startsFrom: 'argv',
   buildArgs: () => ['mock-cli'],
   cleanEnv: (env) => env,
   parseResult: () => ({ text: null, sessionId: null }),
-  extractStreamDelta: (line) =>
-    line.startsWith('TEXT:') ? { type: 'text', text: line.slice(5) } : null,
+  extractStreamDelta: (line) => {
+    if (line === 'BLOCK') return { type: 'block_start', blockType: 'text' };
+    if (line === 'DISCARD') return { type: 'discard_text' };
+    return line.startsWith('TEXT:') ? { type: 'text', text: line.slice(5) } : null;
+  },
   extractSessionId: (line) => (line.startsWith('SESSION:') ? line.slice(8) : null),
 };
 
@@ -67,6 +71,20 @@ describe('runAgentStreaming with a stop signal', () => {
 
     expect(run.kills()).toBe(1);
     expect(result).toMatchObject({ ok: true, output: 'half an answer', sessionId: 's-1' });
+  });
+
+  it('leaves out the text the model gave up, and only that', async () => {
+    const run = streamThenHang(['TEXT:Kept. ', 'BLOCK', 'TEXT:given up', 'DISCARD', 'TEXT:Again.']);
+    const stop = new AbortController();
+    const chunks: StreamChunk[] = [];
+
+    const result = await runAgentStreaming(backend, options(run.spawn, stop.signal), (chunk) => {
+      chunks.push(chunk);
+      if (chunks.length === 5) stop.abort();
+    });
+
+    expect(result).toMatchObject({ ok: true, output: 'Kept. Again.' });
+    expect(chunks.at(-1)).toEqual({ phase: 'text', text: 'Again.' });
   });
 
   it('does not spawn at all when already stopped', async () => {

@@ -68,6 +68,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
 };
@@ -1107,6 +1108,27 @@ describe('bootstrap', () => {
       await runScheduledAgent(piConfig, { backend: 'claude' });
 
       expect(runAgentMock).toHaveBeenCalledOnce();
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
+      expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
+    });
+
+    it('gives agy its model and skills, and no other backend its model', async () => {
+      const config: AppConfig = {
+        ...mockConfig,
+        agentBackend: 'agy',
+        agyModel: 'gemini-helium-high',
+        agySkills: ['/skills/vault'],
+      };
+      await runScheduledAgent(config);
+      expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'agy' });
+      expect(runAgentMock.mock.calls[0]?.[1]).toMatchObject({
+        modelSelection: { model: 'gemini-helium-high' },
+        skillDirectories: ['/skills/vault'],
+      });
+
+      runAgentMock.mockClear();
+      handleScheduledJobMock.mockClear();
+      await runScheduledAgent(config, { backend: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
     });

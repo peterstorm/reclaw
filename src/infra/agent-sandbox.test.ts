@@ -2,6 +2,7 @@
 // socat and a Nix store. Elsewhere the attack tests are skipped, and a web-reader run fails.
 
 import { execFile, spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,8 +15,28 @@ const canSandbox = ['bwrap', 'socat'].every(
   (tool) => spawnSync(tool, ['--version']).error === undefined,
 );
 
+/**
+ * Whether this checkout holds its packages itself. Loom's Change Gate tests in a copy whose packages
+ * are links to the main checkout, and the sandbox hides that, as it should.
+ */
+const NODE_MODULES = join(import.meta.dirname, '../../node_modules');
+const ownsPackages = realpathSync(join(NODE_MODULES, 'zod')).startsWith(realpathSync(NODE_MODULES));
+
 const NOW = Date.parse('2026-12-22T12:00:00Z');
 const HOUR = 3_600_000;
+
+describe('openSandbox for agy', () => {
+  it('refuses: the run goes to its next fallback', async () => {
+    const opened = await openSandbox({
+      backend: 'agy',
+      provider: undefined,
+      grants: [],
+      env: {},
+      renewLogin: async () => {},
+    });
+    expect(opened).toMatchObject({ ok: false, error: { kind: 'configuration', backend: 'agy' } });
+  });
+});
 
 describe('openSandbox', () => {
   let home: string;
@@ -152,11 +173,15 @@ describe('openSandbox', () => {
       expect(output).not.toContain('refresh-token');
     });
 
-    it('can run a Reclaw script but not read the credentials beside it', async () => {
+    it.runIf(ownsPackages)('can run a Reclaw script', async () => {
       const root = join(import.meta.dirname, '../..');
-      const output = await inside(
-        `ls ${root}; bun ${root}/scripts/roadmap-relate.ts 2>&1; touch ${root}/scripts/x`,
-      );
+      const output = await inside(`bun ${root}/scripts/roadmap-relate.ts 2>&1`);
+      expect(output).toContain('usage: roadmap-relate.ts');
+    });
+
+    it('has the code of Reclaw, read-only, but not the credentials beside it', async () => {
+      const root = join(import.meta.dirname, '../..');
+      const output = await inside(`ls ${root}; touch ${root}/scripts/x`);
       expect(output.split('\n').slice(0, 5).sort()).toEqual([
         'node_modules',
         'package.json',
@@ -164,7 +189,6 @@ describe('openSandbox', () => {
         'src',
         'tsconfig.json',
       ]);
-      expect(output).toContain('usage: roadmap-relate.ts');
       expect(output).toContain('Read-only file system');
     });
 
@@ -187,8 +211,7 @@ describe('openSandbox', () => {
     ['a login that does not renew', { backend: 'claude' }, 'did not renew'],
     ['Pi without a named provider', { backend: 'pi' }, 'RECLAW_PI_PROVIDER'],
     ['Pi with no login for its provider', { backend: 'pi', provider: 'x' }, 'no usable "x" login'],
-    ['a backend it has no login for', { backend: 'other' }, 'no sandbox login'],
-  ])('fails the run for %s', async (_, over, detail) => {
+  ] as const)('fails the run for %s', async (_, over, detail) => {
     await claudeLogin(NOW);
     expect(await attempt(over)).toMatchObject({
       ok: false,

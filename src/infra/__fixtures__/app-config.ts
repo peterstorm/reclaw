@@ -17,6 +17,7 @@ export const makeAppConfig = (overrides: Partial<AppConfig> = {}): AppConfig => 
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude',
+  agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' },
   ...overrides,

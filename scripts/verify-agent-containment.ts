@@ -38,7 +38,8 @@ const containment = agentContainmentSchema.parse({
 });
 
 const bashBackend = (script: string): AgentBackend => ({
-  name: 'verify',
+  name: 'claude',
+  startsFrom: 'argv',
   buildArgs: () => ['bash', '-c', script],
   cleanEnv: (env) => env,
   parseResult: (raw) => ({ text: raw.trim() || null, sessionId: null }),
@@ -51,6 +52,7 @@ const isAlive = (pid: number): boolean => {
     process.kill(pid, 0);
     return true;
   } catch {
+    // unread-failure: signal 0 fails only when the process is gone.
     return false;
   }
 };

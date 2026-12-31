@@ -102,7 +102,8 @@ function recordingSpawn(agent: AgentBehaviour, teardownExit = 0) {
 }
 
 const backend: AgentBackend = {
-  name: 'mock',
+  name: 'claude',
+  startsFrom: 'argv',
   buildArgs: () => ['mock-cli', '--print'],
   cleanEnv: (env) => env,
   parseResult: (raw) => ({
@@ -167,7 +168,7 @@ describe.each(runners)('%s under systemd-scope containment', (_name, run) => {
 
     expect(result).toEqual({
       ok: false,
-      failure: { kind: 'timeout', backend: 'mock', timeoutMs: 30 },
+      failure: { kind: 'timeout', backend: 'claude', timeoutMs: 30 },
     });
     expect(fake.calls).toHaveLength(2);
     expect(fake.calls[1]).toEqual(['systemctl', '--user', 'stop', unitOf(fake.calls[0])]);

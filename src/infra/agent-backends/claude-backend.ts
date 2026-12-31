@@ -8,7 +8,8 @@
 import { match } from 'ts-pattern';
 import { type UnknownRecord, isRecord } from '../../core/is-record.js';
 import { assertNever } from '../../core/types.js';
-import type { AgentBackend, BuildArgsOptions, StreamDelta } from './types.js';
+import { parseJsonLine } from './json-line.js';
+import type { ArgvBackend, BuildArgsOptions, StreamDelta } from './types.js';
 
 // ─── Implementation ───────────────────────────────────────────────────────────
 
@@ -44,20 +45,6 @@ function enabledClaudeBuiltins(allowedTools: readonly string[]): readonly string
 }
 
 // ─── Output parsing ───────────────────────────────────────────────────────────
-
-/** One stream-json line as a JSON object, or null for blank, non-JSON and non-object lines. */
-function parseJsonRecord(line: string): UnknownRecord | null {
-  const trimmed = line.trim();
-  if (trimmed === '') return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return null;
-  }
-  return isRecord(parsed) ? parsed : null;
-}
 
 /** A stream_event line's event, reduced to the kinds reclaw reads; the one reader of that shape. */
 type ClaudeStreamEvent =
@@ -130,7 +117,7 @@ function parseStreamEvent(event: unknown): ClaudeStreamEvent | null {
 }
 
 function parseClaudeFrame(line: string): ClaudeFrame | null {
-  const record = parseJsonRecord(line);
+  const record = parseJsonLine(line);
   if (record === null) return null;
   if (record.type === 'result') return parseResultFrame(record);
   return record.type === 'stream_event' ? parseStreamEvent(record.event) : null;
@@ -142,7 +129,7 @@ function parseClaudeFrame(line: string): ClaudeFrame | null {
  * message's text is the reply: intermediate messages (stop_reason: tool_use)
  * carry narration that must not reach the user.
  */
-function parseClaudeOutput(rawOutput: string): ReturnType<AgentBackend['parseResult']> {
+function parseClaudeOutput(rawOutput: string): ReturnType<ArgvBackend['parseResult']> {
   let sessionId: string | null = null;
   let errorMessage: string | null = null;
   let lastMessageText: string | null = null;
@@ -187,8 +174,9 @@ function parseClaudeOutput(rawOutput: string): ReturnType<AgentBackend['parseRes
 
 // ─── Backend ──────────────────────────────────────────────────────────────────
 
-export const claudeBackend: AgentBackend = {
+export const claudeBackend: ArgvBackend = {
   name: 'claude',
+  startsFrom: 'argv',
 
   buildArgs(opts: BuildArgsOptions): string[] {
     const enabledBuiltins = enabledClaudeBuiltins(opts.allowedTools);
@@ -230,7 +218,7 @@ export const claudeBackend: AgentBackend = {
   parseResult: parseClaudeOutput,
 
   extractStreamDelta(line: string): StreamDelta | null {
-    const record = parseJsonRecord(line);
+    const record = parseJsonLine(line);
     if (record === null || record.type !== 'stream_event') return null;
     const event = parseStreamEvent(record.event);
     if (event === null) return null;
@@ -250,7 +238,7 @@ export const claudeBackend: AgentBackend = {
   },
 
   extractSessionId(line: string): string | null {
-    const parsed = parseJsonRecord(line);
+    const parsed = parseJsonLine(line);
     if (parsed === null) return null;
     if (parsed.type !== 'result') return null;
 

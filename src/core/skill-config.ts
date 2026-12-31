@@ -2,6 +2,7 @@ import { parseExpression } from 'cron-parser';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { SKILL_ENVIRONMENT_VARIABLES } from './agent-environment.js';
+import { runsSandboxed } from './agent-sandbox.js';
 import { primaryTarget } from './backend-fallback.js';
 import { parseFileGrants } from './file-grants.js';
 import {
@@ -11,8 +12,8 @@ import {
   makeFallbackChain,
   sameTarget,
 } from './model-selection.js';
-import type { PermissionProfile } from './permissions.js';
 import {
+  AGENT_BACKEND_NAMES,
   type AgentBackendName,
   type Result,
   type SkillAgent,
@@ -27,8 +28,8 @@ import {
 
 // `pi` or `{ backend: claude, model: sonnet }`
 const FallbackTargetSchema = z.union([
-  z.enum(['claude', 'pi']).transform((backend) => ({ backend, model: undefined })),
-  z.object({ backend: z.enum(['claude', 'pi']), model: z.string().optional() }).strict(),
+  z.enum(AGENT_BACKEND_NAMES).transform((backend) => ({ backend, model: undefined })),
+  z.object({ backend: z.enum(AGENT_BACKEND_NAMES), model: z.string().optional() }).strict(),
 ]);
 type RawFallbackTarget = z.output<typeof FallbackTargetSchema>;
 
@@ -50,6 +51,7 @@ const SkillConfigSchema = z
             parseExpression(v);
             return true;
           } catch {
+            // unread-failure: the refinement's own message reports the bad expression.
             return false;
           }
         },
@@ -75,13 +77,15 @@ const SkillConfigSchema = z
       })
       .strict()
       .optional(),
+    // Not for web-reader: the skill's commands need the host. See SkillPermissions.
+    hostAccess: z.boolean().default(false),
     validityWindowMinutes: z.number().int().positive().default(30),
     // Optional with NO default: an absent timeout must fall through to the scheduled handler's
     // SCHEDULED_TIMEOUT_MS default (20 min), not a hard 120s. A schema default here would mask
     // that fallback (scheduled-handler: `skill.timeout ? skill.timeout * 1000 : scheduledTimeoutMs`),
     // silently capping every skill that omits the field at 2 minutes.
     timeout: z.number().int().positive().optional(),
-    backend: z.enum(['claude', 'pi']).optional(),
+    backend: z.enum(AGENT_BACKEND_NAMES).optional(),
     model: z.string().optional(),
     // One target, or a list tried in order: `fallback: [{ backend: claude, model: sonnet }, pi]`
     fallback: z
@@ -101,7 +105,7 @@ const SkillConfigSchema = z
 // ─── Parsers (pure) ───────────────────────────────────────────────────────────
 
 const MODEL_NEEDS_CLAUDE =
-  'requires "backend: claude" — Pi\'s model is service-wide (RECLAW_PI_MODEL), and a model without an explicit backend would follow whatever AGENT_BACKEND is';
+  'requires "backend: claude" — the other backends have one service-wide model (RECLAW_PI_MODEL, RECLAW_AGY_MODEL), and a model without an explicit backend would follow whatever AGENT_BACKEND is';
 
 function parseAgentTarget(
   backend: AgentBackendName,
@@ -122,14 +126,27 @@ function parseSkillAgent(
   return model === undefined ? ok({}) : err(`model: ${MODEL_NEEDS_CLAUDE}`);
 }
 
+/** `named` is every target the skill names: its own, if any, and its fallbacks. */
 function parsePermissions(
-  profile: PermissionProfile,
-  files: Parameters<typeof parseFileGrants>[0] | undefined,
+  { permissionProfile: profile, files, hostAccess }: z.output<typeof SkillConfigSchema>,
+  named: readonly SkillAgent[],
 ): Result<SkillPermissions, string> {
   if (profile !== 'web-reader') {
     return files === undefined
-      ? ok({ permissionProfile: profile })
+      ? ok({ permissionProfile: profile, ...(hostAccess ? { hostAccess } : {}) })
       : err('files: only a web-reader skill is sandboxed and takes file grants');
+  }
+  if (hostAccess) {
+    return err('hostAccess: a web-reader skill reads what strangers wrote, and stays sandboxed');
+  }
+  // Such a target would fail on every run.
+  const unsandboxable = named
+    .flatMap(({ backend }) => backend ?? [])
+    .find((backend) => !runsSandboxed(backend));
+  if (unsandboxable !== undefined) {
+    return err(
+      `a web-reader skill cannot run on ${unsandboxable}, which does not work inside its sandbox`,
+    );
   }
   const grants = parseFileGrants(files ?? { read: [], write: [] });
   return grants.ok ? ok({ permissionProfile: profile, files: grants.value }) : grants;
@@ -139,14 +156,28 @@ function parsePermissions(
  * The skill body: exactly one of a prompt template (agent-subprocess run) or a
  * script file name (in-process run).
  */
+/** A script skill runs in-process, so what only an agent run can have is refused for it. */
 function parseSkillBody(
-  promptTemplate: string | undefined,
-  script: string | undefined,
+  data: z.output<typeof SkillConfigSchema>,
 ): Result<{ readonly promptTemplate: string } | { readonly script: string }, string> {
+  const { promptTemplate, script } = data;
   if (promptTemplate !== undefined && script === undefined)
     return parsePromptTemplate(promptTemplate);
-  if (script !== undefined && promptTemplate === undefined) return ok({ script });
-  return err('body: set exactly one of promptTemplate or script');
+  if (script === undefined || promptTemplate !== undefined) {
+    return err('body: set exactly one of promptTemplate or script');
+  }
+  if (data.backend !== undefined || data.model !== undefined || data.fallback !== undefined) {
+    return err('a script skill runs in-process and takes no backend, model or fallback');
+  }
+  if (data.hostAccess) {
+    return err(
+      'a script skill runs in-process, which is on the host already, and takes no hostAccess',
+    );
+  }
+  if (data.permissionProfile === 'web-reader') {
+    return err("a script skill runs in-process, where web-reader's sandbox does not apply");
+  }
+  return ok({ script });
 }
 
 /**
@@ -275,29 +306,14 @@ function assembleSkillConfig(
   if (!fallback.ok) {
     return err(`Skill config validation failed in "${filePath}": ${fallback.error}`);
   }
-  const permissions = parsePermissions(data.permissionProfile, data.files);
+  const permissions = parsePermissions(data, [agent.value, ...(fallback.value ?? [])]);
   if (!permissions.ok) {
     return err(`Skill config validation failed in "${filePath}": ${permissions.error}`);
   }
-  const body = parseSkillBody(data.promptTemplate, data.script);
+  const body = parseSkillBody(data);
   if (!body.ok) {
     return err(`Skill config validation failed in "${filePath}": ${body.error}`);
   }
-  if (
-    'script' in body.value &&
-    (data.backend !== undefined || data.model !== undefined || data.fallback !== undefined)
-  ) {
-    return err(
-      `Skill config validation failed in "${filePath}": a script skill runs in-process and takes no backend, model or fallback`,
-    );
-  }
-
-  if ('script' in body.value && data.permissionProfile === 'web-reader') {
-    return err(
-      `Skill config validation failed in "${filePath}": a script skill runs in-process, where web-reader's sandbox does not apply`,
-    );
-  }
-
   return ok({
     ...agent.value,
     ...permissions.value,

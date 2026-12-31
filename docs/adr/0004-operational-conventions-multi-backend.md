@@ -73,7 +73,7 @@ These are operational conventions — not structural architecture decisions — 
 
 ### Backend Selection (AD-7)
 
-`AGENT_BACKEND` env var (`claude` | `pi`, default `claude`) is read at startup via `AppConfigSchema`. The resolved backend object is created once and threaded through DI. Changing backends requires a service restart (standard for NixOS systemd services — `systemctl restart reclaw`).
+`AGENT_BACKEND` env var (`claude` | `pi`, since ADR 0028 also `agy`; default `claude`) is read at startup via `AppConfigSchema`. The resolved backend object is created once and threaded through DI. Changing backends requires a service restart (standard for NixOS systemd services — `systemctl restart reclaw`).
 
 When switching from `claude` to `pi` (or vice versa):
 - Existing Redis session entries (keyed by `session:<chatId>`) reference the old backend's session ID format

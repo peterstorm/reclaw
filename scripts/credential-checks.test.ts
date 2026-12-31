@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MS_PER_HOUR,
@@ -8,8 +11,10 @@ import {
   type CallResult,
   type GarminPorts,
   type NotebookLMPorts,
+  checkAgyLogin,
   checkGarmin,
   checkNotebookLM,
+  readSkills,
 } from './credential-checks.js';
 
 const NOW = Date.UTC(2026, 10, 18, 9, 0, 0);
@@ -231,5 +236,65 @@ describe('checkGarmin', () => {
       attempt: { attempted: true, atMs: NOW },
     });
     expect(ports.calls).toEqual(['probe', 'relogin cached tokens were rejected by Garmin']);
+  });
+});
+
+describe('readSkills', () => {
+  let directory: string;
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'reclaw-read-skills-test-'));
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  });
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('reads every skill file, past one that is malformed or cannot be read', () => {
+    const skill = 'name: x\npromptTemplate: x\npermissionProfile: scheduled\n';
+    writeFileSync(join(directory, 'a.yaml'), skill);
+    writeFileSync(join(directory, 'b.yaml'), 'name: [');
+    mkdirSync(join(directory, 'c.yaml'));
+    writeFileSync(join(directory, 'd.yml'), skill);
+    writeFileSync(join(directory, 'notes.md'), skill);
+    expect(readSkills(directory).map(({ id }) => id)).toEqual(['a', 'd']);
+    expect(process.stderr.write).toHaveBeenCalledOnce();
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('c.yaml'));
+  });
+
+  it('finds none where there is no directory, and says so', () => {
+    expect(readSkills(join(directory, 'absent'))).toEqual([]);
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('absent'));
+  });
+});
+
+describe('checkAgyLogin', () => {
+  it('asks agy where an agent run would look for the login, and judges the answer', async () => {
+    const run = vi.fn(async () => ({ stdout: '{"status":"SUCCESS"}' }));
+    expect(await checkAgyLogin(run, { HOME: '/h' })).toMatchObject({
+      id: 'agent-agy',
+      outcome: { kind: 'healthy' },
+    });
+    expect(run).toHaveBeenCalledWith('agy', ['usage', '--json'], {
+      timeout: 60_000,
+      env: { HOME: '/h', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+    });
+  });
+
+  it('judges a failed command by its last words on stderr, else by the error', async () => {
+    const outcome = async (error: Error) => {
+      const { outcome } = await checkAgyLogin(() => Promise.reject(error), {});
+      return outcome;
+    };
+    const stderr = 'loading\n\nError: Please sign in to view account usage.\n';
+    expect(await outcome(Object.assign(new Error('exit 1'), { stderr }))).toMatchObject({
+      kind: 'broken',
+    });
+    expect(await outcome(new Error('spawn agy ENOENT'))).toEqual({
+      kind: 'unknown',
+      detail: '`agy usage` failed: spawn agy ENOENT',
+    });
+    const long = Object.assign(new Error('exit 1'), { stderr: 'x'.repeat(5_000) });
+    expect((await outcome(long)).detail.length).toBeLessThan(400);
   });
 });

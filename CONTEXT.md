@@ -80,7 +80,7 @@ Host side: `~/.dotfiles/roles/reclaw/default.nix` (agents slice, worker caps).
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
-| **Agent run** | One `claude -p` / `pi` subprocess started by the runner for a chat turn, scheduled skill or research step, plus every process it starts. Identified by a run id (lowercase UUID). | A session (the conversation it resumes) or a BullMQ job (which may make several runs) |
+| **Agent run** | One `claude -p` / `pi` / `agy -p` subprocess started by the runner for a chat turn, scheduled skill or research step, plus every process it starts. Identified by a run id (lowercase UUID). | A session (the conversation it resumes) or a BullMQ job (which may make several runs) |
 | **Containment** | Where an agent run's process tree lives and how it is killed: `none` (signal the agent only) or `systemd-scope`. | The agent environment allowlist (what the run may *read*) |
 | **Run scope** | The transient unit `reclaw-agent-<run id>.scope` holding one contained run. Bound to `reclaw.service`, capped by RuntimeMaxSec. | `reclaw.service` (the bot) |
 | **Agents slice** | `reclaw-agents.slice`: parent of every run scope; owns the shared memory ceiling. | The service's own cgroup |
@@ -171,7 +171,7 @@ Decisions: `docs/adr/0022-nemlig-orders-read-as-the-website-does.md`,
 | Term | Meaning | Not to be confused with |
 |---|---|---|
 | **Store** | A shop whose account can be read. nemlig.com, Netto and Coop (Kvickly, SuperBrugsen, Brugsen, 365discount). | A payee in the bank ledger |
-| **Session** | What stands in for the password after a login: nemlig's cookies, Netto's refresh token, Coop's two tokens. The store replaces it while it is read. | A Claude or Pi conversation session |
+| **Session** | What stands in for the password after a login: nemlig's cookies, Netto's refresh token, Coop's two tokens. The store replaces it while it is read. | A Claude, Pi or agy conversation session |
 | **Receipt** | One charged purchase, delivered or carried home, with its product lines, as the store lists it. | A bank payment, which has only a shop and an amount |
 | **Shelf (group)** | The store's own grouping of products, such as `Køl`. Netto and Coop name none, so each is one group. | A spending category, which the user decides |
 | **Fees** | What of a receipt was no product: delivery, packaging, deposits, less any bonus. | — |

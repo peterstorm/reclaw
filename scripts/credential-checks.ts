@@ -1,11 +1,14 @@
-// ─── Repairable credential checks (I/O shell) ─────────────────────────────────
+// ─── Credential checks (I/O shell) ────────────────────────────────────────────
 //
-// Probe a repairable credential, plan its check in the core
-// (src/core/credential-health.ts), and carry the plan out: report the verdict, or
-// run the repair and report what it returned. Every remote call comes in through a
+// Probe a credential and let the core (src/core/credential-health.ts) judge it. For a
+// repairable one the core plans the check, and this carries the plan out: report the
+// verdict, or run the repair and report what it returned. Every remote call comes in through a
 // port, so scripts/credential-health.ts wires the real ones and the tests fakes.
 
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
+  type AgyUsageRun,
   type CheckPlan,
   type CredentialCheck,
   type GarminProbeRun,
@@ -15,16 +18,38 @@ import {
   type Probe,
   type ProbeOutcome,
   REAUTH_COMMAND,
+  classifyAgyUsage,
   decideGarminRepair,
   decideNotebookLMRepair,
   planGarminCheck,
   planNotebookLMCheck,
 } from '../src/core/credential-health.js';
+import { errorMessage } from '../src/core/error-message.js';
+import { parseSkillDirectory } from '../src/core/skill-config.js';
+import type { SkillConfig } from '../src/core/types.js';
+import { withAgyFileLogin } from '../src/infra/agent-backends/agy-backend.js';
 
 /** Refresh NotebookLM at 20 days against a ~24-day cookie life — before the cliff, not at it. */
 const STALE_AFTER_DAYS = 20;
 /** Both repairs drive a real remote login; never retry one more often than this. */
 const REPAIR_COOLDOWN_MS = 6 * MS_PER_HOUR;
+
+/** Last few lines of a subprocess log, clipped — enough to diagnose, short enough for Telegram. */
+function tail(text: string, lines = 3, maxChars = 300): string {
+  const trimmed = text
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .slice(-lines)
+    .join(' | ');
+  return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}…` : trimmed;
+}
+
+/** Why a failed execFile failed: the tail of its stderr when it wrote any, else the error itself. */
+export function subprocessFailure(e: unknown): string {
+  const stderr =
+    typeof (e as { stderr?: unknown }).stderr === 'string' ? (e as { stderr: string }).stderr : '';
+  return stderr !== '' ? tail(stderr) : errorMessage(e);
+}
 
 /** A remote call that worked, or the error it failed with. */
 export type CallResult = { readonly ok: true } | { readonly ok: false; readonly error: string };
@@ -149,4 +174,51 @@ export async function checkGarmin(
     nowMs,
   });
   return carryOut('garmin', planGarminCheck({ run, decision, dryRun }), ports.relogin, nowMs);
+}
+
+/** What `read` returns, or nothing: a skill that cannot be read is logged and names no backend. */
+function readable<T>(path: string, read: (path: string) => T): readonly T[] {
+  try {
+    return [read(path)];
+  } catch (e) {
+    process.stderr.write(`[credential-health] could not read ${path}: ${errorMessage(e)}\n`);
+    return [];
+  }
+}
+
+/** The skills in `directory`. A malformed one is left out: the skill loader reports it. */
+export function readSkills(directory: string): readonly SkillConfig[] {
+  const names = readable(directory, (path) => readdirSync(path)).flat();
+  const files = names
+    .filter((name) => /\.ya?ml$/.test(name))
+    .flatMap((name) =>
+      readable(join(directory, name), (path) => ({ path, content: readFileSync(path, 'utf8') })),
+    );
+  return parseSkillDirectory(files).valid;
+}
+
+const AGY_PROBE_TIMEOUT_MS = 60 * 1000;
+
+/** `execFile` as a promise: rejects when the command cannot start, fails or runs out of time. */
+type RunCommand = (
+  file: string,
+  args: readonly string[],
+  options: { readonly timeout: number; readonly env: NodeJS.ProcessEnv },
+) => Promise<{ readonly stdout: string }>;
+
+async function runAgyUsage(run: RunCommand, env: NodeJS.ProcessEnv): Promise<AgyUsageRun> {
+  try {
+    const { stdout } = await run('agy', ['usage', '--json'], {
+      timeout: AGY_PROBE_TIMEOUT_MS,
+      env: withAgyFileLogin(env),
+    });
+    return { kind: 'printed', stdout };
+  } catch (e) {
+    return { kind: 'failed', error: subprocessFailure(e) };
+  }
+}
+
+/** Probe agy's login where an agent run looks for it: in the file, never the desktop keyring. */
+export async function checkAgyLogin(run: RunCommand, env: NodeJS.ProcessEnv): Promise<Probe> {
+  return { id: 'agent-agy', outcome: classifyAgyUsage(await runAgyUsage(run, env)) };
 }

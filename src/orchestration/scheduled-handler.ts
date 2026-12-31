@@ -234,8 +234,7 @@ async function completeRun(
   emit: QualityEmit,
 ): Promise<ScheduledHandlerOutcome> {
   const { response, isSuppressed } = composeResponse(result.output, notice);
-  const parsedSessionId = result.sessionId === null ? null : makeAgentSessionId(result.sessionId);
-  const sessionId = parsedSessionId === null || !parsedSessionId.ok ? null : parsedSessionId.value;
+  const sessionId = resumableSession(result.sessionId);
 
   if (deps.completionMode === 'durable') {
     emit(isSuppressed ? 'suppressed' : 'success', response.length, null);
@@ -255,6 +254,15 @@ async function completeRun(
   }
   emit(isSuppressed ? 'suppressed' : 'success', response.length, null);
   return scheduledCompleted(response);
+}
+
+/** The session replies resume, or null: a run without a usable one is delivered all the same. */
+function resumableSession(reported: string | null): AgentSessionId | null {
+  if (reported === null) return null;
+  const parsed = makeAgentSessionId(reported);
+  if (parsed.ok) return parsed.value;
+  console.warn(`[scheduled] replies cannot resume this run: ${parsed.error}`);
+  return null;
 }
 
 type QualityEmit = (
@@ -330,6 +338,7 @@ function skillRunner(
   const environment = resolveSkillEnvironment(deps.processEnvironment ?? {}, skill.environment);
   const allowedTools = getAllowedTools(skill.permissionProfile);
   const sandbox = skill.permissionProfile === 'web-reader' ? skill.files : undefined;
+  const hostAccess = skill.permissionProfile !== 'web-reader' && skill.hostAccess === true;
   const appendSystemPrompt =
     sandbox === undefined ? instructions : `${instructions}\n\n${sandboxInstructions(sandbox)}`;
   return (target) => {
@@ -338,6 +347,7 @@ function skillRunner(
       prompt,
       appendSystemPrompt,
       ...(sandbox !== undefined ? { sandbox } : {}),
+      ...(hostAccess ? { hostAccess } : {}),
       cwd: deps.config.workspacePath,
       allowedTools,
       timeoutMs: skill.timeout ? skill.timeout * 1000 : deps.config.scheduledTimeoutMs,

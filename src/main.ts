@@ -286,6 +286,8 @@ type AgentRunnerConfig = Pick<
   | 'claudeModel'
   | 'piProvider'
   | 'piModel'
+  | 'agyModel'
+  | 'agySkills'
   | 'piScheduledModel'
   | 'chatFallback'
 >;
@@ -315,14 +317,18 @@ async function createAgentRunners(
   // Resolve the backend first, then the model for THAT backend — the Pi defaults must never
   // reach a Claude run (a per-skill `backend: claude` would otherwise get `--model <vLLM id>`).
   // Every agent run (chat, scheduled, research) passes through here, so this is
-  // also where each run gets the service's containment.
+  // also where each run gets the service's containment and the skills agy cannot find itself.
   const forBackend =
     (defaults: ServiceModelSelections) =>
     (opts: AgentOptions): [AgentBackend, AgentOptions] => {
       const backend = opts.backend ?? config.agentBackend;
       const { modelSelection: requested, ...rest } = opts;
       const modelSelection = resolveModelSelection(backend, requested, defaults);
-      const contained = { ...rest, containment: config.agentContainment };
+      const contained = {
+        ...rest,
+        containment: config.agentContainment,
+        skillDirectories: config.agySkills,
+      };
       return [
         resolveBackend({ agentBackend: backend }),
         modelSelection ? { ...contained, modelSelection } : contained,
@@ -343,15 +349,16 @@ async function createAgentRunners(
 }
 
 /**
- * The service-wide defaults per backend: RECLAW_CLAUDE_MODEL, and RECLAW_PI_PROVIDER /
- * RECLAW_PI_MODEL. A backend with nothing set is absent and uses its CLI's own default.
+ * The service-wide defaults per backend: RECLAW_CLAUDE_MODEL, RECLAW_AGY_MODEL, and
+ * RECLAW_PI_PROVIDER / RECLAW_PI_MODEL. A backend with nothing set is absent and uses its CLI's own default.
  */
 function serviceModelSelections(
-  config: Pick<AppConfig, 'claudeModel' | 'piProvider' | 'piModel'>,
+  config: Pick<AppConfig, 'claudeModel' | 'piProvider' | 'piModel' | 'agyModel'>,
 ): ServiceModelSelections {
-  const { claudeModel, piProvider, piModel } = config;
+  const { claudeModel, piProvider, piModel, agyModel } = config;
   return {
     ...(claudeModel !== undefined ? { claude: { model: claudeModel } } : {}),
+    ...(agyModel !== undefined ? { agy: { model: agyModel } } : {}),
     ...(piProvider !== undefined || piModel !== undefined
       ? {
           pi: {

@@ -1,6 +1,8 @@
 name: Skill Quality Monitor
 schedule: "0 17 * * 0"
 permissionProfile: scheduled
+# Reads the service's journal: on agy, run without agy's command sandbox.
+hostAccess: true
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 60

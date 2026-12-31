@@ -53,6 +53,7 @@ const mockConfig: AppConfig = {
   timezone: 'Europe/Copenhagen',
   locationName: 'Copenhagen',
   agentBackend: 'claude' as const,
+  agySkills: [],
   chatFallback: NO_FALLBACK,
   agentContainment: { kind: 'none' as const },
 };

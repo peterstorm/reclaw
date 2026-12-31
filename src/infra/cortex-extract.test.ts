@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  deriveAgyTranscriptPath,
   derivePiTranscriptDirectory,
   deriveTranscriptPath,
   mangleCwd,
@@ -59,6 +60,34 @@ describe('deriveTranscriptPath', () => {
     );
     expect(result).toContain('-home-peterstorm-dev-claude-plugins-reclaw-workspace');
     expect(result).toContain('sess-456.jsonl');
+  });
+});
+
+describe('deriveAgyTranscriptPath', () => {
+  it('is in the directory agy keeps for the conversation', () => {
+    expect(deriveAgyTranscriptPath('c-1')).toBe(
+      join(
+        homedir(),
+        '.gemini/antigravity-cli/brain/c-1/.system_generated/logs/transcript_full.jsonl',
+      ),
+    );
+  });
+});
+
+describe('resolveTranscriptPath for an agy session', () => {
+  it("finds agy's own record of the conversation", async () => {
+    const home = await mkdtemp(join(tmpdir(), 'reclaw-agy-transcript-test-'));
+    vi.stubEnv('HOME', home);
+    try {
+      const path = deriveAgyTranscriptPath('c-1');
+      expect(path.startsWith(home)).toBe(true);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '');
+      expect(resolveTranscriptPath('c-1', '/workspace')).toBe(path);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
 

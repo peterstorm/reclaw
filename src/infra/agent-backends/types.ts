@@ -2,8 +2,8 @@
  * Agent backend abstraction types.
  *
  * These types define the contract for multi-backend agent subprocess execution.
- * Both `claude` and `pi` backends implement the same AgentBackend interface,
- * allowing consumers to remain agnostic to the underlying CLI tool.
+ * `claude`, `pi` and `agy` all implement AgentBackend, so consumers do not know which CLI
+ * runs. The CLIs differ in kind on one point only: whether flags are enough to start one.
  */
 
 import type { AgentContainment } from '../../core/agent-containment.js';
@@ -46,13 +46,14 @@ export type AgentOptions = {
   readonly env?: Readonly<Record<string, string>>;
   readonly resumeSessionId?: string;
   /**
-   * Instructions appended to the backend's system prompt (both CLIs take
-   * `--append-system-prompt`). Instructions go here, never into `prompt`:
+   * Instructions appended to the backend's system prompt. Instructions go here, never into `prompt`:
    * `prompt` is what the user said, and UserPromptSubmit hooks (cortex's
    * prompt-recall) rank memories against it. Absent, never empty.
    */
   readonly appendSystemPrompt?: string;
   readonly modelSelection?: AgentModelSelection;
+  /** Skills for a CLI that finds none itself (a FileBackend); the others ignore it. */
+  readonly skillDirectories?: readonly string[];
   readonly backend?: AgentBackendName;
   /**
    * Where the run's process tree lives and how it is killed. Defaults to
@@ -66,6 +67,8 @@ export type AgentOptions = {
    * conversation that read the web must not be resumed with chat's authority.
    */
   readonly sandbox?: readonly FileGrant[];
+  /** The run's commands need the host: a CLI with a command sandbox of its own leaves it off. */
+  readonly hostAccess?: true;
   /**
    * The caller's stop (the user pressed the stop button on the turn's status message). Streaming runs
    * only: an abort kills the run like a timeout does, and the run ends `ok` with
@@ -96,7 +99,9 @@ export type AgentResult =
 export type StreamDelta =
   | { readonly type: 'thinking'; readonly thinking: string }
   | { readonly type: 'text'; readonly text: string }
-  | { readonly type: 'block_start'; readonly blockType: 'thinking' | 'text' };
+  | { readonly type: 'block_start'; readonly blockType: 'thinking' | 'text' }
+  /** The text of the current block was given up: the model starts it over. */
+  | { readonly type: 'discard_text' };
 
 /**
  * Streaming callback, invoked once per stream delta and block start.
@@ -122,20 +127,74 @@ export type BuildArgsOptions = Readonly<{
   modelSelection?: AgentModelSelection;
 }>;
 
-export interface AgentBackend {
-  readonly name: string;
-  buildArgs(opts: BuildArgsOptions): string[];
+/** What a run's whole output says. */
+export type ParsedOutput = Readonly<{
+  text: string | null;
+  sessionId: string | null;
+  /**
+   * Provider/agent-level failure reported inside an exit-0 run (e.g. pi's
+   * `stopReason: "error"` with a 429 quota message). When this is set, the run
+   * failed even though the process exited cleanly. These are the CLI's own
+   * words, and the runner classifies them.
+   */
+  errorMessage?: string | null;
+  /**
+   * An exit-0 run that has no answer although the CLI named no error. The backend knows what is
+   * wrong from the shape of the output, so it gives the kind too.
+   */
+  failure?: Readonly<{ kind: 'configuration' | 'protocol'; detail: string }> | null;
+  /** What the CLI did not let the run do. A run that answered all the same is not a failure. */
+  refusedActions?: readonly string[];
+}>;
+
+/** What every CLI needs: its environment, and how its output reads. */
+interface AgentCli {
+  readonly name: AgentBackendName;
   cleanEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
-  parseResult(rawOutput: string): {
-    text: string | null;
-    sessionId: string | null;
-    /**
-     * Provider/agent-level failure reported inside an exit-0 run (e.g. pi's
-     * `stopReason: "error"` with a 429 quota message). When text is null and
-     * this is set, the run failed even though the process exited cleanly.
-     */
-    errorMessage?: string | null;
-  };
+  parseResult(rawOutput: string): ParsedOutput;
   extractStreamDelta(line: string): StreamDelta | null;
   extractSessionId(line: string): string | null;
+  /**
+   * A failed run names its error in its output, and that is read before stderr. For a CLI whose
+   * stderr adds ids to the error: their digits can read as a status code.
+   */
+  readonly reportsFailureInOutput?: true;
 }
+
+/** A CLI that flags describe completely. It gets the prompt on stdin as it is. */
+export interface ArgvBackend extends AgentCli {
+  readonly startsFrom: 'argv';
+  buildArgs(opts: BuildArgsOptions): string[];
+}
+
+/** A file of the run's working directory, as its text. */
+export type ContextFile = Readonly<{ path: string; text: string }>;
+
+export type LaunchOptions = BuildArgsOptions &
+  Readonly<{
+    prompt: string;
+    /** Absolute path of the directory the planned files will be in. */
+    runDirectory: string;
+    /** Those of the backend's contextFiles that exist. */
+    context: readonly ContextFile[];
+    skillDirectories: readonly string[];
+    /** Run commands on the host, not in the CLI's own sandbox. */
+    hostAccess: boolean;
+  }>;
+
+export type LaunchPlan = Readonly<{
+  argv: readonly string[];
+  stdin: string;
+  /** Contents by path below the run directory. */
+  files: Readonly<Record<string, string>>;
+}>;
+
+/** A CLI that reads its instructions and permissions from files, written for each run. */
+export interface FileBackend extends AgentCli {
+  readonly startsFrom: 'files';
+  /** Files below the working directory to hand to planLaunch, which the CLI does not read itself. */
+  readonly contextFiles: readonly string[];
+  planLaunch(opts: LaunchOptions): LaunchPlan;
+}
+
+export type AgentBackend = ArgvBackend | FileBackend;

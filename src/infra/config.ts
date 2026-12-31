@@ -14,7 +14,7 @@ import {
   makeClaudeModel,
   makeFallbackChain,
 } from '../core/model-selection.js';
-import { type Result, err, ok } from '../core/types.js';
+import { AGENT_BACKEND_NAMES, type Result, err, ok } from '../core/types.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
@@ -26,6 +26,11 @@ const claudeModelSchema = z.string().transform((raw, ctx) => {
   return z.NEVER;
 });
 
+/** RECLAW_AGY_MODEL, e.g. `gemini-helium-high` (an agy id includes the effort). Never a flag. */
+const agyModelSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9.-]*$/i, 'expected an id that `agy models` lists');
+
 /**
  * The targets a chat turn reruns on, in order, when its conversation's own target cannot
  * serve. Empty means chat has no fallback. A chain only on the primary backend is legal
@@ -33,7 +38,9 @@ const claudeModelSchema = z.string().transform((raw, ctx) => {
  */
 const chatFallbackSchema = z
   .array(
-    z.object({ backend: z.enum(['claude', 'pi']), model: z.string().min(1).optional() }).strict(),
+    z
+      .object({ backend: z.enum(AGENT_BACKEND_NAMES), model: z.string().min(1).optional() })
+      .strict(),
   )
   .transform((entries, ctx): FallbackChain => {
     const reject = (message: string): never => {
@@ -46,7 +53,7 @@ const chatFallbackSchema = z
       if (!target.ok) {
         return reject(
           target.error.kind === 'model-needs-claude'
-            ? 'a chat fallback model requires the claude backend — Pi uses RECLAW_PI_MODEL'
+            ? 'a chat fallback model requires the claude backend — Pi uses RECLAW_PI_MODEL, agy RECLAW_AGY_MODEL'
             : target.error.detail,
         );
       }
@@ -86,11 +93,14 @@ export const AppConfigSchema = z.object({
   longitude: z.number().min(-180).max(180).default(12.57),
   timezone: z.string().default('Europe/Copenhagen'),
   locationName: z.string().default('Copenhagen'),
-  agentBackend: z.enum(['claude', 'pi']).default('claude'),
+  agentBackend: z.enum(AGENT_BACKEND_NAMES).default('claude'),
   claudeModel: claudeModelSchema.optional(),
   piProvider: z.string().min(1).optional(),
   piModel: z.string().min(1).optional(),
   piScheduledModel: z.string().min(1).optional(),
+  agyModel: agyModelSchema.optional(),
+  // Skill directories an agy run can use. Claude and Pi find the installed ones themselves.
+  agySkills: z.array(z.string().startsWith('/', 'each path must be absolute')).default([]),
   chatFallback: chatFallbackSchema.default([]),
   // Where each agent run's process tree lives (RECLAW_AGENT_CONTAINMENT and
   // friends). `systemd-scope` in production; see core/agent-containment.ts.
@@ -269,6 +279,8 @@ export function parseEnvToRaw(env: Record<string, string | undefined>): {
     piProvider: parseOptionalString(env.RECLAW_PI_PROVIDER),
     piModel: parseOptionalString(env.RECLAW_PI_MODEL),
     piScheduledModel: parseOptionalString(env.RECLAW_PI_SCHEDULED_MODEL),
+    agyModel: parseOptionalString(env.RECLAW_AGY_MODEL),
+    agySkills: parseOptionalString(env.RECLAW_AGY_SKILLS)?.split(':'),
     chatFallback: rawChatFallback(env, errors),
     agentContainment: rawAgentContainment({
       mode: parseOptionalString(env.RECLAW_AGENT_CONTAINMENT),

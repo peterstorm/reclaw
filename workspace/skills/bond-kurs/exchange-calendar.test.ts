@@ -28,9 +28,11 @@ const yearRows = z.array(
   }),
 );
 
+// One formatter for the ~18,000 dates below: a new one for each made the sweep time out under load.
+const WEEKDAY = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' });
+
 /** ISO weekday name in UTC: the module works on calendar dates, not instants. */
-const weekday = (iso: string): string =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+const weekday = (iso: string): string => WEEKDAY.format(new Date(`${iso}T00:00:00Z`));
 
 describe.skipIf(!hasJq)('exchange-calendar.jq', () => {
   // The whole Gregorian range the algorithm is defined for, in one jq call: exhaustive, not sampled.

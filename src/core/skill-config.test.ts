@@ -441,12 +441,15 @@ describe('parseSkillConfig', () => {
     if (!result.ok) expect(result.error).toContain('script');
   });
 
-  it('rejects a script skill with a backend, model or fallback', () => {
-    const yaml = validYaml({ promptTemplate: undefined, script: 'job.ts', backend: 'pi' });
-    const result = parseSkillConfig(yaml, '/skills/job.yaml');
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('in-process');
-  });
+  it.each([{ backend: 'pi' }, { backend: 'claude', model: 'sonnet' }, { fallback: 'pi' }])(
+    'rejects a script skill with %j',
+    (agent) => {
+      const yaml = validYaml({ promptTemplate: undefined, script: 'job.ts', ...agent });
+      const result = parseSkillConfig(yaml, '/skills/job.yaml');
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain('in-process');
+    },
+  );
 });
 
 // ─── parseSkillDirectory ──────────────────────────────────────────────────────
@@ -492,7 +495,61 @@ describe('web-reader skills', () => {
       ['script: job.ts', 'permissionProfile: web-reader'],
       'in-process',
     ],
+    [
+      'agy, which does not run in the sandbox',
+      [PROMPT, 'permissionProfile: web-reader', 'backend: agy'],
+      'cannot run on agy',
+    ],
+    [
+      'agy as a fallback',
+      [PROMPT, 'permissionProfile: web-reader', 'fallback: [pi, agy]'],
+      'cannot run on agy',
+    ],
   ])('refuses %s', (_, lines, reason) => {
+    expect(parse(...lines)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+  });
+
+  it('takes agy for a skill that is not sandboxed', () => {
+    expect(
+      parse(PROMPT, 'permissionProfile: scheduled', 'backend: agy', 'fallback: pi'),
+    ).toMatchObject({ ok: true, value: { backend: 'agy' } });
+  });
+});
+
+describe('hostAccess', () => {
+  const parse = (...lines: string[]) =>
+    parseSkillConfig(['name: Watchdog', ...lines].join('\n'), 'watchdog.yaml');
+  const PROMPT = 'promptTemplate: Check the host';
+
+  it.each(['scheduled', 'chat'])('is carried by a %s skill that sets it', (profile) => {
+    expect(parse(PROMPT, `permissionProfile: ${profile}`, 'hostAccess: true')).toMatchObject({
+      ok: true,
+      value: { hostAccess: true },
+    });
+  });
+
+  it.each([[[]], [['hostAccess: false']]])('is absent unless it is set: %j', (lines) => {
+    const skill = parse(PROMPT, 'permissionProfile: scheduled', ...lines);
+    expect(skill.ok && !('hostAccess' in skill.value)).toBe(true);
+  });
+
+  it.each([
+    [
+      'a web-reader, which reads what strangers wrote',
+      [PROMPT, 'permissionProfile: web-reader', 'hostAccess: true'],
+      'stays sandboxed',
+    ],
+    [
+      'a script, which is on the host already',
+      ['script: job.ts', 'permissionProfile: scheduled', 'hostAccess: true'],
+      'takes no hostAccess',
+    ],
+    [
+      'a value that is not a boolean',
+      [PROMPT, 'permissionProfile: scheduled', 'hostAccess: sometimes'],
+      'hostAccess',
+    ],
+  ])('is refused for %s', (_, lines, reason) => {
     expect(parse(...lines)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
   });
 });

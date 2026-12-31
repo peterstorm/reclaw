@@ -1,6 +1,6 @@
 import type { SkillEnvironmentVariable } from './agent-environment.js';
 import type { FileGrant } from './file-grants.js';
-import type { ClaudeTarget, FallbackChain } from './model-selection.js';
+import type { ClaudeTarget, FallbackChain, UnpinnedBackend } from './model-selection.js';
 import type { StoredUpload } from './stored-upload.js';
 import { type VaultRelativePath, parseVaultRelativePath } from './vault-path.js';
 
@@ -21,7 +21,9 @@ export type SkillId = string & { readonly __brand: 'SkillId' };
 /** Backend session ID for multi-turn conversations. */
 export type AgentSessionId = string & { readonly __brand: 'AgentSessionId' };
 
-export type AgentBackendName = 'claude' | 'pi';
+/** Every agent CLI a run can use. The one list: config, skills, sessions and jobs parse against it. */
+export const AGENT_BACKEND_NAMES = ['claude', 'pi', 'agy'] as const;
+export type AgentBackendName = (typeof AGENT_BACKEND_NAMES)[number];
 
 /** Monotonic epoch for one Telegram chat's selected conversation lineage. */
 export type ConversationGeneration = number & { readonly __brand: 'ConversationGeneration' };
@@ -655,17 +657,25 @@ export function scheduledFailed(error: string): ScheduledOutcome {
 
 /**
  * Which agent runs a skill. Omit `backend` to use AGENT_BACKEND. Only a skill that names
- * `backend: claude` can pin a model: Pi's model is service-wide (RECLAW_PI_MODEL), and a model
- * whose meaning depended on the service default would silently change with it.
+ * `backend: claude` can pin a model: the other backends' models are service-wide
+ * (RECLAW_PI_MODEL, RECLAW_AGY_MODEL), and a model whose meaning depended on the service default
+ * would silently change with it.
  */
-export type SkillAgent = { readonly backend?: 'pi' } | ClaudeTarget;
+export type SkillAgent = { readonly backend?: UnpinnedBackend } | ClaudeTarget;
 
 /**
- * What a skill's run may do. Only a web-reader is sandboxed, so only it has file grants: an
- * unsandboxed run can already open every file the user can.
+ * What a skill's run may do. Only a web-reader is in reclaw's sandbox, so only it has file grants:
+ * any other run can already open every file the user can.
  */
 export type SkillPermissions =
-  | { readonly permissionProfile: 'chat' | 'scheduled' }
+  | {
+      readonly permissionProfile: 'chat' | 'scheduled';
+      /**
+       * The skill's commands need the host itself: systemd, sudo, localhost. A backend with a
+       * command sandbox of its own (agy) leaves it off; the others have none.
+       */
+      readonly hostAccess?: true;
+    }
   | { readonly permissionProfile: 'web-reader'; readonly files: readonly FileGrant[] };
 
 /** Parsed from a YAML file in workspace/skills/. */

@@ -3,8 +3,8 @@
  *
  * Owns the full subprocess lifecycle: containment, spawn, stdin delivery,
  * timeout enforcement, teardown, stdout collection/streaming, and result
- * parsing. Backend-agnostic — delegates arg building, env cleaning, and output
- * parsing to the AgentBackend interface.
+ * parsing. Backend-agnostic — delegates arg building or launch planning, env
+ * cleaning, and output parsing to the AgentBackend interface.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -25,13 +25,16 @@ import {
   formatAgentFailure,
   normalizeAgentFailureDetail,
 } from '../../core/agent-failure.js';
-import { type Result, assertNever, err, ok } from '../../core/types.js';
+import { type AgentBackendName, type Result, assertNever, err, ok } from '../../core/types.js';
 import { type OpenSandbox, openSandbox } from '../agent-sandbox.js';
+import { openRunDirectory, resolveStorePath } from './run-directory.js';
 import type {
   AgentBackend,
   AgentOptions,
   AgentResult,
+  BuildArgsOptions,
   OnStreamChunk,
+  ParsedOutput,
   SpawnFn,
   StreamChunk,
   StreamDelta,
@@ -62,21 +65,40 @@ function spawnFailure(backend: string, error: unknown): AgentFailure {
   return { kind: /\benoent\b/i.test(detail) ? 'configuration' : 'spawn', backend, detail };
 }
 
+/** File errors that pass: a full disk, too many open files, a device that is busy. */
+const PASSING_FILE_ERRORS: ReadonlySet<unknown> = new Set([
+  'ENOSPC',
+  'EDQUOT',
+  'EMFILE',
+  'ENFILE',
+  'ENOMEM',
+  'EAGAIN',
+  'EBUSY',
+  'EIO',
+]);
+
+/** A run whose files could not be read or written. Only an error that passes is worth a retry. */
+function preparationFailure(backend: AgentBackendName, error: unknown): AgentFailure {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  const kind = PASSING_FILE_ERRORS.has(code) ? 'spawn' : 'configuration';
+  return { kind, backend, detail: `could not prepare the run's files: ${boundedDetail(error)}` };
+}
+
 /**
  * Build a human-readable failure detail for a nonzero subprocess exit.
  *
  * Claude routinely exits nonzero with an EMPTY stderr, emitting its real
  * diagnostic as a structured error frame on *stdout*. Reporting only stderr
  * yields the opaque "exited with code 1:" seen in production. Prefer, in order:
- * stderr → the backend's parsed errorMessage → the tail of raw stdout. Capped
- * so a runaway stream can't bloat the error string / logs.
+ * stderr → the backend's parsed errorMessage → the tail of raw stdout. A backend
+ * that reportsFailureInOutput swaps the first two. Capped so a runaway stream
+ * can't bloat the error string / logs.
  */
 function buildExitDetail(backend: AgentBackend, stderrText: string, rawStdout: string): string {
   const stderr = stderrText.trim();
-  if (stderr !== '') return stderr.slice(0, 800);
-
-  const parsedErr = backend.parseResult(rawStdout).errorMessage?.trim();
-  if (parsedErr) return parsedErr.slice(0, 800);
+  const parsedErr = backend.parseResult(rawStdout).errorMessage?.trim() ?? '';
+  const named = backend.reportsFailureInOutput ? parsedErr || stderr : stderr || parsedErr;
+  if (named !== '') return named.slice(0, 800);
 
   const tail = rawStdout
     .split('\n')
@@ -121,9 +143,11 @@ async function runTeardown(
     return;
   }
   proc.stdin.end();
+  // unread-failure: the exit code decides, and a nonzero one is logged below.
+  const drain = (output: ReadableStream) => new Response(output).text().catch(() => '');
   const [stderrText, , exitCode] = await Promise.all([
-    new Response(proc.stderr).text().catch(() => ''),
-    new Response(proc.stdout).text().catch(() => ''),
+    drain(proc.stderr),
+    drain(proc.stdout),
     proc.exited,
   ]);
   if (exitCode !== 0) {
@@ -176,33 +200,81 @@ function runEnvironment(
   );
 }
 
-/**
- * Build the backend's argv and environment, then wrap them: in the sandbox, if any, and around
- * that in the configured containment, whose teardown must reach the sandbox itself.
- */
-function prepareRun(
-  backend: AgentBackend,
-  options: AgentOptions,
-  sandbox: OpenSandbox | null,
-): PreparedRun {
-  const { cwd, allowedTools, resumeSessionId, appendSystemPrompt, modelSelection, _spawn } =
-    options;
+/** The backend's own part of a run: what to start, and what it reads from stdin. */
+type Launch = Readonly<{
+  argv: readonly string[];
+  stdin: string;
+  env: Record<string, string | undefined>;
+}>;
 
-  const spawnFn: SpawnFn = _spawn ?? getDefaultSpawn();
-  const args = backend.buildArgs({
+function buildArgsOptions(options: AgentOptions): BuildArgsOptions {
+  const { allowedTools, resumeSessionId, appendSystemPrompt, modelSelection } = options;
+  return {
     ...(resumeSessionId ? { resumeSessionId } : {}),
     ...(appendSystemPrompt ? { appendSystemPrompt } : {}),
     allowedTools,
     ...(modelSelection ? { modelSelection } : {}),
-  });
-  const processEnv = { ...runEnvironment(backend, options), ...sandbox?.env };
+  };
+}
+
+/** Run `execute` with the backend's launch. The files a FileBackend needs exist until it ends. */
+async function withLaunch(
+  backend: AgentBackend,
+  options: AgentOptions,
+  execute: (launch: Launch) => Promise<AgentResult>,
+): Promise<AgentResult> {
+  const env = runEnvironment(backend, options);
+  const { prompt, cwd, skillDirectories = [], hostAccess = false } = options;
+  if (backend.startsFrom === 'argv') {
+    return execute({ argv: backend.buildArgs(buildArgsOptions(options)), stdin: prompt, env });
+  }
+
+  let directory: Awaited<ReturnType<typeof openRunDirectory>>;
+  try {
+    directory = await openRunDirectory(backend, cwd, {
+      ...buildArgsOptions(options),
+      prompt,
+      skillDirectories,
+      hostAccess,
+    });
+  } catch (e) {
+    return failed(preparationFailure(backend.name, e));
+  }
+  try {
+    const { argv, stdin } = directory.plan;
+    return await execute({
+      argv,
+      stdin,
+      env: { ...env, ...(env.PATH ? { PATH: await resolveStorePath(env.PATH) } : {}) },
+    });
+  } finally {
+    await directory.remove();
+  }
+}
+
+/**
+ * Wrap the backend's launch: in the sandbox, if any, and around that in the configured
+ * containment, whose teardown must reach the sandbox itself.
+ */
+function prepareRun(
+  options: AgentOptions,
+  launch: Launch,
+  sandbox: OpenSandbox | null,
+): PreparedRun {
+  const { cwd, _spawn } = options;
+  const spawnFn: SpawnFn = _spawn ?? getDefaultSpawn();
+  const processEnv = { ...launch.env, ...sandbox?.env };
 
   const containment = options.containment ?? NO_CONTAINMENT;
   const runId = mintRunId();
   return {
     runId,
     containment,
-    invocation: containAgentInvocation(containment, runId, sandbox?.wrap(args) ?? args),
+    invocation: containAgentInvocation(
+      containment,
+      runId,
+      sandbox?.wrap(launch.argv) ?? launch.argv,
+    ),
     spawnFn,
     spawnOptions: { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: processEnv },
   };
@@ -224,17 +296,18 @@ function terminatorFor(proc: ReturnType<SpawnFn>, prepared: PreparedRun): () => 
 }
 
 /**
- * Contain, spawn and arm one agent run: build argv and environment, wrap them
- * in the configured containment, spawn, deliver the prompt and start the
- * deadline. A failure before the run is live comes back as an AgentFailure,
- * with anything already started torn down.
+ * Contain, spawn and arm one agent run: wrap its launch in the configured
+ * containment, spawn, deliver the prompt and start the deadline. A failure
+ * before the run is live comes back as an AgentFailure, with anything already
+ * started torn down.
  */
 async function startRun(
   backend: AgentBackend,
   options: AgentOptions,
+  launch: Launch,
   sandbox: OpenSandbox | null,
 ): Promise<Result<StartedRun, AgentFailure>> {
-  const prepared = prepareRun(backend, options, sandbox);
+  const prepared = prepareRun(options, launch, sandbox);
   const startMs = Date.now();
 
   let proc: ReturnType<SpawnFn>;
@@ -256,7 +329,7 @@ async function startRun(
 
   // Write prompt to stdin and close
   try {
-    proc.stdin.write(new TextEncoder().encode(options.prompt));
+    proc.stdin.write(new TextEncoder().encode(launch.stdin));
     proc.stdin.end();
   } catch (stdinErr) {
     await terminate();
@@ -313,11 +386,24 @@ async function awaitCleanExit(
   return ok({ durationMs });
 }
 
-/** A failure the backend reported inside an exit-0 run, classified and logged. */
-function reportedFailure(backend: AgentBackend, errorMessage: string): AgentResult {
-  const failure = classifyAgentDiagnostic(backend.name, errorMessage);
-  console.warn(`[runner] ${formatAgentFailure(failure)}`);
-  return failed(failure);
+/**
+ * The failure an exit-0 run's output tells of, logged, or null for a run that answered. The CLI's
+ * own words are classified; what the backend recognised itself already has its kind. It wins over
+ * any text: that is narration from before the failure, and delivering it as the answer would
+ * suppress the retry or the fallback.
+ */
+function outputFailure({ name }: AgentBackend, parsed: ParsedOutput): AgentResult | null {
+  const failure = parsed.errorMessage
+    ? classifyAgentDiagnostic(name, parsed.errorMessage)
+    : parsed.failure && { ...parsed.failure, backend: name };
+  if (failure) {
+    console.warn(`[runner] ${formatAgentFailure(failure)}`);
+    return failed(failure);
+  }
+  // The answer may be to only a part of the task, which the reader of the log should know.
+  if (parsed.refusedActions?.length)
+    console.warn(`[runner] ${name} answered, but was refused: ${parsed.refusedActions.join(', ')}`);
+  return null;
 }
 
 // ─── Sandbox ──────────────────────────────────────────────────────────────────
@@ -387,7 +473,16 @@ async function collectRun(
   options: AgentOptions,
   sandbox: OpenSandbox | null,
 ): Promise<AgentResult> {
-  const started = await startRun(backend, options, sandbox);
+  return withLaunch(backend, options, (launch) => collectLaunch(backend, options, launch, sandbox));
+}
+
+async function collectLaunch(
+  backend: AgentBackend,
+  options: AgentOptions,
+  launch: Launch,
+  sandbox: OpenSandbox | null,
+): Promise<AgentResult> {
+  const started = await startRun(backend, options, launch, sandbox);
   if (!started.ok) return failed(started.error);
   const run = started.value;
 
@@ -407,9 +502,8 @@ async function collectRun(
   const { durationMs } = exited.value;
 
   const parsed = backend.parseResult(rawOutput);
-  // A backend-reported failure wins even when an earlier assistant message
-  // produced text before a tool/provider failure terminated the turn.
-  if (parsed.errorMessage) return reportedFailure(backend, parsed.errorMessage);
+  const failure = outputFailure(backend, parsed);
+  if (failure !== null) return failure;
   // parseResult returning null means the backend recognised no structured
   // assistant text in a *successful* (exit 0) run — a parser/output-format
   // mismatch, not a real reply. Surface it instead of silently shipping raw
@@ -463,6 +557,14 @@ function applyStreamDelta(progress: StreamProgress, delta: StreamDelta): StreamP
         phase: 'text',
         blockText: progress.blockText + delta.text,
         text: progress.text + delta.text,
+      };
+    case 'discard_text':
+      // The current block is always the end of `text`.
+      return {
+        ...progress,
+        phase: 'text',
+        blockText: '',
+        text: progress.text.slice(0, progress.text.length - progress.blockText.length),
       };
     default:
       return assertNever(delta);
@@ -560,10 +662,8 @@ function streamedReply(
   // message-end frame was missing/unparseable, so warn for the same diagnostic
   // reason (silent format drift otherwise looks like a healthy short reply).
   const parsed = backend.parseResult(rawOutput);
-  // A backend-reported failure wins even if partial text streamed before the
-  // provider rejected the turn. Treating narration as success would suppress
-  // retries and could persist an incomplete response.
-  if (parsed.errorMessage) return reportedFailure(backend, parsed.errorMessage);
+  const failure = outputFailure(backend, parsed);
+  if (failure !== null) return failure;
   if (parsed.text === null) {
     if (progress.text.length === 0) {
       const detail = 'produced no assistant text on exit-0 stream';
@@ -606,17 +706,22 @@ export async function runAgentStreaming(
   options: AgentOptions,
   onChunk: OnStreamChunk,
 ): Promise<AgentResult> {
-  return withSandbox(backend, options, (sandbox) => streamRun(backend, options, onChunk, sandbox));
+  return withSandbox(backend, options, (sandbox) =>
+    withLaunch(backend, options, (launch) =>
+      streamLaunch(backend, options, onChunk, launch, sandbox),
+    ),
+  );
 }
 
-async function streamRun(
+async function streamLaunch(
   backend: AgentBackend,
   options: AgentOptions,
   onChunk: OnStreamChunk,
+  launch: Launch,
   sandbox: OpenSandbox | null,
 ): Promise<AgentResult> {
   if (options.signal?.aborted) return stoppedRun(null, 0);
-  const started = await startRun(backend, options, sandbox);
+  const started = await startRun(backend, options, launch, sandbox);
   if (!started.ok) return failed(started.error);
   const run = started.value;
 
