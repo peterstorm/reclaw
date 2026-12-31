@@ -45,14 +45,12 @@ is partly the agent's own frame and partly text that a model wrote, such as the 
 - The end of a screen goes to Telegram without being asked for. Nothing of it is logged, nor is an answer.
 - Questions where rows are ticked are told of like others, and are answered at the computer. So are menus without numbers (pi's, and agy's
   settings) and any other menu.
-- How agy ends an answer was not recorded yet. It is read like pi's: the last paragraph above the box.
 - An agent that needs the user and does not ask is not noticed. Reclaw counts on the agents' own instructions to have them end with the
   question (the rule on when to stop, in the user's dotfiles), and cannot see to it. A question that is only polite is
   told of as well. A model that judges each ending would find more, and would cost something each time that an agent stops.
 - A question in words that stood there before reclaw started is not told of, unlike one in a menu: most of those are old.
 - A long command has no yes in the chat. The message says so.
 - How an agent draws its menu is no interface. When one changes, buttons go missing before a wrong one appears.
-- agy's permission is read as it was recorded. Answering one in agy was not tried on a real one yet: its quota was used up.
 - A question that is asked again with nothing else changed on the screen has the same hash. An old button then answers it, with the same words
   in sight.
 - Own words that are pasted but not seen in their row stay where they are. The chat says that they have to be removed at the computer.
