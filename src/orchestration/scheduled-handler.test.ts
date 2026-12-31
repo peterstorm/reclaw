@@ -12,7 +12,7 @@ import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
 import { parseFileGrants } from '../core/file-grants.js';
 import type { ClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
-import type { ScheduledJob, SkillConfig, SkillRegistry } from '../core/types.js';
+import type { ScheduledJob, ScheduledOutcome, SkillConfig, SkillRegistry } from '../core/types.js';
 import type {
   AgentSessionId,
   ConversationGeneration,
@@ -23,7 +23,11 @@ import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { AgentResult } from '../infra/agent-backends/index.js';
 import type { SessionStore } from '../infra/session-store.js';
 import type { TelegramAdapter } from '../infra/telegram.js';
-import { type ScheduledDeps, handleScheduledJob } from './scheduled-handler.js';
+import {
+  type ScheduledActivityOutcome,
+  type ScheduledDeps,
+  handleScheduledJob as handle,
+} from './scheduled-handler.js';
 
 const mockReadFile = fs.readFile as ReturnType<typeof vi.fn>;
 
@@ -97,6 +101,23 @@ const makeSessionStore = (): SessionStore & {
   saveMessageReference: vi.fn().mockResolvedValue(undefined),
   getMessageReference: vi.fn().mockResolvedValue(null),
 });
+
+/** The handler, without scripts unless the test gives a loader. */
+type TestDeps = Omit<ScheduledDeps, 'importScriptModule'> & Partial<ScheduledDeps>;
+function handleScheduledJob(
+  job: ScheduledJob,
+  deps: TestDeps & { readonly completionMode: 'durable' },
+): Promise<ScheduledActivityOutcome>;
+function handleScheduledJob(job: ScheduledJob, deps: TestDeps): Promise<ScheduledOutcome>;
+function handleScheduledJob(
+  job: ScheduledJob,
+  deps: TestDeps,
+): Promise<ScheduledOutcome | ScheduledActivityOutcome> {
+  return handle(job, {
+    importScriptModule: () => Promise.reject(new Error('this test has no script')),
+    ...deps,
+  });
+}
 
 const makeRunAgent = (result: AgentResult) => vi.fn().mockResolvedValue(result);
 
