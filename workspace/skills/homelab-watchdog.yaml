@@ -14,7 +14,7 @@ promptTemplate: |
 
   ## Checks to run
 
-  Run each check via Bash. If a command fails, note it and move on — but a failed check is **not** a healthy check. Track every probe that errored, timed out, or returned nothing usable (kubectl unreachable, redis-cli connection refused, permission denied, empty output).
+  Run each check via Bash. If a command fails, note it and move on — but a failed check is **not** a healthy check. Track every probe that errored, timed out, or returned nothing usable (kubectl unreachable, redis-cli connection refused, permission denied, `NOT CHECKED`, or no output at all). Every check prints something when it is healthy, so silence is a failed probe.
 
   **ALL_CLEAR is only valid when every check actually ran and came back healthy.** If any probe failed, do NOT respond ALL_CLEAR — send a ⚠️ Warning listing which check(s) could not run and why (one line each), plus any real alerts. Silence must always mean "checked, everything is fine".
 
@@ -22,7 +22,7 @@ promptTemplate: |
   ```
   df -h / | tail -1
   ```
-  Alert if usage > 85%. At 90%+ it's urgent. Suggest cleanup actions in this order:
+  Alert if usage > 85%. At 90%+ it's urgent. Before you suggest a cleanup, measure what it frees ("Disk at 90% or more", steps 2 and 4) and give the size; leave out one that frees nothing. In this order:
   - **Biggest lever is usually `/var/data` (media server), not `/nix`.** Check `du -h -d1 /var/data 2>/dev/null | sort -rh | head`. Reclaimable space = non-hardlinked torrent files (`stat -c %h` shows links=1). The media library (`media/`) is off-limits — only torrent duplicates are safe to remove.
   - `nix-collect-garbage -d` (NixOS store bloat) — requires sudo; surface as "ask user to run", don't claim done.
   - `k3s crictl rmi --prune` (unused container images) — requires sudo; same caveat.
@@ -36,22 +36,23 @@ promptTemplate: |
 
   ### 3. Unhealthy pods
   ```
-  kubectl get pods --all-namespaces --no-headers 2>&1 | grep -v 'Running\|Completed'
+  if pods=$(kubectl get pods --all-namespaces --no-headers 2>&1); then
+    printf '%s\n' "$pods" | awk '{split($3,r,"/")} $4!="Completed" && ($4!="Running" || r[1]!=r[2]) {print; n++} END{print n+0 " unhealthy of " NR " pods"}'
+  else echo "NOT CHECKED: $pods"; fi
   ```
-  Summarize by status (CrashLoopBackOff, ContainerStatusUnknown, Error, ImagePullBackOff, Pending, etc.). Don't list every pod — group by namespace and status with counts.
+  A pod that is Running but not ready (`0/1`) is listed too: it gets no traffic. One that started in the last few minutes may only need time. Summarize by status (CrashLoopBackOff, ContainerStatusUnknown, Error, ImagePullBackOff, Pending, not ready, etc.). Don't list every pod — group by namespace and status with counts.
 
   If there are ContainerStatusUnknown pods, these are usually remnants of node pressure events and can be cleaned up. Suggest which namespaces have the worst buildup.
 
-  For CrashLoopBackOff pods, note the restart count:
-  ```
-  kubectl get pods --all-namespaces --no-headers 2>&1 | grep CrashLoop
-  ```
+  For CrashLoopBackOff pods, note the restart count (the fifth column).
 
   ### 4. Pod restart counts
   ```
-  kubectl get pods --all-namespaces --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,RESTARTS:.status.containerStatuses[0].restartCount 2>&1 | awk '$3 > 10 && $1 !~ /^(transmission)$/ {print}'
+  if pods=$(kubectl get pods --all-namespaces --no-headers 2>&1); then
+    printf '%s\n' "$pods" | awk '$4!="Completed" && $5+0 > 10 && $1 !~ /^(transmission)$/ {print; n++} END{print n+0 " pods with more than 10 restarts"}'
+  else echo "NOT CHECKED: $pods"; fi
   ```
-  Flag pods with >10 restarts — they're silently failing and recovering.
+  Flag pods with >10 restarts — they're silently failing and recovering. The count is over all containers of the pod; the time in brackets is the last restart.
   Muted namespaces: `transmission` (known noisy, restarts are harmless).
 
   ### 5. ArgoCD sync status
@@ -80,9 +81,9 @@ promptTemplate: |
   ### 7b. Reclaw memory composition (anon vs page cache)
   ```
   CG=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/reclaw.service
-  grep -E '^(anon|file) ' $CG/memory.stat 2>/dev/null | awk '{printf "%s: %.2fG\n", $1, $2/1073741824}'
+  for i in 1 2; do grep -E '^(anon|file) ' $CG/memory.stat | awk '{printf "%s: %.2fG  ", $1, $2/1073741824} END{print ""}'; [ $i = 2 ] || sleep 30; done
   ```
-  The cgroup `memory.peak`/`memory.current` includes **page cache** charged when reclaw-hosted sessions read big files — a multi-G "peak" is normal and NOT a leak. Alert only if **anon** exceeds 2G sustained (real process-memory hog; the 2026-09-18 "13.2G peak" was ~95% reclaimable cache, anon was 0.32G). Ignore file-cache growth entirely.
+  The cgroup `memory.peak`/`memory.current` includes **page cache** charged when reclaw-hosted sessions read big files — a multi-G "peak" is normal and NOT a leak. Alert only if **anon** exceeds 2G in both readings (real process-memory hog; the 2026-09-18 "13.2G peak" was ~95% reclaimable cache, anon was 0.32G). Ignore file-cache growth entirely.
 
   ### 8. Reclaw self-check
   ```
@@ -103,29 +104,38 @@ promptTemplate: |
   for svc in obsidian-headless-sync ssh-agent fugue merge-desk.timer; do
     printf "%-30s %s\n" "$svc" "$(systemctl --user is-active $svc 2>&1)"
   done
-  printf "%-30s %s\n" "sops-nix result" "$(systemctl --user show sops-nix -p Result --value 2>&1)"
-  printf "%-30s %s\n" "merge-desk result" "$(systemctl --user show merge-desk -p Result --value 2>&1)"
+  for svc in sops-nix merge-desk; do
+    printf "%-30s %s\n" "$svc" "$(systemctl --user show $svc -p LoadState -p Result 2>&1 | tr '\n' ' ')"
+  done
+  if log=$(journalctl --user -u merge-desk --since "1 hour ago" --no-pager -o cat 2>&1); then
+    echo "merge-desk: $(printf '%s\n' "$log" | grep -c '^Finished ') good and $(printf '%s\n' "$log" | grep -c 'Failed with result') failed rounds in the last hour"
+    printf '%s\n' "$log" | grep -vE '^(Starting|Finished|asked about|took back) |^merge-desk.service: |^Failed to start ' | sort | uniq -c | sort -rn | head -8
+  else echo "NOT CHECKED: $log"; fi
   ```
-  Alert if one of the four is not active, or if the `sops-nix` result is not `success`. `fugue` shows the questions about pull requests and `merge-desk` asks them, so without them the chat only stays quiet. `merge-desk` is a oneshot that runs every five minutes, and one failed round means little: when its result is not `success`, read `journalctl --user -u merge-desk --since "1 hour ago" --no-pager -o cat | grep 'merge desk:' | sort | uniq -c` and alert if the same problem is there three times or more. `sops-nix` is a successful `Type=oneshot` service and is expected to show `inactive (dead)` after it decrypts secrets; never alert on that state alone. `obsidian-headless-sync` is especially important — if it's down, vault notes written by reclaw won't reach Obsidian cloud sync. Check its recent logs for "Disconnected" / "Connecting..." stalls:
+  Alert if one of the four is not active, if `sops-nix` or `merge-desk` is not `LoadState=loaded` (a unit that is gone still says `success`), or if the result of `sops-nix` is not `success`. `fugue` shows the questions about pull requests and `merge-desk` asks them, so without them the chat only stays quiet. `merge-desk` runs every five minutes, so about eleven rounds an hour. One failed round means little; alert when three or more failed, or when there was no good round at all, and give the reason from the lines below the counts, if there are any (an expired `gh` login shows up there). `sops-nix` is a successful `Type=oneshot` service and is expected to show `inactive (dead)` after it decrypts secrets; never alert on that state alone. `obsidian-headless-sync` is especially important — if it's down, vault notes written by reclaw won't reach Obsidian cloud sync. Check its recent logs for "Disconnected" / "Connecting..." stalls:
   ```
   journalctl --user -u obsidian-headless-sync --since "1 hour ago" --no-pager 2>&1 | tail -5
   ```
   If the last log line is "Connecting..." and older than 10 minutes, the service is stalled and needs a restart. Suggest: `systemctl --user restart obsidian-headless-sync`
 
-  ### 10. Failed systemd timers (user + system)
+  ### 10. Failed units and dead timers (user + system)
   ```
-  systemctl --user list-timers --all --no-pager 2>&1 | grep -i 'n/a\|failed'
+  for scope in --user --system; do
+    if failed=$(systemctl $scope list-units --failed --plain --no-legend --no-pager 2>&1); then
+      printf '%s\n' "$failed" | awk -v s=$scope 'NF {print; n++} END{print n+0 " failed units (" s ")"}'
+    else echo "NOT CHECKED ($scope): $failed"; fi
+    if timers=$(systemctl $scope list-timers --all --output=json 2>&1); then
+      printf '%s' "$timers" | jq -r --arg s "$scope" '[.[] | select((.next // 0) == 0)] | (.[] | "\(.unit) has no next run"), "\(length) timers without a next run (\($s))"'
+    else echo "NOT CHECKED ($scope): $timers"; fi
+  done
   ```
-  ```
-  systemctl list-timers --all --no-pager 2>&1 | grep -i 'n/a\|failed'
-  ```
-  Alert on timers that haven't fired or are in failed state (e.g. vdirsyncer, obsidian-git-sync).
+  Alert on every failed unit, such as a sync that a timer starts (vdirsyncer-sync, obsidian-git-sync), with the reason from `journalctl [--user] -u <unit> -n 20 --no-pager`. Leave out `merge-desk`: check 9 judges it. A timer without a next run never fires again, unless its service is running right now (`systemctl [--user] is-active <service>`).
 
   ### 11. Nix store size
   ```
   du -sh /nix/store 2>&1 | head -1
   ```
-  Alert if > 100GB. Suggest `nix-collect-garbage -d` to reclaim space (requires sudo — surface as "ask user to run").
+  Alert if > 100GB. Suggest `nix-collect-garbage -d` (requires sudo — surface as "ask user to run") only with the size that step 4 of "Disk at 90% or more" measures.
 
   ## Before sending a Critical: find the cause
 
@@ -144,7 +154,7 @@ promptTemplate: |
 
   2. **Where is it now?** Add the Nix store size from check 11. A path that prints no line timed out: report it as not measured, never as small.
   ```
-  printf '%s\0' /var/data /home /var/lib/docker /var/lib/rancher /var/lib/systemd /var/log /tmp | xargs -0 -P4 -I{} sudo -n timeout 60 du -xsh {} 2>/dev/null | sort -rh
+  printf '%s\0' /var/data /home /var/lib/docker /var/lib/rancher /var/lib/systemd /var/log /tmp | xargs -0 -P4 -I{} sudo -n timeout 45 du -xsh {} 2>/dev/null | sort -rh
   ```
   ```
   sudo -n docker system df
@@ -160,13 +170,17 @@ promptTemplate: |
 
   4. **What pins `/nix/store`?** `nix-gc.timer` runs nightly as root and does not expire generations in users' own profiles. Those, `.direnv` folders and forgotten `result` links keep old packages alive.
   ```
-  T=$(mktemp -d); nix-store -qR /run/current-system /run/booted-system | sort -u > $T/base
+  T=$(mktemp -d); SECONDS=0; nix-store -qR /run/current-system /run/booted-system | sort -u > $T/base
   size() { xargs -r du -sc 2>/dev/null | awk '$2=="total"{s+=$1} END{printf "%.1fG", s/1048576}'; }
-  echo "a GC would free now: $(sudo -n timeout 60 nix-store --gc --print-dead 2>/dev/null | size)"
-  sudo -n nix-store --gc --print-roots 2>/dev/null | tr -d '"' | awk '$1 ~ /^\// && $1 !~ /^\/(proc|run)\// && $3 ~ /^\/nix\/store/ {k=$1; sub(/-[0-9]+-link$/,"",k); sub(/\/\.direnv\/.*/,"/.direnv",k); print k, $3}' | sort -u > $T/roots
+  if sudo -n timeout 40 nix-store --gc --print-dead > $T/dead 2> $T/err; then echo "a GC would free now: $(size < $T/dead)"
+  else echo "a GC would free now: not measured ($(tail -1 $T/err))"; fi
+  sudo -n timeout 10 nix-store --gc --print-roots 2>/dev/null | tr -d '"' | awk '$1 ~ /^\// && $1 !~ /^\/(proc|run)\// && $3 ~ /^\/nix\/store/ {k=$1; sub(/-[0-9]+-link$/,"",k); sub(/\/\.direnv\/.*/,"/.direnv",k); print k, $3}' | sort -u > $T/roots
+  [ -s $T/roots ] || echo "roots: not measured"
   cut -d' ' -f1 $T/roots | sort -u | while read -r k; do
-    echo "$(awk -v k="$k" '$1==k{print $2}' $T/roots | xargs nix-store -qR 2>/dev/null | sort -u | comm -23 - $T/base | size) $k"
+    if [ $SECONDS -lt 80 ] && awk -v k="$k" '$1==k{print $2}' $T/roots | timeout 15 xargs nix-store -qR > $T/closure 2>/dev/null
+    then echo "$(sort -u $T/closure | comm -23 - $T/base | size) $k"; else echo "$k" >> $T/skipped; fi
   done | sort -rh | head -15
+  [ ! -s $T/skipped ] || echo "not measured: $(tr '\n' ' ' < $T/skipped)"
   ```
   Each line is what that profile (all generations) or project holds beyond the running system. Lines share packages and include the generation still in use, so they are upper limits: never add them up.
 
