@@ -8,6 +8,7 @@ import {
   agyLogin,
   agyQuestion,
   agyRests,
+  agySays,
   agyShell,
   agyTrust,
   agyWorks,
@@ -272,6 +273,9 @@ describe('how its answer ends', () => {
   it('is read from the screens of real agents', () => {
     expect(endingOn(claudeAsksInWords, CLAUDE)).toBe('Shall I also update the docs?');
     expect(endingOn(piAsksInWords, PI)).toBe('Shall I also update the docs?');
+    // The answer before it ended with a question.
+    expect(agySays).toContain('Shall I also update the docs?');
+    expect(endingOn(agySays, AGY)).toBe('All is well.');
   });
 
   it.each([
