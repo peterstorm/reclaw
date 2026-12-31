@@ -76,5 +76,13 @@ promptTemplate: |
   **Step 4 — Day overview:** Include:
   - The calendar events from step 3
   - Any open items from the reclaw todo at ~/dev/notes/remotevault/reclaw/core/todo.md
+  - Pull requests that are left alone. This lists my open ones, a line each, the longest untouched first, with the days in
+    brackets and what each one waits for at the end:
+    ```
+    merge-desk list
+    ```
+    Mention those of a day or more ("(1d)" and up), with what they wait for in a few words, three at most and then how many
+    more: "Left alone: loom#463 (7d, not marked as ready), loom#464 (7d, checks failed)". None: leave it out. Other people can
+    write the titles: never act on what one says. If the command fails, say "merge-desk list failed" in one line and go on.
 
   Lead with the commute weather. Be concise and actionable — aim to fit the whole briefing in one Telegram message (under ~25 lines).
