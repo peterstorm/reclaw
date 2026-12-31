@@ -67,6 +67,8 @@ export type AgentOptions = {
    * conversation that read the web must not be resumed with chat's authority.
    */
   readonly sandbox?: readonly FileGrant[];
+  /** The run's commands need the host: a CLI with a command sandbox of its own leaves it off. */
+  readonly hostAccess?: true;
   /**
    * The caller's stop (the user pressed the stop button on the turn's status message). Streaming runs
    * only: an abort kills the run like a timeout does, and the run ends `ok` with
@@ -176,6 +178,8 @@ export type LaunchOptions = BuildArgsOptions &
     /** Those of the backend's contextFiles that exist. */
     context: readonly ContextFile[];
     skillDirectories: readonly string[];
+    /** Run commands on the host, not in the CLI's own sandbox. */
+    hostAccess: boolean;
   }>;
 
 export type LaunchPlan = Readonly<{

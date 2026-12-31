@@ -449,6 +449,7 @@ name: Morning Briefing            # required — human-readable label (logs only
 schedule: "20 7 * * 1-5"          # cron, or null for on-demand/dependent-only. Server-local time.
 permissionProfile: scheduled      # required — 'scheduled', 'web-reader' (reads the open web; sandboxed) or 'chat'
 files: { read: [], write: [] }    # optional, web-reader only — the files its sandbox contains
+hostAccess: true                  # optional, never web-reader — its commands need systemd, sudo or localhost; see Running on agy
 environment: [GARMIN_EMAIL]       # optional — closed, explicit service-environment grants
 validityWindowMinutes: 60         # optional (default 30) — catch-up discards a fire older than this
 timeout: 600                      # optional SECONDS. OMIT to inherit SCHEDULED_TIMEOUT_MS (20 min).
@@ -493,7 +494,7 @@ When a cron fires, the scheduler builds a `ScheduledJob` and calls `enqueueSched
 
 `agy` is Google's Antigravity CLI (ADR 0028). Use it as the service's backend (`AGENT_BACKEND=agy`), for one skill (`backend: agy`), or in a `fallback:` or `RECLAW_CHAT_FALLBACK` list. Sign in once on the host, over SSH: `agy login --no-browser`.
 
-It differs from Claude and Pi in what a run can reach, because agy runs commands in a sandbox of its own and reclaw keeps that on:
+It differs from Claude and Pi in what a run can reach, because agy runs commands in a sandbox of its own, which reclaw turns off only for a skill with `hostAccess: true`:
 
 | On agy | |
 |---|---|
@@ -504,7 +505,7 @@ It differs from Claude and Pi in what a run can reach, because agy runs commands
 
 A conversation keeps the tools and system prompt it started with. A reply to a scheduled skill's message therefore has that skill's smaller tool set; `/new` starts one with all of chat's.
 
-So `homelab-watchdog`, which checks exactly the services in the second row, and `skill-quality-monitor`, which reads the journal, need `backend: claude` before `AGENT_BACKEND` becomes `agy`.
+**`hostAccess: true`** is for a skill whose job is the second row. On agy its commands run on the host without the sandbox, with all the user can do, passwordless `sudo` included; on Claude and Pi they always do. `homelab-watchdog` and `skill-quality-monitor` have it, and a test keeps the list to those two. A `web-reader` skill cannot have it, and a script skill does not need it. It is for the skill's own run: on agy, a reply to its message is a chat turn in the sandbox again, so it cannot restart a service.
 
 Skills are not part of this repo — they live in the workspace at `~/dev/claude-plugins/reclaw/workspace/skills/`. See the workspace's `CLAUDE.md` for skill conventions.
 

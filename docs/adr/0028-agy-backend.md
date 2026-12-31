@@ -28,10 +28,15 @@ assumptions. What follows was measured on agy 1.6.1.
 - **`AgentBackend` is a union.** An `ArgvBackend` (Claude, Pi) builds argv. A `FileBackend` (agy) plans a launch: argv,
   stdin and files. Planning is pure. The runner writes the files to a private directory and removes it after the run.
   Nothing is installed in `~/.gemini`, where it would reach the user's own agy sessions.
-- **agy's sandbox stays on, and there is no setting to turn it off.** Commands reach the user's files, and the web in
+- **agy's sandbox stays on, except for a skill that says `hostAccess: true`.** Commands reach the user's files, and the web in
   a run with a web tool. The runner resolves `PATH` into the Nix store, so the tools are found, and a run with commands may always read the store: the
-  sandbox mounts only what may be read, and without the loader no program starts. There is no `command(…)` permission rule, because agy runs a
-  command that such a rule matches outside the sandbox.
+  sandbox mounts only what may be read, and without the loader no program starts. There is no `command(…)` permission rule,
+  because agy's docs let a command that matches one leave the sandbox. Measured, the rule alone did not take one out.
+- **`hostAccess` turns the sandbox off for one skill's run.** The watchdog and the quality monitor check systemd, Redis and
+  Kubernetes, which no rule opens. Their runs get `enableTerminalSandbox: false` and `command(*)`, because a headless run
+  refuses each command no rule allows. That is what these skills can do on Claude and Pi. A list of allowed commands was
+  rejected: the checks are shell scripts, and a critical finding is investigated freely. The setting says what the skill
+  needs, not what agy should do, and a `web-reader` cannot have it.
 - **`web-reader` skills do not run on agy.** Reclaw's sandbox (ADR 0017) forbids the nested user namespace agy's needs.
   A skill that names agy, as its backend or a fallback, does not load. One that follows `AGENT_BACKEND` fails there as
   `configuration`, which sends it to its next fallback. `core/agent-sandbox.ts` says which backends can, for both.
@@ -49,8 +54,11 @@ assumptions. What follows was measured on agy 1.6.1.
 
 ## Consequences
 
-- A skill that needs systemd, Docker, Kubernetes, Redis or `~/.config` cannot do its work on agy. The agent is told that a
-  service it cannot reach is not known to be down. The README names the skills to pin first.
+- A skill that needs systemd, Docker, Kubernetes, Redis or `~/.config` needs `hostAccess` to do its work on agy. Without it
+  the agent is told that a service it cannot reach is not known to be down.
+- A skill with `hostAccess` gives Gemini the user's whole account, passwordless `sudo` included. Only its prompt says
+  read-only. A reply to its message is a chat turn, and is in the sandbox again. agy keeps the system prompt a
+  conversation started with, so the skill's own run is told that already.
 - agy masks the GitHub login and SSH keys, so an agy chat can implement and commit, and somebody else pushes. The agent is
   told so.
 - agy keeps the tools and system prompt a conversation started with. A reply to a scheduled skill's message has that

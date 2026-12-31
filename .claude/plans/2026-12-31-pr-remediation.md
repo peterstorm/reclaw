@@ -78,3 +78,18 @@ to them. It is now two tests, with every assertion kept; the one that needs pack
 - The Change Gate: `helper change-check --base HEAD`.
 - Known flake, not touched by this branch: "the ledger file › keeps a full-history answer as it came" failed once in three
   full runs before any edit, and passed alone three times.
+
+## After the review: `hostAccess`
+
+The user asked whether `homelab-watchdog` and `skill-quality-monitor` could run on agy too, instead of being pinned to
+Claude, and accepted that such a run has the user's whole account, passwordless `sudo` included.
+
+- **Measured on agy 1.6.1:** a `command(…)` rule alone leaves a command in the sandbox. `enableTerminalSandbox: false` takes
+  it out, and a headless run then refuses each command no rule allows, so the run also gets `command(*)`.
+- **`hostAccess: true` in a skill** says that its commands need the host. The parser refuses it for a `web-reader` and for a
+  script. Claude and Pi ignore it: their commands have no sandbox. A test keeps the list of skills to those two.
+- **One value decides:** `Commands` (`none`, `sandbox`, `host`) sets every agy setting, so they cannot disagree.
+- **A reply is in the sandbox again.** agy keeps the system prompt a conversation started with, so the host run is told this
+  already. Without that, a reply would report each service it cannot reach as down.
+- An unusable session id of a scheduled run is now logged, and the rules for a script skill sit in one parser: both for the lint of touched files.
+- The exchange calendar sweep of bond-kurs timed out in two full runs under load: it built a date formatter for each of its dates. It now shares one; the assertions are the same.

@@ -224,7 +224,7 @@ async function withLaunch(
   execute: (launch: Launch) => Promise<AgentResult>,
 ): Promise<AgentResult> {
   const env = runEnvironment(backend, options);
-  const { prompt, cwd, skillDirectories = [] } = options;
+  const { prompt, cwd, skillDirectories = [], hostAccess = false } = options;
   if (backend.startsFrom === 'argv') {
     return execute({ argv: backend.buildArgs(buildArgsOptions(options)), stdin: prompt, env });
   }
@@ -235,6 +235,7 @@ async function withLaunch(
       ...buildArgsOptions(options),
       prompt,
       skillDirectories,
+      hostAccess,
     });
   } catch (e) {
     return failed(preparationFailure(backend.name, e));

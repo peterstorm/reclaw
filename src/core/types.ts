@@ -664,11 +664,18 @@ export function scheduledFailed(error: string): ScheduledOutcome {
 export type SkillAgent = { readonly backend?: UnpinnedBackend } | ClaudeTarget;
 
 /**
- * What a skill's run may do. Only a web-reader is sandboxed, so only it has file grants: an
- * unsandboxed run can already open every file the user can.
+ * What a skill's run may do. Only a web-reader is in reclaw's sandbox, so only it has file grants:
+ * any other run can already open every file the user can.
  */
 export type SkillPermissions =
-  | { readonly permissionProfile: 'chat' | 'scheduled' }
+  | {
+      readonly permissionProfile: 'chat' | 'scheduled';
+      /**
+       * The skill's commands need the host itself: systemd, sudo, localhost. A backend with a
+       * command sandbox of its own (agy) leaves it off; the others have none.
+       */
+      readonly hostAccess?: true;
+    }
   | { readonly permissionProfile: 'web-reader'; readonly files: readonly FileGrant[] };
 
 /** Parsed from a YAML file in workspace/skills/. */

@@ -52,6 +52,7 @@ function fakeAgy({ stdout = OUTPUT, stderr = '', exitCode = 0 } = {}) {
     path: string | undefined;
     directory: string;
     agent: string;
+    settings: string;
     mode: number;
     stdin: string;
   }[] = [];
@@ -62,6 +63,7 @@ function fakeAgy({ stdout = OUTPUT, stderr = '', exitCode = 0 } = {}) {
       path: env?.PATH,
       directory,
       agent: readFileSync(join(directory, '.agents/plugins/reclaw/agents/reclaw.md'), 'utf8'),
+      settings: readFileSync(join(directory, 'settings.json'), 'utf8'),
       mode: statSync(join(directory, 'settings.json')).mode & 0o777,
       stdin: '',
     };
@@ -166,6 +168,17 @@ describe.each(RUNNERS)('%s with a backend that needs files', (_, run) => {
     expect(argv[argv.indexOf('--conversation') + 1]).toBe('c-0');
     expect(seen[0]?.agent).toContain('Persona.');
     expect(seen[0]?.agent).toContain('skills: ["/skills/vault"]');
+  });
+
+  it('takes a run out of the command sandbox only when it asks for the host', async () => {
+    const { seen, options } = fakeAgy();
+    const withCommands: AgentOptions = { ...options, allowedTools: ['Bash'] };
+    await run(agyBackend, withCommands);
+    await run(agyBackend, { ...withCommands, hostAccess: true });
+    expect(seen.map(({ settings }) => JSON.parse(settings).enableTerminalSandbox)).toEqual([
+      true,
+      false,
+    ]);
   });
 
   it.runIf(HAS_STORE)('gives it a PATH that works where /run is hidden', async () => {

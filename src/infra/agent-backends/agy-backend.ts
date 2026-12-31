@@ -5,9 +5,9 @@
  * or a tool list. Both live in an agent file, and permissions in a settings file, so a run is
  * planned as argv, stdin and files (FileBackend), and the runner writes the files.
  *
- * Commands run in agy's own sandbox, which stays on. It reaches the user's files, and the web when
- * the run has a web tool, but not ~/.config, sudo, systemd, Docker, localhost or any address given
- * as an IP.
+ * Commands run in agy's own sandbox. It reaches the user's files, and the web when the run has a web
+ * tool, but not ~/.config, sudo, systemd, Docker, localhost or any address given as an IP. Only a run
+ * with `hostAccess` goes without it, and then its commands can do all the user can.
  */
 
 import { join } from 'node:path';
@@ -61,17 +61,23 @@ const AGY_TOOLS: ReadonlyMap<string, readonly AgyTool[]> = new Map([
 const wholeToolName = (tool: string): string | null =>
   tool.endsWith('(*)') ? tool.slice(0, -'(*)'.length) : tool.includes('(') ? null : tool;
 
+/** Where a run's commands run, if it may run any. */
+type Commands = 'none' | 'sandbox' | 'host';
+
 type Grants = Readonly<{
   tools: ReadonlySet<AgyTool>;
+  commands: Commands;
   web: boolean;
   /** Whether the run may use the configured skills. */
   skills: boolean;
 }>;
 
-function grantsFor(allowedTools: readonly string[]): Grants {
+function grantsFor({ allowedTools, hostAccess }: LaunchOptions): Grants {
   const names = new Set(allowedTools.map(wholeToolName).filter((name) => name !== null));
+  const tools = new Set([...names].flatMap((name) => AGY_TOOLS.get(name) ?? []));
   return {
-    tools: new Set([...names].flatMap((name) => AGY_TOOLS.get(name) ?? [])),
+    tools,
+    commands: !tools.has('run_command') ? 'none' : hostAccess ? 'host' : 'sandbox',
     web: names.has('WebSearch') || names.has('WebFetch'),
     skills: names.has('Skill'),
   };
@@ -89,18 +95,29 @@ const PROMPT = 'prompt.md';
 /** agy silently cuts a message off somewhere above 190 KB. A longer one goes to a file. */
 export const MAX_MESSAGE_BYTES = 150_000;
 
-const COMMAND_NOTE = `# Commands
-
-Your commands run in a sandbox. They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.
+const SANDBOX_REACH = `They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.
 
 You can edit, test and commit in the user's repositories. You have no GitHub login or SSH key, so you cannot push or open a pull request: leave the work committed on a branch, and tell the user which one to push.`;
+
+/**
+ * What the agent is told about its commands. agy keeps the system prompt a conversation started
+ * with, and a reply to a host run is in the sandbox: that run is told now, or the reply reports
+ * every service it cannot reach as down.
+ */
+const COMMAND_NOTES: Readonly<Record<Commands, readonly string[]>> = {
+  none: [],
+  sandbox: [`# Commands\n\nYour commands run in a sandbox. ${SANDBOX_REACH}`],
+  host: [
+    `# Commands\n\nIn your first task your commands run on the host, with all the user can do. Once the user replies to you, they run in a sandbox instead, and from then on this holds:\n\n${SANDBOX_REACH}`,
+  ],
+};
 
 const contextSection = ({ path, text }: ContextFile): string => `# From ${path}\n\n${text.trim()}`;
 
 function instructions({ appendSystemPrompt, context }: LaunchOptions, grants: Grants): string {
   return [
     appendSystemPrompt ?? "Do what the user's message asks.",
-    ...(grants.tools.has('run_command') ? [COMMAND_NOTE] : []),
+    ...COMMAND_NOTES[grants.commands],
     ...context.map(contextSection),
   ].join('\n\n');
 }
@@ -135,7 +152,7 @@ function agentFile(
     // Nothing from the working directory or ~/.gemini joins in: only what this file names.
     'inheritCustomizations: false',
     'inheritMcp: false',
-    `commandExecutionPolicy: ${grants.tools.has('run_command') ? 'sandbox' : 'off'}`,
+    `commandExecutionPolicy: ${grants.commands === 'sandbox' ? 'sandbox' : 'off'}`,
     'model: inherit',
     '---',
     '',
@@ -146,23 +163,25 @@ function agentFile(
 
 /**
  * What runs without asking; headless agy refuses the rest. There is deliberately no `command(…)`
- * rule: agy also runs a command such a rule matches outside its sandbox.
+ * rule while the sandbox is on: agy's docs let a command that matches one leave it.
  */
 function settingsFile(grants: Grants, promptPath: string | null): string {
-  const { tools, web } = grants;
+  const { tools, commands, web } = grants;
   return JSON.stringify({
     // Empty on purpose. Without this key a headless run is in auto mode, where another model
     // approves leaving the sandbox.
     agentMode: '',
-    toolPermission: tools.has('run_command') ? 'proceed-in-sandbox' : 'request-review',
-    enableTerminalSandbox: true,
+    toolPermission: commands === 'sandbox' ? 'proceed-in-sandbox' : 'request-review',
+    enableTerminalSandbox: commands !== 'host',
     allowNonWorkspaceAccess: tools.has('read_file') || tools.has('write_file'),
     permissions: {
       allow: [
         ...(tools.has('read_file') ? ['read_file(*)'] : []),
         ...(promptPath !== null ? [`read_file(${promptPath})`] : []),
         // The sandbox mounts what may be read. Without the store no program in it starts on NixOS.
-        ...(tools.has('run_command') ? ['read_file(/nix/store)'] : []),
+        ...(commands === 'sandbox' ? ['read_file(/nix/store)'] : []),
+        // Without the sandbox a headless run refuses every command that no rule allows.
+        ...(commands === 'host' ? ['command(*)'] : []),
         ...(tools.has('write_file') || tools.has('edit_file') ? ['write_file(*)'] : []),
         ...(web ? ['read_url(*)'] : []),
       ],
@@ -202,7 +221,7 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
   const { prompt, runDirectory } = opts;
   const promptPath =
     Buffer.byteLength(prompt, 'utf8') > MAX_MESSAGE_BYTES ? join(runDirectory, PROMPT) : null;
-  const grants = grantsFor(opts.allowedTools);
+  const grants = grantsFor(opts);
   // A run that must read its prompt gets the tool for it. The settings are given `grants`, so the
   // tool opens that one file and no other.
   const agentGrants: Grants =

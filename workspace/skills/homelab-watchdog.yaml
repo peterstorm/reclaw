@@ -1,6 +1,8 @@
 name: Homelab Watchdog
 schedule: "0 10 * * *"  # daily at 10:00. Re-enabled 2026-06-27 (was paused 2026-05-15, prior "0 */6 * * *"). Manually triggerable via /run homelab-watchdog.
 permissionProfile: scheduled
+# The checks need systemd, sudo, Redis and Kubernetes: on agy, run without agy's command sandbox.
+hostAccess: true
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 30

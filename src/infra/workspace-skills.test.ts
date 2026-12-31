@@ -46,6 +46,13 @@ describe('the workspace skills', () => {
     expect(outside).toEqual([]);
   });
 
+  it('gives the host to the skills that check it, and to no other', () => {
+    const onHost = promptSkills
+      .filter(({ skill }) => 'hostAccess' in skill)
+      .map(({ file }) => file);
+    expect(onHost).toEqual(['homelab-watchdog.yaml', 'skill-quality-monitor.yaml']);
+  });
+
   it('lets no agent read what strangers wrote on dotslash.dev', () => {
     const readers = promptSkills
       .filter(({ prompt }) => /contacts\.jsonl|dotslash-contacts/.test(prompt))

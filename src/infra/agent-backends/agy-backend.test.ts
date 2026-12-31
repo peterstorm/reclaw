@@ -10,6 +10,7 @@ const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
     runDirectory: '/run-dir',
     context: [],
     skillDirectories: [],
+    hostAccess: false,
     ...over,
   });
 
@@ -111,11 +112,12 @@ describe('agyBackend.planLaunch', () => {
     expect(frontmatter(plan({ allowedTools: ['Bash(git:*)'] })).tools).toBe('[]');
   });
 
+  const tool = fc.oneof(
+    fc.constantFrom('Bash', 'Bash(*)', 'Bash(git:*)', 'Read', 'Write', 'Skill', 'recall'),
+    fc.string(),
+  );
+
   it('keeps the command sandbox on, and never lets a rule take a command out of it', () => {
-    const tool = fc.oneof(
-      fc.constantFrom('Bash', 'Bash(*)', 'Bash(git:*)', 'Read', 'Write', 'Skill', 'recall'),
-      fc.string(),
-    );
     fc.assert(
       fc.property(fc.array(tool), (allowedTools) => {
         const launch = plan({ allowedTools });
@@ -152,6 +154,44 @@ describe('agyBackend.planLaunch', () => {
       allowNonWorkspaceAccess,
       permissions: { allow, deny: [] },
     });
+  });
+
+  it('leaves the sandbox only in a run with host access and commands, in every setting at once', () => {
+    fc.assert(
+      fc.property(fc.array(tool), (allowedTools) => {
+        const sandboxed = plan({ allowedTools });
+        const launch = plan({ allowedTools, hostAccess: true });
+        if (!frontmatter(sandboxed).tools?.includes('"run_command"')) {
+          expect(launch).toEqual(sandboxed);
+          return;
+        }
+        expect(frontmatter(launch).commandExecutionPolicy).toBe('off');
+        expect(settings(launch)).toMatchObject({
+          // Not auto mode, where another model decides, and no blanket approval of other tools.
+          agentMode: '',
+          toolPermission: 'request-review',
+          enableTerminalSandbox: false,
+        });
+        const allow = (from: LaunchPlan): string[] => settings(from).permissions.allow;
+        expect(allow(launch)).toContain('command(*)');
+        // Nothing else is opened.
+        expect(allow(launch).filter((rule) => !allow(sandboxed).includes(rule))).toEqual([
+          'command(*)',
+        ]);
+      }),
+    );
+  });
+
+  it('tells a run on the host, and its helper, that a reply will be in the sandbox', () => {
+    const launch = plan({ allowedTools: ['Bash', 'Task'], hostAccess: true });
+    for (const path of [AGENT_FILE, HELPER_FILE]) {
+      expect(agentFile(launch, path)).toContain('your commands run on the host');
+      expect(agentFile(launch, path)).toContain(
+        'Once the user replies to you, they run in a sandbox',
+      );
+      expect(agentFile(launch, path)).toContain('is not known to be down');
+      expect(frontmatter(launch, path)).toMatchObject({ commandExecutionPolicy: 'off' });
+    }
   });
 
   it("lets nothing of the user's own agy setup join in", () => {
