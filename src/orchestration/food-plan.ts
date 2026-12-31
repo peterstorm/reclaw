@@ -240,6 +240,9 @@ const readNeeds = async (
 /** What to tell the user, and which dishes that names. */
 export type WeekPlan = { readonly text: string; readonly dishes: readonly string[] };
 
+const isForUs = (recipe: Recipe, settings: FoodPlanSettings): boolean =>
+  notForUsIn(recipe, settings).length === 0;
+
 /** This week's suggestion, or why there is none. It only reads. */
 const planWeek = async (
   { history, now, readBookmarks, ...ports }: Omit<FoodPlanPorts, 'readSettings'>,
@@ -252,11 +255,9 @@ const planWeek = async (
   const sites = await readSiteDishes(ports.readPage);
   const needs = await readNeeds(ports, today);
   const isBookmark = ({ id }: Dish): boolean => bookmarks.some((dish) => dish.id === id);
-  const isForUs = (recipe: Recipe): boolean => notForUsIn(recipe, settings).length === 0;
   return atStore({ ...ports, now }, async (store): Promise<Result<WeekPlan, MealError>> => {
     const shelves = await openShelves(store);
     if (!shelves.ok) return shelves;
-    const { people } = settings;
     const weekend = await openWeekend(
       store,
       {
@@ -264,16 +265,16 @@ const planWeek = async (
         bookmarks: rotation([{ name: BOOKMARKS, dishes: bookmarks }], past, friday),
         sites: rotation(sites.shelves, past, friday).filter((dish) => !isBookmark(dish)),
       },
-      people * WEEKEND_DAYS,
-      (recipe) => isForUs(recipe) && isSold(recipe, settings),
+      settings.people * WEEKEND_DAYS,
+      (recipe) => isForUs(recipe, settings) && isSold(recipe, settings),
     );
     if (!weekend.ok) return weekend;
     const { dishes, unread } = weekend.value;
     const burgers = await openDishes(
       store,
       rotation([shelves.value.burgers], past, friday),
-      { wanted: 1, portions: people },
-      (recipe) => isOfBeef(recipe) && isForUs(recipe),
+      { wanted: 1, portions: settings.people },
+      (recipe) => isOfBeef(recipe) && isForUs(recipe, settings),
     );
     if (!burgers.ok) return burgers;
     const slots = await store.slots(SLOT_DAYS);

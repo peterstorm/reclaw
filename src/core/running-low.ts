@@ -140,8 +140,8 @@ export const lowLines = (low: RunningLow): readonly string[] => {
 /** The products a food plan lists as running low. The other side of `lowLines`. */
 export const lowIn = (message: string): readonly Extra[] =>
   message.split('\n').flatMap((line) => {
-    const [, packs, name, atStore, productId] = ITEM_LINE.exec(line) ?? [];
-    return name === undefined || atStore === undefined || productId === undefined
-      ? []
-      : [{ productId, packs: Number(packs), name, atStore }];
+    const item = ITEM_LINE.exec(line);
+    if (item === null) return [];
+    const [, packs, name = '', atStore = '', productId = ''] = item;
+    return [{ productId, packs: Number(packs), name, atStore }];
   });
