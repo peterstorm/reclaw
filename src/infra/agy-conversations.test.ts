@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -242,4 +242,24 @@ describe('listAgyConversations', () => {
       warn.mockRestore();
     }
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'rethrows non-ENOENT errors when checking transcript presence under brain/',
+    () => {
+      const db = createIndex();
+      const matchingUris = JSON.stringify([`file://${workspace}`]);
+      insert(db, { id: 'locked', uris: matchingUris, agent: 'reclaw', modified: recent });
+      db.close();
+      const brainDir = join(agyRoot, 'brain');
+      mkdirSync(brainDir, { recursive: true });
+      chmodSync(brainDir, 0o000);
+      try {
+        expect(() =>
+          listAgyConversations({ workspacePath: workspace, sinceMs, agyRoot }),
+        ).toThrow();
+      } finally {
+        chmodSync(brainDir, 0o700);
+      }
+    },
+  );
 });

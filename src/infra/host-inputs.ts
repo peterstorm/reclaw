@@ -133,6 +133,7 @@ const agySessions = async (
       sinceMs: options.sinceMs,
       agentNames: [AGY_CHAT_AGENT_NAME],
       agyRoot: options.agyRoot,
+      onWarning: warn,
     });
   } catch (error) {
     warn(`agy conversation index not readable, skipped: ${errorMessage(error)}`);

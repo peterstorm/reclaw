@@ -5,7 +5,7 @@
 // `brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl`.
 // Read-only: reclaw only inspects agy's conversations, never edits the index.
 
-import { existsSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,6 +26,7 @@ export type ListAgyConversationsOptions = Readonly<{
   sinceMs: number;
   agentNames?: readonly string[];
   agyRoot?: string;
+  onWarning?: (message: string) => void;
 }>;
 
 const stripTrailingSlashes = (value: string): string => value.replace(/\/+$/u, '');
@@ -139,7 +140,12 @@ export function listAgyConversations(
         'logs',
         'transcript_full.jsonl',
       );
-      if (!existsSync(transcriptPath)) continue;
+      try {
+        statSync(transcriptPath);
+      } catch (error) {
+        if (isMissingPath(error)) continue;
+        throw error;
+      }
       records.push({
         conversationId: row.conversation_id,
         agentName: row.agent_name,
@@ -151,9 +157,9 @@ export function listAgyConversations(
     db.close();
   }
   if (badSchemaRows > 0 || badWorkspaceRows > 0 || badTimestampRows > 0) {
-    console.warn(
-      `[agy-conversations] skipped malformed summary rows in ${dbPath} (schema=${badSchemaRows}, workspace_uris=${badWorkspaceRows}, timestamp=${badTimestampRows})`,
-    );
+    const message = `skipped malformed summary rows in ${dbPath} (schema=${badSchemaRows}, workspace_uris=${badWorkspaceRows}, timestamp=${badTimestampRows})`;
+    if (options.onWarning !== undefined) options.onWarning(message);
+    else console.warn(`[agy-conversations] ${message}`);
   }
   return records;
 }

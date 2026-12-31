@@ -482,6 +482,29 @@ describe('createHostInputResolver', () => {
     });
   });
 
+  it('forwards malformed agy summary row warnings into digest.scanWarnings', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    writeAgyIndex(paths.agyRoot, [
+      {
+        id: 'bad-time',
+        uris: JSON.stringify([`file://${paths.workspacePath}`]),
+        agent: 'reclaw',
+        modified: 'not a timestamp',
+      },
+    ]);
+
+    const result = await resolver()(['evolve-digest'], {
+      workspacePath: paths.workspacePath,
+      now: NOW,
+    });
+    if (result.evolveDigestPath === undefined) throw new Error('expected digest path');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('malformed summary rows'));
+    expect(readJson(result.evolveDigestPath)).toMatchObject({
+      sessionCount: 0,
+      scanWarnings: [expect.stringContaining('malformed summary rows')],
+    });
+  });
+
   it.skipIf(process.getuid?.() === 0)(
     'warns about an unreadable transcript and digests the readable ones',
     async () => {
