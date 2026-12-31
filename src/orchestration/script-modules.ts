@@ -7,8 +7,9 @@
 import { errorMessage } from '../core/error-message.js';
 import { type ScriptModule, scriptPathOf, splitByLoadedScripts } from '../core/script-skill.js';
 import type { SkillRegistry } from '../core/types.js';
+import type { ScriptSkillDeps } from './script-skill.js';
 
-type ImportModule = (absolutePath: string) => Promise<ScriptModule>;
+type ImportModule = ScriptSkillDeps['importModule'];
 
 export type ScriptModules = {
   /**
@@ -47,7 +48,8 @@ export const createScriptModules = (
       return splitByLoadedScripts(registry, skillsDir, loaded);
     },
     importModule: async (path) => {
-      const module = loaded?.get(path);
+      if (loaded === null) throw new Error('no script is loaded yet');
+      const module = loaded.get(path);
       if (module === undefined)
         throw new Error('it came after reclaw started: restart reclaw first');
       return module;

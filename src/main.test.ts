@@ -559,8 +559,8 @@ describe('bootstrap', () => {
       const { importScriptModule } = handleScheduledJobMock.mock.calls[0]?.[1] as Parameters<
         typeof handleScheduledJob
       >[1];
-      await expect(importScriptModule?.('/workspace/skills/bank.ts')).resolves.toBeDefined();
-      await expect(importScriptModule?.('/workspace/skills/food-plan.ts')).rejects.toThrow(
+      await expect(importScriptModule('/workspace/skills/bank.ts')).resolves.toBeDefined();
+      await expect(importScriptModule('/workspace/skills/food-plan.ts')).rejects.toThrow(
         'restart reclaw',
       );
     });

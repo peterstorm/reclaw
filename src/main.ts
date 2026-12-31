@@ -643,8 +643,8 @@ function reconcileOnRegistryChange(
   scheduler: CronScheduler,
   serviceBackend: AppConfig['agentBackend'],
 ): void {
-  const warnOfWaiting = warnOnce('Skills that wait for a restart of reclaw');
-  const warnOfInert = warnOnce('Skills with no fallback on another backend');
+  const warnOfWaiting = warnOfNew('Skills that wait for a restart of reclaw');
+  const warnOfInert = warnOfNew('Skills with no fallback on another backend');
   skillWatcher.onRegistryChange((registry) => {
     const { runnable, waiting } = scripts.admit(registry);
     warnOfWaiting(waiting);
@@ -658,7 +658,7 @@ function reconcileOnRegistryChange(
 }
 
 /** Logs the skills that were not in the list before. One that leaves it and returns is named again. */
-function warnOnce(what: string): (ids: readonly SkillId[]) => void {
+function warnOfNew(what: string): (ids: readonly SkillId[]) => void {
   let known: readonly SkillId[] = [];
   return (ids) => {
     const added = ids.filter((id) => !known.includes(id));

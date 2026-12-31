@@ -47,7 +47,7 @@ Code: `src/core/skill-config.ts` (parse), `src/core/types.ts` (SkillConfig),
 |---|---|---|
 | **Skill** | One YAML in `workspace/skills/`: name, optional cron `schedule` (null = on-demand only, `/run <id>`), permission profile, and a body. | A Claude Code "skill" or an agent persona |
 | **Prompt body** | `promptTemplate:` — the skill runs as an agent subprocess (FR-007), with optional backend/model/fallback. | — |
-| **Script body** | `script:` — the file name of a TypeScript module in the skills directory; the module exports `run(context)` and the service calls it in-process. No agent subprocess, no LLM, no quota. Loaded when reclaw starts; a new one waits for a restart (ADR 0032). | A bash script; a cron job outside reclaw |
+| **Script body** | `script:` — the file name of a TypeScript module in the skills directory; the module exports `run(context)` and the service calls it in-process. No agent subprocess, no LLM, no quota. Loaded when reclaw starts; a new or renamed file waits for a restart (ADR 0032). | A bash script; a cron job outside reclaw |
 | **Script context** | What `run` receives: `skillId`, `stateDir`, the skill's granted `env`, `now`. All I/O collaborators injected; the module's own logic imports pure functions from `src/core/`. | — |
 | **Script state dir** | `~/.cache/reclaw/script-skills/<skill-id>/` — the script's persistent directory; reads resolve absent files to `undefined`, writes are atomic (temp + rename). | The workspace; a Redis store |
 | **Script outcome** | `message` (delivered to every authorized user) or `silent` (nothing sent). A thrown or timed-out script fails the job and BullMQ retries it. | ALL_CLEAR (the prompt-body suppression sentinel a script never needs to emit) |

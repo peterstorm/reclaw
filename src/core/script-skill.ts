@@ -12,6 +12,7 @@
  * nothing-to-report conditions, not throw.
  */
 
+import { triggersOf } from './skill-dependencies.js';
 import type { SkillConfig, SkillId, SkillRegistry } from './types.js';
 
 /**
@@ -54,18 +55,20 @@ export const scriptPathOf = (skillsDir: string, { script }: { readonly script: s
 
 /**
  * The skills that can run, and those that wait for a restart: their script is not among the
- * `loaded` paths. A skill without a script needs none.
+ * `loaded` paths, or they depend on a skill that waits.
  */
 export const splitByLoadedScripts = (
   registry: SkillRegistry,
   skillsDir: string,
   loaded: { readonly has: (path: string) => boolean },
 ): { readonly runnable: SkillRegistry; readonly waiting: readonly SkillId[] } => {
-  const waits = (skill: SkillConfig): boolean =>
+  const isMissing = (skill: SkillConfig): boolean =>
     'script' in skill && !loaded.has(scriptPathOf(skillsDir, skill));
-  const skills = [...registry.values()];
+  const waiting = [...registry.values()]
+    .filter((skill) => [skill, ...triggersOf(skill, registry)].some(isMissing))
+    .map(({ id }) => id);
   return {
-    runnable: new Map([...registry].filter(([, skill]) => !waits(skill))),
-    waiting: skills.filter(waits).map(({ id }) => id),
+    runnable: new Map([...registry].filter(([id]) => !waiting.includes(id))),
+    waiting,
   };
 };

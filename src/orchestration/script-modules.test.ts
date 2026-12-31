@@ -1,5 +1,5 @@
 import fc from 'fast-check';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ScriptModule } from '../core/script-skill.js';
 import { parseSkillConfig } from '../core/skill-config.js';
 import { type SkillConfig, skillRegistryFromList } from '../core/types.js';
@@ -23,9 +23,6 @@ describe('the scripts of this process', () => {
   const logged = vi.spyOn(console, 'error');
   beforeEach(() => {
     logged.mockReset().mockImplementation(() => {});
-  });
-  afterEach(() => {
-    vi.clearAllMocks();
   });
 
   const modules = (importModule = vi.fn(async (path: string) => moduleOf(path))) => ({
@@ -58,6 +55,33 @@ describe('the scripts of this process', () => {
     expect(importModule).toHaveBeenCalledOnce();
   });
 
+  it('hold back what runs after one that waits, however far', () => {
+    const runsAfter = (id: string, trigger: string): SkillConfig => {
+      const parsed = parseSkillConfig(
+        `name: x\npermissionProfile: scheduled\ndependsOn: ${trigger}\npromptTemplate: x`,
+        `${id}.yaml`,
+      );
+      if (!parsed.ok) throw new Error(parsed.error);
+      return parsed.value;
+    };
+    const { scripts } = modules();
+    scripts.admit(registryOf(script('bank')));
+    const { runnable, waiting } = scripts.admit(
+      registryOf(
+        runsAfter('last', 'middle'),
+        runsAfter('middle', 'new'),
+        script('new'),
+        runsAfter('after-bank', 'bank'),
+        script('bank'),
+        runsAfter('round', 'and-round'),
+        runsAfter('and-round', 'round'),
+        runsAfter('alone', 'nobody'),
+      ),
+    );
+    expect(waiting).toEqual(['last', 'middle', 'new']);
+    expect([...runnable.keys()]).toEqual(['after-bank', 'bank', 'round', 'and-round', 'alone']);
+  });
+
   it('are known by their file: a skill that is given another script waits', () => {
     const { scripts } = modules();
     scripts.admit(registryOf(script('bank')));
@@ -76,7 +100,9 @@ describe('the scripts of this process', () => {
   });
 
   it('are none before the start', async () => {
-    await expect(modules().scripts.importModule('/skills/bank.ts')).rejects.toThrow('restart');
+    await expect(modules().scripts.importModule('/skills/bank.ts')).rejects.toThrow(
+      'no script is loaded yet',
+    );
   });
 
   it('decide for every skill of every later registry: it runs or it waits', () => {

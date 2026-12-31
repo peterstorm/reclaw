@@ -9,7 +9,6 @@ import { type AgentTarget, NO_FALLBACK, requestedModel } from '../core/model-sel
 import { getAllowedTools } from '../core/permissions.js';
 import { buildPrompt, scheduledRunInstructions } from '../core/prompt-builder.js';
 import { ALL_CLEAR } from '../core/scheduled-output.js';
-import type { ScriptModule } from '../core/script-skill.js';
 import type { SkillQualitySignal, SkillRunStatus } from '../core/skill-quality.js';
 import {
   type AgentBackendName,
@@ -47,8 +46,8 @@ export type ScheduledDeps = {
   readonly recordSkillQuality?: (signal: SkillQualitySignal) => void;
   /** Production workers persist completion effects in the delivery outbox. */
   readonly completionMode?: 'inline' | 'durable';
-  /** Loader for script-skill modules; defaults to the file-URL dynamic import. */
-  readonly importScriptModule?: (absolutePath: string) => Promise<ScriptModule>;
+  /** Loader for script-skill modules. Required: importing files of after the start is a defect (ADR 0032). */
+  readonly importScriptModule: ScriptSkillDeps['importModule'];
   /** Root of script skills' state directories; defaults to ~/.cache/reclaw/script-skills. */
   readonly scriptStateRoot?: string;
   /** Clock for script skills; defaults to the system clock. */
@@ -166,15 +165,13 @@ async function runScriptScheduledJob(
   deps: ScheduledDeps,
   emit: QualityEmit,
 ): Promise<ScheduledHandlerOutcome> {
-  const moduleNs = await import('./script-skill.js');
-  const importModule = deps.importScriptModule ?? moduleNs.importScriptModule;
   const scriptDeps: ScriptSkillDeps = {
     skillsDir: deps.config.skillsDir,
     stateRoot: deps.scriptStateRoot ?? defaultScriptStateRoot(),
     env: deps.processEnvironment ?? {},
     timeoutMs: skill.timeout ? skill.timeout * 1000 : deps.config.scheduledTimeoutMs,
     now: deps.scriptNow ?? (() => new Date()),
-    importModule,
+    importModule: deps.importScriptModule,
   };
   const result = await runScriptSkill(skill, scriptDeps);
   if (!result.ok) {

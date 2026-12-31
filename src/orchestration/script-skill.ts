@@ -23,7 +23,7 @@ export type ScriptSkillDeps = {
   /** Hard ceiling on one `run` invocation. */
   readonly timeoutMs: number;
   readonly now: () => Date;
-  /** Module loader; production resolves a file URL and dynamic-imports it. */
+  /** Module loader. The service gives only the scripts it loaded at the start (`script-modules.ts`). */
   readonly importModule: (absolutePath: string) => Promise<ScriptModule>;
 };
 
