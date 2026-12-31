@@ -15,7 +15,7 @@ type TextOptions = {
 
 export type MessageOptions = TextOptions & {
   /**
-   * One row of inline buttons. On an edit, omitting it removes the keyboard the
+   * Inline buttons, in rows of eight. On an edit, omitting it removes the keyboard the
    * message had, so a status edit must repeat it and the final edit drops it.
    */
   readonly buttons?: readonly InlineButton[];
@@ -54,15 +54,17 @@ export type TelegramSender = {
 
 type SendApi = Pick<Api, 'sendMessage' | 'editMessageText'>;
 
+/** The most buttons Telegram takes in one row. */
+const ROW_LENGTH = 8;
+
 /** Telegram's reply_markup for `buttons`, or nothing when there are none. */
 function keyboardOf(buttons: readonly InlineButton[] | undefined) {
-  return buttons === undefined || buttons.length === 0
-    ? {}
-    : {
-        reply_markup: {
-          inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.callbackData }))],
-        },
-      };
+  if (buttons === undefined || buttons.length === 0) return {};
+  const keys = buttons.map((b) => ({ text: b.text, callback_data: b.callbackData }));
+  const rows = Array.from({ length: Math.ceil(keys.length / ROW_LENGTH) }, (_, row) =>
+    keys.slice(row * ROW_LENGTH, (row + 1) * ROW_LENGTH),
+  );
+  return { reply_markup: { inline_keyboard: rows } };
 }
 
 /** What makes a message a question; nothing when it is none. */

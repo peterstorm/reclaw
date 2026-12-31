@@ -88,6 +88,7 @@ const makeDeps = (overrides: Partial<MessageRouterDeps> = {}): MessageRouterDeps
   quotaTracker: makeQuotaTracker(),
   agentBackend: 'pi',
   askFood: vi.fn().mockResolvedValue('answer'),
+  showTmux: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -1009,6 +1010,21 @@ describe('routeMessage', () => {
       expect(deps.sessionStore.advance).not.toHaveBeenCalled();
       expect(deps.queues.enqueueReminder).not.toHaveBeenCalled();
       expect(deps.queues.enqueueResearch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('/tmux command', () => {
+    it.each(['/tmux', ' /TMUX '])('shows tmux for %j, without an agent', async (text) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.showTmux).toHaveBeenCalledWith(456);
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('is not every word that begins like it', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/tmuxes' }), deps);
+      expect(deps.showTmux).not.toHaveBeenCalled();
     });
   });
 

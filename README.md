@@ -49,7 +49,8 @@ Reclaw is a single Bun process (`bun src/main.ts`) running as a systemd `--user`
 6. **Cron scheduler** — reconciles registry → arms `setTimeout` per skill cron, enqueues a `ScheduledJob` when fired (`src/orchestration/scheduler.ts`).
 7. **Workers** — one BullMQ `Worker` per queue, all `concurrency: 1`, each wrapping a typed handler.
 8. **Fugue reviews** — when configured, asks a Fugue host every five seconds which reviews wait, shows them with Approve and Reject, and sends the decision back. Reject asks why, and a reply to a review rejects it for that reason (`src/orchestration/fugue-reviews.ts`).
-9. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
+9. **tmux** — `/tmux` shows what runs in the tmux of this machine, and a reply to a pane is typed into the agent there (`src/orchestration/tmux-desk.ts`).
+10. **Telegram → router** — incoming messages are dispatched to slash-command handlers or enqueued as `ChatJob`s (`src/orchestration/message-router.ts`).
 
 Two design rules to keep in mind:
 
@@ -661,6 +662,8 @@ src/
     agent-environment.ts      # closed subprocess environment + skill grant policy
     vault-path.ts             # branded, strict vault-relative path parser
     fugue-review.ts           # Fugue's answers, the review message, and what it says next (ADR 0027)
+    tmux-screen.ts            # reads an agent's screen: does it work, and may its input box be typed into (ADR 0033)
+    tmux-pane.ts              # tmux panes, the messages about them, and what a reply types (ADR 0033)
     error-message.ts          # message of any thrown value, shared by adapters
     is-record.ts              # unknown → readable-object guard for parsing wire and thrown values
     ...
@@ -686,6 +689,7 @@ src/
     notebooklm-client.ts      # research/podcast adapter
     fugue-client.ts           # reads the reviews of a Fugue host and sends decisions (ADR 0027)
     shown-reviews.ts          # Redis hash with the Fugue reviews in the chat
+    tmux.ts                   # lists, captures and types into tmux panes through the tmux client (ADR 0033)
     gmail-client.ts           # read-only Gmail: token renewal, search, read one (ADR 0018)
     gmail-login-store.ts      # the 0600 login file scripts/gmail-login.ts writes
     isolated-model.ts         # Claude runs without tools, MCP, hooks or transcript, for untrusted text
@@ -715,6 +719,7 @@ src/
     message-router.ts         # Telegram message → command or ChatJob
     mail-handler.ts           # /mail: plan, search, read each email in isolation, check quotes
     fugue-reviews.ts          # shows Fugue's open reviews, sends decisions, follows the runs (ADRs 0027, 0031)
+    tmux-desk.ts              # /tmux, its buttons, and replies to a pane (ADR 0033)
     polling.ts                # one thing over and over, without overlap, until stopped
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
