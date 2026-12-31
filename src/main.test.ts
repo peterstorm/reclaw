@@ -276,8 +276,6 @@ function makeFakePowerPort() {
     },
     sshPoweroff: async () => {},
     pingable: async () => ping,
-    sleep: async () => {},
-    now: () => 0,
   };
   return {
     port,

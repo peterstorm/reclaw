@@ -14,7 +14,7 @@ import {
 } from './core/model-selection.js';
 import { makeTelegramUserId } from './core/types.js';
 import type { Result, ScheduledJob, SkillId, TelegramUserId } from './core/types.js';
-import type { WorkstationPowerPort } from './core/workstation-power.js';
+import { type WorkstationPowerPort, powerTokenFrom } from './core/workstation-power.js';
 import type {
   AgentBackend,
   AgentOptions,
@@ -582,15 +582,19 @@ async function powerDeskFor(
   config: Pick<AppConfig, 'authorizedUserIds'>,
   createWorkstationPowerPortFn: BootstrapDeps['createWorkstationPowerPortFn'],
 ): Promise<PowerDesk> {
-  const [{ createWorkstationPowerPort }, { createPowerDesk }] = await Promise.all([
-    import('./infra/workstation-power.js'),
-    import('./orchestration/power-desk.js'),
-  ]);
+  const [{ createWorkstationPowerPort }, { createPowerDesk }, { setTimeout: pause }] =
+    await Promise.all([
+      import('./infra/workstation-power.js'),
+      import('./orchestration/power-desk.js'),
+      import('node:timers/promises'),
+    ]);
   return createPowerDesk({
     power: (createWorkstationPowerPortFn ?? createWorkstationPowerPort)(),
     telegram,
     chatIds: config.authorizedUserIds,
-    newToken: () => randomBytes(12).toString('base64url'),
+    newToken: () => powerTokenFrom(randomBytes(12).toString('base64url')),
+    sleep: (ms) => pause(ms),
+    now: Date.now,
   });
 }
 

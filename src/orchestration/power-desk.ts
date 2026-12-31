@@ -2,23 +2,26 @@
 //
 // Runs the native `/power` Telegram command: shows the workstation's draw, boots it
 // by closing or cycling its Shelly plug, and shuts it down over SSH before opening
-// the relay. Every choice lives in src/core/workstation-power.ts (ADR 0037).
+// the relay. Every choice lives in src/core/workstation-power.ts and the hardware
+// choreography in src/orchestration/workstation-power.ts (ADR 0037).
 
 import { errorMessage } from '../core/error-message.js';
+import { type Result, assertNever } from '../core/types.js';
 import {
   type OffConfirmReason,
   type OffPlan,
   type OnPlan,
+  POWER_USAGE,
   type PlugReading,
+  type PowerCommand,
+  type PowerCommandError,
+  type PowerToken,
   type WorkstationPowerPort,
-  assertNever,
   decideOff,
   formatBootResult,
   formatConfirmPrompt,
   formatShutdownResult,
   formatStatusMessage,
-  machineState,
-  parsePowerCommand,
   parsePowerPress,
   planOff,
   planOn,
@@ -26,6 +29,13 @@ import {
 } from '../core/workstation-power.js';
 import type { InlineButton, TelegramSender } from '../infra/telegram-send.js';
 import type { ButtonPressHandler } from '../infra/telegram.js';
+import {
+  DEFAULT_POWER_TIMINGS,
+  type PowerClock,
+  type PowerTimings,
+  executeOff,
+  executeOn,
+} from './workstation-power.js';
 
 export const POWER_ONLY_IN_PRIVATE =
   'Workstation power is controlled only in your own chat with me.';
@@ -38,19 +48,22 @@ export type PowerDeskDeps = Readonly<{
   readonly telegram: Pick<TelegramSender, 'sendMessage'>;
   /** Authorized private chat IDs. Power commands and buttons work in no other chat. */
   readonly chatIds: readonly number[];
-  readonly newToken: () => string;
-  /** Optional timing overrides for tests (defaults match scripts/workstation-power.ts). */
-  readonly timings?: Readonly<{
-    readonly cycleOffMs?: number;
-    readonly bootWaitMs?: number;
-    readonly poweroffWaitMs?: number;
-    readonly pollMs?: number;
-    readonly confirmTtlMs?: number;
-  }>;
+  readonly newToken: () => PowerToken;
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly now: () => number;
+  /**
+   * Optional timing overrides for tests. Hardware timings match DEFAULT_POWER_TIMINGS
+   * (shared with scripts/workstation-power.ts); confirmTtlMs defaults to 5 minutes per
+   * ADR 0037. Every override must be a finite number greater than 0.
+   */
+  readonly timings?: Partial<PowerTimings & { readonly confirmTtlMs: number }>;
 }>;
 
 export type PowerDesk = Readonly<{
-  readonly handle: (chatId: number, text: string) => Promise<void>;
+  readonly handle: (
+    chatId: number,
+    request: Result<PowerCommand, PowerCommandError>,
+  ) => Promise<void>;
   readonly press: ButtonPressHandler;
 }>;
 
@@ -58,15 +71,22 @@ export type PowerDesk = Readonly<{
 const PLAIN = { plain: true, noPreview: true } as const;
 
 const MAX_PENDING = 32;
+const CONFIRM_TTL_MS = 300_000;
+const PLUG_READ_FAILED = 'Could not read the plug. See the message.';
+const START_FAILED = 'Could not start the power change. See the message.';
 
 type PendingConfirmation = Readonly<{
   readonly chatId: number;
-  readonly force: boolean;
+  readonly reason: OffConfirmReason;
   readonly expiresAt: number;
 }>;
 
 type RunningOnPlan = Exclude<OnPlan, { readonly kind: 'already-running' }>;
 type RunningOffPlan = Exclude<OffPlan, { readonly kind: 'already-off' }>;
+
+type DetachedResult =
+  | { readonly kind: 'notice'; readonly text: string }
+  | { readonly kind: 'confirm'; readonly text: string; readonly reason: OffConfirmReason };
 
 const ackOf = (plan: RunningOffPlan): string =>
   plan.kind === 'hard-cut' ? 'Cutting workstation power…' : 'Shutting down workstation…';
@@ -78,15 +98,39 @@ const failureOf = (what: 'check' | 'on' | 'off', thrown: unknown): string => {
   return `Workstation power ${what} failed: ${message}`;
 };
 
+/** Validate one timing override; a zero, negative, NaN or infinite value is a bug. */
+const checkedTiming = (name: string, override: number | undefined, fallback: number): number => {
+  if (override === undefined) return fallback;
+  if (!Number.isFinite(override) || override <= 0) {
+    throw new RangeError(
+      `Power timing ${name} must be a finite number greater than 0, got ${String(override)}`,
+    );
+  }
+  return override;
+};
+
 export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
   const { power, telegram, chatIds } = deps;
-  const timings = {
-    cycleOffMs: deps.timings?.cycleOffMs ?? 10_000,
-    bootWaitMs: deps.timings?.bootWaitMs ?? 120_000,
-    poweroffWaitMs: deps.timings?.poweroffWaitMs ?? 180_000,
-    pollMs: deps.timings?.pollMs ?? 3_000,
-    confirmTtlMs: deps.timings?.confirmTtlMs ?? 300_000,
-  } as const;
+  const timings: PowerTimings & { readonly confirmTtlMs: number } = {
+    cycleOffMs: checkedTiming(
+      'cycleOffMs',
+      deps.timings?.cycleOffMs,
+      DEFAULT_POWER_TIMINGS.cycleOffMs,
+    ),
+    bootWaitMs: checkedTiming(
+      'bootWaitMs',
+      deps.timings?.bootWaitMs,
+      DEFAULT_POWER_TIMINGS.bootWaitMs,
+    ),
+    poweroffWaitMs: checkedTiming(
+      'poweroffWaitMs',
+      deps.timings?.poweroffWaitMs,
+      DEFAULT_POWER_TIMINGS.poweroffWaitMs,
+    ),
+    pollMs: checkedTiming('pollMs', deps.timings?.pollMs, DEFAULT_POWER_TIMINGS.pollMs),
+    confirmTtlMs: checkedTiming('confirmTtlMs', deps.timings?.confirmTtlMs, CONFIRM_TTL_MS),
+  };
+  const clock: PowerClock = { sleep: deps.sleep, now: deps.now };
 
   /** Private chats only: a power command or button is answered nowhere else. */
   const isPrivate = (chatId: number): boolean => chatIds.includes(chatId);
@@ -107,7 +151,7 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
 
   // ─── Pending confirmations ──────────────────────────────────────────────────
 
-  const pending = new Map<string, PendingConfirmation>();
+  const pending = new Map<PowerToken, PendingConfirmation>();
 
   const pruneExpired = (now: number): void => {
     for (const [token, entry] of pending) {
@@ -116,12 +160,12 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
   };
 
   /** Stores one confirmation token, bounded to the newest 32 live ones. */
-  const remember = (chatId: number, force: boolean): string => {
-    const now = power.now();
+  const remember = (chatId: number, reason: OffConfirmReason): PowerToken => {
+    const now = deps.now();
     pruneExpired(now);
     const token = deps.newToken();
     pending.delete(token);
-    pending.set(token, { chatId, force, expiresAt: now + timings.confirmTtlMs });
+    pending.set(token, { chatId, reason, expiresAt: now + timings.confirmTtlMs });
     for (const oldest of pending.keys()) {
       if (pending.size <= MAX_PENDING) break;
       pending.delete(oldest);
@@ -129,49 +173,86 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
     return token;
   };
 
-  const entryFor = (token: string): PendingConfirmation | undefined => {
-    pruneExpired(power.now());
+  const entryFor = (token: PowerToken): PendingConfirmation | undefined => {
+    pruneExpired(deps.now());
     return pending.get(token);
   };
 
-  const confirmButton = (token: string, force: boolean): InlineButton => ({
-    text: force ? '⚡ Force cut power' : '⚡ Shut down anyway',
+  const confirmButton = (token: PowerToken, reason: OffConfirmReason): InlineButton => ({
+    text: reason === 'hard-cut' ? '⚡ Force cut power' : '⚡ Shut down anyway',
     callbackData: powerCallbackData({ kind: 'confirm', token }),
   });
 
-  const cancelButton = (token: string): InlineButton => ({
+  const cancelButton = (token: PowerToken): InlineButton => ({
     text: 'Cancel',
     callbackData: powerCallbackData({ kind: 'cancel', token }),
   });
 
-  const askConfirmation = async (
+  /** Records the token and sends a confirmation prompt; shared by both off confirmations. */
+  const sendConfirmation = async (
     chatId: number,
+    text: string,
     reason: OffConfirmReason,
-    watts: number,
-    force: boolean,
   ): Promise<void> => {
-    const token = remember(chatId, force);
-    await say(chatId, formatConfirmPrompt(reason, watts), [
-      confirmButton(token, force),
-      cancelButton(token),
-    ]);
+    const token = remember(chatId, reason);
+    await say(chatId, text, [confirmButton(token, reason), cancelButton(token)]);
+  };
+
+  /** Delivers a detached change's outcome outside its hardware try; send failures are logged. */
+  const sendNotice = async (chatId: number, result: DetachedResult): Promise<void> => {
+    try {
+      switch (result.kind) {
+        case 'notice':
+          await say(chatId, result.text);
+          return;
+        case 'confirm':
+          await sendConfirmation(chatId, result.text, result.reason);
+          return;
+        default:
+          return assertNever(result);
+      }
+    } catch (thrown) {
+      console.error(`[power] could not deliver result to chat ${chatId}: ${errorMessage(thrown)}`);
+    }
   };
 
   // ─── One power change at a time ─────────────────────────────────────────────
 
   let inFlight = false;
 
-  const waitFor = async (
-    holds: (reading: PlugReading) => boolean,
-    timeoutMs: number,
-  ): Promise<{ readonly met: boolean; readonly reading: PlugReading }> => {
-    const deadline = power.now() + timeoutMs;
-    let reading = await power.readPlug();
-    while (!holds(reading) && power.now() < deadline) {
-      await power.sleep(timings.pollMs);
-      reading = await power.readPlug();
+  /**
+   * Claims the lock, sends the acknowledgement (rolling the lock back on failure), then
+   * runs the hardware change detached. Hardware failures go to sendFailure; the final
+   * notice is delivered outside that try so a Telegram failure cannot look like one.
+   */
+  const startDetached = async (
+    chatId: number,
+    what: 'on' | 'off',
+    ack: string,
+    task: () => Promise<DetachedResult>,
+  ): Promise<string> => {
+    inFlight = true;
+    try {
+      await say(chatId, ack);
+    } catch (thrown) {
+      inFlight = false;
+      throw thrown;
     }
-    return { met: holds(reading), reading };
+    void (async () => {
+      try {
+        let result: DetachedResult;
+        try {
+          result = await task();
+        } catch (thrown) {
+          await sendFailure(chatId, failureOf(what, thrown));
+          return;
+        }
+        await sendNotice(chatId, result);
+      } finally {
+        inFlight = false;
+      }
+    })();
+    return ack;
   };
 
   // ─── Status ─────────────────────────────────────────────────────────────────
@@ -181,40 +262,15 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       const [reading, ping] = await Promise.all([power.readPlug(), power.pingable()]);
       await say(chatId, formatStatusMessage(reading, ping));
     } catch (thrown) {
-      await say(chatId, failureOf('check', thrown));
+      await sendFailure(chatId, failureOf('check', thrown));
     }
   };
 
   // ─── On ─────────────────────────────────────────────────────────────────────
 
-  const runOnDetached = async (chatId: number, plan: RunningOnPlan): Promise<void> => {
-    try {
-      switch (plan.kind) {
-        case 'close-relay':
-          await power.setRelay(true);
-          break;
-        case 'cycle-relay':
-          await power.setRelay(false);
-          await power.sleep(timings.cycleOffMs);
-          await power.setRelay(true);
-          break;
-        default:
-          return assertNever(plan);
-      }
-      const { met, reading } = await waitFor(
-        (one) => machineState(one) === 'running',
-        timings.bootWaitMs,
-      );
-      const ping = met ? await power.pingable() : false;
-      await say(
-        chatId,
-        formatBootResult(met, reading, ping, Math.round(timings.bootWaitMs / 1000)),
-      );
-    } catch (thrown) {
-      await sendFailure(chatId, failureOf('on', thrown));
-    } finally {
-      inFlight = false;
-    }
+  const runOnDetached = async (plan: RunningOnPlan): Promise<DetachedResult> => {
+    const outcome = await executeOn(power, plan, timings, clock);
+    return { kind: 'notice', text: formatBootResult(outcome) };
   };
 
   const boot = async (chatId: number): Promise<void> => {
@@ -233,81 +289,40 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
         await say(chatId, `Already running (${plan.watts.toFixed(0)} W). Nothing to do.`);
         return;
       }
-      inFlight = true;
       const ack =
         plan.kind === 'close-relay'
           ? 'Closing relay; booting workstation…'
           : 'Machine is in standby; cycling AC to boot workstation…';
-      try {
-        await say(chatId, ack);
-      } catch (thrown) {
-        inFlight = false;
-        throw thrown;
-      }
-      void runOnDetached(chatId, plan);
+      await startDetached(chatId, 'on', ack, () => runOnDetached(plan));
     } catch (thrown) {
-      await say(chatId, failureOf('on', thrown));
+      await sendFailure(chatId, failureOf('on', thrown));
     }
   };
 
   // ─── Off ────────────────────────────────────────────────────────────────────
 
-  const runOffDetached = async (
-    chatId: number,
-    plan: RunningOffPlan,
-    shouldSsh: boolean,
-  ): Promise<void> => {
-    try {
-      if (plan.kind === 'hard-cut') {
-        await power.setRelay(false);
-        await say(chatId, 'Relay opened (hard power loss).');
-        return;
-      }
-      if (shouldSsh) {
-        try {
-          await power.sshPoweroff();
-        } catch {
-          // unread-failure: ssh exits non-zero when the connection drops during poweroff; the draw is the proof
-        }
-      }
-      const { met, reading } = await waitFor(
-        (one) => machineState(one) === 'standby',
-        timings.poweroffWaitMs,
-      );
-      const waitSeconds = Math.round(timings.poweroffWaitMs / 1000);
-      if (met) {
-        await power.setRelay(false);
-        await say(chatId, formatShutdownResult(true, reading, waitSeconds));
-        return;
-      }
-      const token = remember(chatId, true);
-      await say(chatId, formatShutdownResult(false, reading, waitSeconds), [
-        confirmButton(token, true),
-        cancelButton(token),
-      ]);
-    } catch (thrown) {
-      await sendFailure(chatId, failureOf('off', thrown));
-    } finally {
-      inFlight = false;
+  const runOffDetached = async (plan: RunningOffPlan): Promise<DetachedResult> => {
+    const outcome = await executeOff(power, plan, timings, clock);
+    switch (outcome.kind) {
+      case 'already-de-energised':
+        return { kind: 'notice', text: formatShutdownResult(outcome) };
+      case 'off':
+        return {
+          kind: 'notice',
+          text:
+            plan.kind === 'hard-cut'
+              ? 'Relay opened (hard power loss).'
+              : formatShutdownResult(outcome),
+        };
+      case 'timed-out':
+        return {
+          kind: 'confirm',
+          text: formatShutdownResult(outcome),
+          reason: 'hard-cut',
+        };
+      default:
+        return assertNever(outcome);
     }
-  };
-
-  /** Claims the lock, sends the acknowledgement, then runs the off change detached. */
-  const beginOff = async (
-    chatId: number,
-    plan: RunningOffPlan,
-    shouldSsh: boolean,
-  ): Promise<string> => {
-    inFlight = true;
-    const ack = ackOf(plan);
-    try {
-      await say(chatId, ack);
-    } catch (thrown) {
-      inFlight = false;
-      throw thrown;
-    }
-    void runOffDetached(chatId, plan, shouldSsh);
-    return ack;
   };
 
   const shutdown = async (chatId: number, force: boolean): Promise<void> => {
@@ -323,7 +338,11 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       }
       const decision = decideOff(reading, force, false);
       if (decision.kind === 'confirm') {
-        await askConfirmation(chatId, decision.reason, decision.watts, force);
+        await sendConfirmation(
+          chatId,
+          formatConfirmPrompt(decision.reason, decision.watts),
+          decision.reason,
+        );
         return;
       }
       const plan = decision.plan;
@@ -331,15 +350,16 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
         case 'already-off':
           await say(chatId, 'Already off (relay open).');
           return;
+        case 'open-relay':
         case 'graceful':
         case 'hard-cut':
-          await beginOff(chatId, plan, machineState(reading) === 'running');
+          await startDetached(chatId, 'off', ackOf(plan), () => runOffDetached(plan));
           return;
         default:
           return assertNever(plan);
       }
     } catch (thrown) {
-      await say(chatId, failureOf('off', thrown));
+      await sendFailure(chatId, failureOf('off', thrown));
     }
   };
 
@@ -351,42 +371,46 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
     if (!isPrivate(chatId)) return POWER_ONLY_IN_PRIVATE;
     const entry = entryFor(parsed.token);
     if (entry === undefined || entry.chatId !== chatId) return POWER_CONFIRM_EXPIRED;
-    pending.delete(parsed.token);
-    if (parsed.kind === 'cancel') return POWER_CANCELLED;
+    if (parsed.kind === 'cancel') {
+      pending.delete(parsed.token);
+      return POWER_CANCELLED;
+    }
     if (inFlight) return POWER_BUSY;
+    pending.delete(parsed.token);
+    let reading: PlugReading;
     try {
-      const reading = await power.readPlug();
-      if (inFlight) return POWER_BUSY;
-      const plan = planOff(reading, entry.force);
-      switch (plan.kind) {
-        case 'already-off':
-          return 'Already off (relay open).';
-        case 'graceful':
-        case 'hard-cut': {
-          const ack = await beginOff(chatId, plan, machineState(reading) === 'running');
-          return ack;
-        }
-        default:
-          return assertNever(plan);
-      }
+      reading = await power.readPlug();
     } catch (thrown) {
-      return failureOf('off', thrown);
+      await sendFailure(chatId, failureOf('off', thrown));
+      return PLUG_READ_FAILED;
+    }
+    if (inFlight) return POWER_BUSY;
+    const plan = planOff(reading, entry.reason === 'hard-cut');
+    if (plan.kind === 'already-off') return 'Already off (relay open).';
+    try {
+      return await startDetached(chatId, 'off', ackOf(plan), () => runOffDetached(plan));
+    } catch (thrown) {
+      await sendFailure(chatId, failureOf('off', thrown));
+      return START_FAILED;
     }
   };
 
   // ─── Commands ───────────────────────────────────────────────────────────────
 
-  const handle = async (chatId: number, text: string): Promise<void> => {
+  const handle = async (
+    chatId: number,
+    request: Result<PowerCommand, PowerCommandError>,
+  ): Promise<void> => {
     if (!isPrivate(chatId)) {
       await say(chatId, POWER_ONLY_IN_PRIVATE);
       return;
     }
-    const parsed = parsePowerCommand(text);
-    if (!parsed.ok) {
-      await say(chatId, parsed.error);
+    // unread-failure: every invalid /power command gets the usage line
+    if (!request.ok) {
+      await say(chatId, POWER_USAGE);
       return;
     }
-    const command = parsed.value;
+    const command = request.value;
     switch (command.kind) {
       case 'status':
         await showStatus(chatId);

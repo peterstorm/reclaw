@@ -12,6 +12,7 @@ import {
   makeTelegramUpdateId,
   skillRegistryFromList,
 } from '../core/types.js';
+import type { PowerCommand } from '../core/workstation-power.js';
 import { fakeQueueOperations } from '../infra/__fixtures__/queue-operations.js';
 import { fakeTelegram } from '../infra/__fixtures__/telegram.js';
 import type { NotebookLMAdapter } from '../infra/notebooklm-client.js';
@@ -1030,19 +1031,31 @@ describe('routeMessage', () => {
   });
 
   describe('/power command', () => {
-    it.each(['/power', '/power on', '/power status', '/power off --force'])(
-      'routes %j to the power desk, without an agent',
-      async (text) => {
-        const deps = makeDeps();
-        await routeMessage(makeMsg({ text }), deps);
-        expect(deps.handlePower).toHaveBeenCalledWith(456, text);
-        expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
-      },
-    );
-
-    it('leaves words that only start with /power to chat', async () => {
+    it.each<[string, PowerCommand]>([
+      ['/power', { kind: 'status' }],
+      ['/power on', { kind: 'on' }],
+      ['/power status', { kind: 'status' }],
+      ['/power off --force', { kind: 'off', force: true }],
+    ])('routes %j to the power desk, without an agent', async (text, value) => {
       const deps = makeDeps();
-      await routeMessage(makeMsg({ text: '/powerfoo' }), deps);
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.handlePower).toHaveBeenCalledWith(456, { ok: true, value });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('routes an invalid /power command as a typed rejection for the power desk', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/power nonsense' }), deps);
+      expect(deps.handlePower).toHaveBeenCalledWith(456, {
+        ok: false,
+        error: { kind: 'invalid-command' },
+      });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it.each(['/powerfoo', '/powered on'])('leaves %j to chat', async (text) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
       expect(deps.handlePower).not.toHaveBeenCalled();
       expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
     });

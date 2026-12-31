@@ -57,7 +57,11 @@ import {
   makeTelegramUserId,
   ok,
 } from '../core/types.js';
-import { isPowerCommand } from '../core/workstation-power.js';
+import {
+  type PowerCommand,
+  type PowerCommandError,
+  parsePowerCommand,
+} from '../core/workstation-power.js';
 import type { NotebookLMAdapter } from '../infra/notebooklm-client.js';
 import type { Queues } from '../infra/queue.js';
 import type { QuotaTracker } from '../infra/quota-tracker.js';
@@ -117,7 +121,7 @@ type Command =
   | { readonly kind: 'run' }
   | { readonly kind: 'dlq' }
   | { readonly kind: 'tmux' }
-  | { readonly kind: 'power' }
+  | { readonly kind: 'power'; readonly request: Result<PowerCommand, PowerCommandError> }
   | { readonly kind: 'help' }
   | { readonly kind: 'chat' };
 
@@ -137,7 +141,9 @@ function parseCommandKind(text: string): Command {
   if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food', request: parseFoodCommand(trimmed) };
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (isTmuxCommand(trimmed)) return { kind: 'tmux' };
-  if (isPowerCommand(trimmed)) return { kind: 'power' };
+  if (/^\/power(?:\s|$)/i.test(trimmed)) {
+    return { kind: 'power', request: parsePowerCommand(trimmed) };
+  }
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
 }
@@ -199,7 +205,7 @@ export async function routeMessage(
     .with({ kind: 'run' }, () => complete(routeRunCommand(msg, deps)))
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
     .with({ kind: 'tmux' }, () => complete(deps.showTmux(msg.chatId)))
-    .with({ kind: 'power' }, () => complete(deps.handlePower(msg.chatId, msg.text)))
+    .with({ kind: 'power' }, ({ request }) => complete(deps.handlePower(msg.chatId, request)))
     .with({ kind: 'chat' }, () => routeChatMessage(msg, deps, userIdResult.value))
     .exhaustive();
 }

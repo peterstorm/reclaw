@@ -4,25 +4,23 @@ import {
   BUSY_WATTS,
   OFF_BELOW_WATTS,
   POWER_CALLBACK_PREFIX,
-  POWER_USAGE,
   type PlugReading,
   type PowerCommand,
   type PowerPress,
   decideOff,
-  digestAuthorization,
   formatBootResult,
   formatConfirmPrompt,
   formatShutdownResult,
   formatStatusMessage,
-  isPowerCommand,
   machineState,
-  parseDigestChallenge,
+  makePowerToken,
   parsePlugReading,
   parsePowerCommand,
   parsePowerPress,
   planOff,
   planOn,
   powerCallbackData,
+  powerTokenFrom,
 } from './workstation-power.js';
 
 const reading = (relayClosed: boolean, watts: number): PlugReading => ({
@@ -91,32 +89,9 @@ describe('planOff', () => {
     expect(planOff(reading(false, 0), false)).toEqual({ kind: 'already-off' });
     expect(planOff(reading(false, 0), true)).toEqual({ kind: 'already-off' });
   });
-  it('standby just de-energises, even with force', () => {
-    expect(planOff(reading(true, 2.5), true).kind).toBe('graceful');
-  });
-});
-
-describe('digest auth (RFC 7616 §3.9.1, SHA-256)', () => {
-  it('matches the RFC test vector', () => {
-    const challenge = parseDigestChallenge(
-      'Digest realm="http-auth@example.org", qop="auth, auth-int", algorithm=SHA-256, nonce="7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", opaque="FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS"',
-    );
-    expect(challenge.ok).toBe(true);
-    if (!challenge.ok) return;
-    const header = digestAuthorization(
-      challenge.value,
-      { user: 'Mufasa', password: 'Circle of Life' },
-      'GET',
-      '/dir/index.html',
-      'f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ',
-    );
-    expect(header).toContain(
-      'response="753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1"',
-    );
-  });
-  it('refuses a non-digest or non-SHA-256 challenge', () => {
-    expect(parseDigestChallenge('Basic realm="x"').ok).toBe(false);
-    expect(parseDigestChallenge('Digest realm="x", nonce="n", algorithm=MD5').ok).toBe(false);
+  it('standby just opens the relay, even with force', () => {
+    expect(planOff(reading(true, 2.5), false)).toEqual({ kind: 'open-relay' });
+    expect(planOff(reading(true, 2.5), true)).toEqual({ kind: 'open-relay' });
   });
 });
 
@@ -151,23 +126,25 @@ describe('the /power command', () => {
     '/power status extra',
     '/power off --force now',
     '/power unknown',
-  ])('rejects %j with the usage line', (text) => {
-    expect(parsePowerCommand(text)).toEqual({ ok: false, error: POWER_USAGE });
+  ])('rejects %j with invalid-command', (text) => {
+    expect(parsePowerCommand(text)).toEqual({ ok: false, error: { kind: 'invalid-command' } });
   });
 
   it('recognises only /power with a command boundary', () => {
-    expect(isPowerCommand('/power')).toBe(true);
-    expect(isPowerCommand('  /POWER  on ')).toBe(true);
-    expect(isPowerCommand('/power\tstatus')).toBe(true);
-    expect(isPowerCommand('/powerfoo')).toBe(false);
-    expect(isPowerCommand('say /power')).toBe(false);
-    expect(isPowerCommand('')).toBe(false);
+    expect(parsePowerCommand('/power').ok).toBe(true);
+    expect(parsePowerCommand('  /POWER  on ').ok).toBe(true);
+    expect(parsePowerCommand('/power\tstatus').ok).toBe(true);
+    expect(parsePowerCommand('/powerfoo').ok).toBe(false);
+    expect(parsePowerCommand('say /power').ok).toBe(false);
+    expect(parsePowerCommand('').ok).toBe(false);
   });
 
-  it('accepts only inputs that isPowerCommand recognises (property)', () => {
+  it('accepts only messages that begin with /power at a boundary (property)', () => {
     fc.assert(
       fc.property(fc.string(), (text) => {
-        if (parsePowerCommand(text).ok) expect(isPowerCommand(text)).toBe(true);
+        if (parsePowerCommand(text).ok) {
+          expect(/^\/power(?:\s|$)/i.test(text.trim())).toBe(true);
+        }
       }),
     );
   });
@@ -185,14 +162,14 @@ describe('decideOff', () => {
     });
   });
 
-  it('de-energises standby without confirmation, even with force', () => {
+  it('opens the relay on standby without confirmation, even with force', () => {
     expect(decideOff(reading(true, 2.5), false, false)).toEqual({
       kind: 'proceed',
-      plan: { kind: 'graceful' },
+      plan: { kind: 'open-relay' },
     });
     expect(decideOff(reading(true, 2.5), true, false)).toEqual({
       kind: 'proceed',
-      plan: { kind: 'graceful' },
+      plan: { kind: 'open-relay' },
     });
   });
 
@@ -272,21 +249,38 @@ describe('decideOff', () => {
   });
 });
 
+describe('PowerToken', () => {
+  it('parses 8 to 32 url-safe characters', () => {
+    expect(makePowerToken('abcdefgh')).toEqual({ ok: true, value: 'abcdefgh' });
+    expect(makePowerToken('a'.repeat(32)).ok).toBe(true);
+    expect(makePowerToken('a'.repeat(33))).toEqual({
+      ok: false,
+      error: { kind: 'invalid-token' },
+    });
+    expect(makePowerToken('short')).toEqual({ ok: false, error: { kind: 'invalid-token' } });
+    expect(makePowerToken('bad token')).toEqual({ ok: false, error: { kind: 'invalid-token' } });
+  });
+
+  it('powerTokenFrom mints a token and throws on an invalid one', () => {
+    expect(powerTokenFrom('a1b2c3d4e5f6g7h8')).toBe('a1b2c3d4e5f6g7h8');
+    expect(() => powerTokenFrom('short')).toThrow('Invalid PowerToken: short');
+  });
+});
+
 describe('confirmation buttons', () => {
   const TOKEN_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'.split('');
   const token = fc
     .array(fc.constantFrom(...TOKEN_CHARS), { minLength: 8, maxLength: 32 })
-    .map((chars) => chars.join(''));
+    .map((chars) => powerTokenFrom(chars.join('')));
   const press: fc.Arbitrary<PowerPress> = fc
     .tuple(fc.constantFrom('confirm' as const, 'cancel' as const), token)
     .map(([kind, value]) => ({ kind, token: value }));
 
   it('names the action and token', () => {
     expect(POWER_CALLBACK_PREFIX).toBe('power:');
-    expect(powerCallbackData({ kind: 'confirm', token: 'a1b2c3d4' })).toBe(
-      'power:confirm:a1b2c3d4',
-    );
-    expect(powerCallbackData({ kind: 'cancel', token: 'a1b2c3d4' })).toBe('power:cancel:a1b2c3d4');
+    const short = powerTokenFrom('a1b2c3d4');
+    expect(powerCallbackData({ kind: 'confirm', token: short })).toBe('power:confirm:a1b2c3d4');
+    expect(powerCallbackData({ kind: 'cancel', token: short })).toBe('power:cancel:a1b2c3d4');
   });
 
   it('comes back as it was sent and fits in 64 bytes (property)', () => {
@@ -317,9 +311,9 @@ describe('confirmation buttons', () => {
   it('accepts tokens at both length bounds', () => {
     expect(parsePowerPress('power:confirm:abcdefgh')).toEqual({
       kind: 'confirm',
-      token: 'abcdefgh',
+      token: powerTokenFrom('abcdefgh'),
     });
-    const longest = 'a'.repeat(32);
+    const longest = powerTokenFrom('a'.repeat(32));
     expect(parsePowerPress(`power:cancel:${longest}`)).toEqual({
       kind: 'cancel',
       token: longest,
@@ -357,21 +351,40 @@ describe('messages', () => {
 
   it('formats a boot result with and without ping', () => {
     const running = reading(true, 240);
-    expect(formatBootResult(true, running, true, 120)).toBe('Drawing 240 W; answering ping.');
-    expect(formatBootResult(true, running, false, 120)).toBe(
+    expect(formatBootResult({ kind: 'booted', reading: running, pingable: true })).toBe(
+      'Drawing 240 W; answering ping.',
+    );
+    expect(formatBootResult({ kind: 'booted', reading: running, pingable: false })).toBe(
       'Drawing 240 W; not answering ping yet (still booting).',
     );
-    expect(formatBootResult(false, reading(true, 4), true, 120)).toBe(
-      'Powered but still under 4.0 W after 120s: check the machine.',
-    );
+    expect(
+      formatBootResult({ kind: 'timed-out', reading: reading(true, 4), waitSeconds: 120 }),
+    ).toBe('Powered but still under 4.0 W after 120s: check the machine.');
   });
 
   it('formats a shutdown result', () => {
-    expect(formatShutdownResult(true, reading(true, 2.5), 180)).toBe(
+    expect(formatShutdownResult({ kind: 'off', reading: reading(true, 2.5) })).toBe(
       'Shut down cleanly (2.5 W standby); relay opened.',
     );
-    expect(formatShutdownResult(false, reading(true, 240), 180)).toBe(
-      'Still drawing 240 W after 180s; left the relay closed. Use force cut if it is hung.',
+    expect(formatShutdownResult({ kind: 'already-de-energised', reading: reading(false, 0) })).toBe(
+      'Workstation relay was already opened (de-energised).',
+    );
+    expect(
+      formatShutdownResult({
+        kind: 'timed-out',
+        reading: reading(true, 240),
+        waitSeconds: 180,
+      }),
+    ).toBe('Still drawing 240 W after 180s; left the relay closed. Use force cut if it is hung.');
+    expect(
+      formatShutdownResult({
+        kind: 'timed-out',
+        reading: reading(true, 240),
+        waitSeconds: 180,
+        sshError: 'connection reset',
+      }),
+    ).toBe(
+      'Still drawing 240 W after 180s; left the relay closed. Use force cut if it is hung. (SSH poweroff failed: connection reset)',
     );
   });
 });

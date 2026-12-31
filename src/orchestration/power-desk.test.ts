@@ -7,6 +7,8 @@ import {
   formatConfirmPrompt,
   formatShutdownResult,
   formatStatusMessage,
+  parsePowerCommand,
+  powerTokenFrom,
 } from '../core/workstation-power.js';
 import type { InlineButton, SendOptions } from '../infra/telegram-send.js';
 import {
@@ -42,6 +44,7 @@ type FakePortState = {
   relayError: unknown;
   sshError: unknown;
   queued: PlugReading[];
+  beforeRead: ((call: number) => Promise<void> | void) | undefined;
   beforeSetRelay: ((on: boolean) => Promise<void> | void) | undefined;
   onSetRelay: ((on: boolean) => void) | undefined;
   onSsh: (() => void) | undefined;
@@ -54,6 +57,8 @@ const readingOf = (relayClosed: boolean, watts: number): PlugReading => ({
   amps: watts / 230,
   totalWh: 65,
 });
+
+const stateByPort = new WeakMap<WorkstationPowerPort, FakePortState>();
 
 /** An in-memory plug: records what it was asked, and lets the test script the machine's draw. */
 function fakePort(
@@ -73,6 +78,7 @@ function fakePort(
     relayError: undefined,
     sshError: undefined,
     queued: [],
+    beforeRead: undefined,
     beforeSetRelay: undefined,
     onSetRelay: undefined,
     onSsh: undefined,
@@ -80,6 +86,7 @@ function fakePort(
   const port: WorkstationPowerPort = {
     readPlug: async () => {
       state.readCalls++;
+      await state.beforeRead?.(state.readCalls);
       if (state.readError !== undefined) throw state.readError;
       const next = state.queued.shift();
       if (next !== undefined) {
@@ -105,29 +112,35 @@ function fakePort(
       state.pingCalls++;
       return state.ping;
     },
-    sleep: async (ms) => {
-      state.sleeps.push(ms);
-      state.now += ms;
-    },
-    now: () => state.now,
   };
+  stateByPort.set(port, state);
   return { port, state };
 }
 
-function makeDesk(
-  port: WorkstationPowerPort,
-  overrides: Readonly<{
-    chatIds?: readonly number[];
-    timings?: PowerDeskDeps['timings'];
-    tokens?: readonly string[];
-  }> = {},
-) {
+type DeskOverrides = Readonly<{
+  chatIds?: readonly number[];
+  timings?: PowerDeskDeps['timings'];
+  tokens?: readonly string[];
+  beforeSend?: (
+    call: number,
+    chatId: number,
+    text: string,
+    options: SendOptions | undefined,
+  ) => void;
+}>;
+
+function makeDesk(port: WorkstationPowerPort, overrides: DeskOverrides = {}) {
+  const state = stateByPort.get(port);
+  if (state === undefined) throw new Error('makeDesk requires a port from fakePort');
   const messages: Sent[] = [];
+  let sends = 0;
   const sendMessage = async (
     chatId: number,
     text: string,
     options?: SendOptions,
   ): Promise<number> => {
+    sends++;
+    overrides.beforeSend?.(sends, chatId, text, options);
     messages.push({ chatId, text, options });
     return messages.length;
   };
@@ -139,12 +152,19 @@ function makeDesk(
     newToken: () => {
       const given = overrides.tokens?.[next];
       next++;
-      return given ?? `token-${String(next - 1).padStart(4, '0')}`;
+      return powerTokenFrom(given ?? `token-${String(next - 1).padStart(4, '0')}`);
     },
+    sleep: async (ms) => {
+      state.sleeps.push(ms);
+      state.now += ms;
+    },
+    now: () => state.now,
     ...(overrides.timings !== undefined ? { timings: overrides.timings } : {}),
   });
   return { desk, messages };
 }
+
+const requestOf = parsePowerCommand;
 
 const buttonsIn = (messages: readonly Sent[]): readonly InlineButton[] =>
   messages.flatMap((message) => message.options?.buttons ?? []);
@@ -155,11 +175,12 @@ const buttonWith = (messages: readonly Sent[], prefix: string): InlineButton => 
   return button;
 };
 
-/** Lets the detached work finish a microtask turn after its last send. */
+/** Lets detached work finish one macrotask (timer) turn. */
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -171,7 +192,7 @@ describe('private chat only', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(OTHER_CHAT, '/power status');
+    await desk.handle(OTHER_CHAT, requestOf('/power status'));
 
     expect(messages).toEqual([{ chatId: OTHER_CHAT, text: POWER_ONLY_IN_PRIVATE, options: PLAIN }]);
     expect(state.readCalls).toBe(0);
@@ -181,7 +202,7 @@ describe('private chat only', () => {
     const { port } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off --force');
+    await desk.handle(CHAT, requestOf('/power off --force'));
     const cancel = buttonWith(messages, 'power:cancel:');
 
     expect(await desk.press(OTHER_CHAT, cancel.callbackData)).toBe(POWER_ONLY_IN_PRIVATE);
@@ -194,7 +215,7 @@ describe('/power status', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237, ping: true });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, text);
+    await desk.handle(CHAT, requestOf(text));
 
     expect(state.readCalls).toBe(1);
     expect(state.pingCalls).toBe(1);
@@ -211,7 +232,7 @@ describe('/power status', () => {
     const { port } = fakePort({ relayClosed: true, watts: 2.5, ping: false });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power');
+    await desk.handle(CHAT, requestOf('/power'));
 
     expect(messages[0]?.text).toBe(formatStatusMessage(readingOf(true, 2.5), false));
   });
@@ -220,7 +241,7 @@ describe('/power status', () => {
     const { port, state } = fakePort();
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power nonsense');
+    await desk.handle(CHAT, requestOf('/power nonsense'));
 
     expect(messages).toEqual([{ chatId: CHAT, text: POWER_USAGE, options: PLAIN }]);
     expect(state.readCalls).toBe(0);
@@ -231,7 +252,7 @@ describe('/power status', () => {
     state.readError = new Error('plug unreachable');
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power status');
+    await desk.handle(CHAT, requestOf('/power status'));
 
     expect(messages).toEqual([
       {
@@ -249,7 +270,7 @@ describe('/power on', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
 
     expect(state.relayCalls).toEqual([]);
     expect(state.pingCalls).toBe(0);
@@ -267,14 +288,16 @@ describe('/power on', () => {
       timings: { pollMs: 1_000, bootWaitMs: 60_000 },
     });
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     expect(messages[0]?.text).toBe('Closing relay; booting workstation…');
     await vi.waitFor(() => expect(messages).toHaveLength(2));
 
     expect(state.relayCalls).toEqual([true]);
     expect(state.sleeps).toEqual([1_000, 1_000]);
     expect(state.pingCalls).toBe(1);
-    expect(messages[1]?.text).toBe(formatBootResult(true, readingOf(true, 240), true, 60));
+    expect(messages[1]?.text).toBe(
+      formatBootResult({ kind: 'booted', reading: readingOf(true, 240), pingable: true }),
+    );
     await flush();
   });
 
@@ -287,13 +310,15 @@ describe('/power on', () => {
       timings: { cycleOffMs: 10_000, pollMs: 1_000, bootWaitMs: 60_000 },
     });
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     expect(messages[0]?.text).toBe('Machine is in standby; cycling AC to boot workstation…');
     await vi.waitFor(() => expect(messages).toHaveLength(2));
 
     expect(state.relayCalls).toEqual([false, true]);
     expect(state.sleeps).toEqual([10_000]);
-    expect(messages[1]?.text).toBe(formatBootResult(true, readingOf(true, 237), false, 60));
+    expect(messages[1]?.text).toBe(
+      formatBootResult({ kind: 'booted', reading: readingOf(true, 237), pingable: false }),
+    );
     await flush();
   });
 
@@ -303,12 +328,14 @@ describe('/power on', () => {
       timings: { pollMs: 1_000, bootWaitMs: 3_000 },
     });
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     await vi.waitFor(() => expect(messages).toHaveLength(2));
 
     expect(state.sleeps).toEqual([1_000, 1_000, 1_000]);
     expect(state.pingCalls).toBe(0);
-    expect(messages[1]?.text).toBe(formatBootResult(false, readingOf(true, 0), false, 3));
+    expect(messages[1]?.text).toBe(
+      formatBootResult({ kind: 'timed-out', reading: readingOf(true, 0), waitSeconds: 3 }),
+    );
     await flush();
   });
 
@@ -317,14 +344,14 @@ describe('/power on', () => {
     state.relayError = new Error('relay jammed');
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     await vi.waitFor(() => expect(messages).toHaveLength(2));
 
     expect(messages[1]?.text).toBe('Workstation power on failed: relay jammed');
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('relay jammed'));
     await flush();
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
     expect(messages.at(-1)?.text).toBe('Already off (relay open).');
   });
 });
@@ -334,26 +361,31 @@ describe('/power off', () => {
     const { port, state } = fakePort({ relayClosed: false, watts: 0 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
 
     expect(state.relayCalls).toEqual([]);
     expect(state.sshCalls).toBe(0);
     expect(messages).toEqual([{ chatId: CHAT, text: 'Already off (relay open).', options: PLAIN }]);
   });
 
-  it('opens the relay for a standby machine without SSH', async () => {
-    const { port, state } = fakePort({ relayClosed: true, watts: 2.5 });
-    const { desk, messages } = makeDesk(port);
+  it.each(['/power off', '/power off --force'])(
+    'opens the relay for a standby machine without SSH for %j',
+    async (text) => {
+      const { port, state } = fakePort({ relayClosed: true, watts: 2.5 });
+      const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off');
-    expect(messages[0]?.text).toBe('Shutting down workstation…');
-    await vi.waitFor(() => expect(messages).toHaveLength(2));
+      await desk.handle(CHAT, requestOf(text));
+      expect(messages[0]?.text).toBe('Shutting down workstation…');
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
 
-    expect(state.sshCalls).toBe(0);
-    expect(state.relayCalls).toEqual([false]);
-    expect(messages[1]?.text).toBe(formatShutdownResult(true, readingOf(true, 2.5), 180));
-    await flush();
-  });
+      expect(state.sshCalls).toBe(0);
+      expect(state.relayCalls).toEqual([false]);
+      expect(messages[1]?.text).toBe(
+        formatShutdownResult({ kind: 'off', reading: readingOf(false, 2.5) }),
+      );
+      await flush();
+    },
+  );
 
   it('shuts a running machine down over SSH, waits, then opens the relay', async () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
@@ -362,13 +394,15 @@ describe('/power off', () => {
     };
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
     expect(messages[0]?.text).toBe('Shutting down workstation…');
     await vi.waitFor(() => expect(messages).toHaveLength(2));
 
     expect(state.sshCalls).toBe(1);
     expect(state.relayCalls).toEqual([false]);
-    expect(messages[1]?.text).toBe(formatShutdownResult(true, readingOf(true, 2.5), 180));
+    expect(messages[1]?.text).toBe(
+      formatShutdownResult({ kind: 'off', reading: readingOf(true, 2.5) }),
+    );
     await flush();
   });
 
@@ -377,14 +411,20 @@ describe('/power off', () => {
     state.onSsh = () => {
       state.watts = 2.5;
     };
-    state.sshError = new Error('connection reset');
+    state.sshError = Object.assign(new Error('connection reset'), { code: 255 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
     await vi.waitFor(() => expect(messages).toHaveLength(2));
 
-    expect(messages[1]?.text).toBe(formatShutdownResult(true, readingOf(true, 2.5), 180));
+    expect(messages[1]?.text).toBe(
+      formatShutdownResult({ kind: 'off', reading: readingOf(true, 2.5) }),
+    );
     expect(console.error).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[power] ssh poweroff exited during shutdown (verifying via draw):',
+      'connection reset',
+    );
     await flush();
   });
 
@@ -392,7 +432,7 @@ describe('/power off', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 500 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
 
     expect(state.relayCalls).toEqual([]);
     expect(state.sshCalls).toBe(0);
@@ -417,7 +457,7 @@ describe('/power off --force', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off --force');
+    await desk.handle(CHAT, requestOf('/power off --force'));
 
     expect(state.relayCalls).toEqual([]);
     expect(state.sshCalls).toBe(0);
@@ -435,20 +475,6 @@ describe('/power off --force', () => {
       },
     ]);
   });
-
-  it('de-energises a standby machine directly', async () => {
-    const { port, state } = fakePort({ relayClosed: true, watts: 2.5 });
-    const { desk, messages } = makeDesk(port);
-
-    await desk.handle(CHAT, '/power off --force');
-    expect(messages[0]?.text).toBe('Shutting down workstation…');
-    await vi.waitFor(() => expect(messages).toHaveLength(2));
-
-    expect(state.sshCalls).toBe(0);
-    expect(state.relayCalls).toEqual([false]);
-    expect(messages[1]?.text).toBe(formatShutdownResult(true, readingOf(true, 2.5), 180));
-    await flush();
-  });
 });
 
 describe('confirmation buttons', () => {
@@ -456,7 +482,7 @@ describe('confirmation buttons', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off --force');
+    await desk.handle(CHAT, requestOf('/power off --force'));
     const confirm = buttonWith(messages, 'power:confirm:');
 
     expect(await desk.press(CHAT, confirm.callbackData)).toBe('Cutting workstation power…');
@@ -470,11 +496,33 @@ describe('confirmation buttons', () => {
     expect(state.relayCalls).toEqual([false]);
   });
 
+  it('runs a graceful shutdown from a high-draw confirmation button', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 500 });
+    state.onSsh = () => {
+      state.watts = 2.5;
+    };
+    const { desk, messages } = makeDesk(port);
+
+    await desk.handle(CHAT, requestOf('/power off'));
+    expect(messages[0]?.text).toBe(formatConfirmPrompt('high-draw', 500));
+    const confirm = buttonWith(messages, 'power:confirm:');
+
+    expect(await desk.press(CHAT, confirm.callbackData)).toBe('Shutting down workstation…');
+    await vi.waitFor(() => expect(messages).toHaveLength(3));
+
+    expect(state.sshCalls).toBe(1);
+    expect(state.relayCalls).toEqual([false]);
+    expect(messages[2]?.text).toBe(
+      formatShutdownResult({ kind: 'off', reading: readingOf(true, 2.5) }),
+    );
+    await flush();
+  });
+
   it('rejects a press from a chat that does not own the confirmation', async () => {
     const { port } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port, { chatIds: [CHAT, OTHER_CHAT] });
 
-    await desk.handle(CHAT, '/power off --force');
+    await desk.handle(CHAT, requestOf('/power off --force'));
     const confirm = buttonWith(messages, 'power:confirm:');
     const cancel = buttonWith(messages, 'power:cancel:');
 
@@ -486,7 +534,7 @@ describe('confirmation buttons', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port, { timings: { confirmTtlMs: 1_000 } });
 
-    await desk.handle(CHAT, '/power off --force');
+    await desk.handle(CHAT, requestOf('/power off --force'));
     const confirm = buttonWith(messages, 'power:confirm:');
     state.now += 1_000;
 
@@ -498,7 +546,7 @@ describe('confirmation buttons', () => {
     const { port, state } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off --force');
+    await desk.handle(CHAT, requestOf('/power off --force'));
     const confirm = buttonWith(messages, 'power:confirm:');
     const cancel = buttonWith(messages, 'power:cancel:');
 
@@ -519,11 +567,335 @@ describe('confirmation buttons', () => {
     const { port } = fakePort({ relayClosed: true, watts: 237 });
     const { desk, messages } = makeDesk(port);
 
-    for (let i = 0; i < 33; i++) await desk.handle(CHAT, '/power off --force');
+    for (let i = 0; i < 33; i++) await desk.handle(CHAT, requestOf('/power off --force'));
     expect(messages).toHaveLength(33);
 
     expect(await desk.press(CHAT, 'power:cancel:token-0000')).toBe(POWER_CONFIRM_EXPIRED);
     expect(await desk.press(CHAT, 'power:cancel:token-0032')).toBe(POWER_CANCELLED);
+  });
+
+  it('returns already off when the plug is de-energised before the confirmation is pressed', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    const { desk, messages } = makeDesk(port);
+
+    await desk.handle(CHAT, requestOf('/power off --force'));
+    const confirm = buttonWith(messages, 'power:confirm:');
+    state.relayClosed = false;
+    state.watts = 0;
+
+    expect(await desk.press(CHAT, confirm.callbackData)).toBe('Already off (relay open).');
+    expect(state.relayCalls).toEqual([]);
+    expect(state.sshCalls).toBe(0);
+  });
+
+  it('returns POWER_BUSY while busy and keeps the confirmation token usable', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    let releaseRelay: () => void = () => {};
+    const relayGate = new Promise<void>((resolve) => {
+      releaseRelay = resolve;
+    });
+    const { desk, messages } = makeDesk(port, {
+      timings: { pollMs: 1_000, bootWaitMs: 3_000 },
+    });
+
+    await desk.handle(CHAT, requestOf('/power off --force'));
+    const confirm = buttonWith(messages, 'power:confirm:');
+
+    // Put the machine in standby and start a boot whose second relay close is held open.
+    state.relayClosed = true;
+    state.watts = 2.5;
+    state.beforeSetRelay = async (on) => {
+      if (on) await relayGate;
+    };
+    state.onSetRelay = (on) => {
+      if (on) state.watts = 240;
+    };
+    await desk.handle(CHAT, requestOf('/power on'));
+    await vi.waitFor(() => expect(state.relayCalls).toEqual([false, true]));
+
+    expect(await desk.press(CHAT, confirm.callbackData)).toBe(POWER_BUSY);
+
+    releaseRelay();
+    await vi.waitFor(() =>
+      expect(messages.at(-1)?.text).toBe(
+        formatBootResult({ kind: 'booted', reading: readingOf(true, 240), pingable: false }),
+      ),
+    );
+
+    // The token survived the busy press and now confirms the hard cut.
+    expect(await desk.press(CHAT, confirm.callbackData)).toBe('Cutting workstation power…');
+    await vi.waitFor(() => expect(messages.at(-1)?.text).toBe('Relay opened (hard power loss).'));
+    expect(state.relayCalls).toEqual([false, true, false]);
+    await flush();
+  });
+
+  it('sends the full readPlug error to chat and returns a short toast', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    const { desk, messages } = makeDesk(port);
+
+    await desk.handle(CHAT, requestOf('/power off --force'));
+    const confirm = buttonWith(messages, 'power:confirm:');
+    const long = `plug exploded: ${'x'.repeat(300)}`;
+    state.readError = new Error(long);
+
+    const toast = await desk.press(CHAT, confirm.callbackData);
+
+    expect(toast).toBe('Could not read the plug. See the message.');
+    expect((toast ?? '').length).toBeLessThanOrEqual(200);
+    expect(messages).toHaveLength(2);
+    expect(messages[1]?.text).toBe(`Workstation power off failed: ${long}`);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('[power] power off failed:'),
+    );
+  });
+});
+
+describe('failed acknowledgements', () => {
+  it('releases the lock and leaves the relay untouched when the on ack fails, then works again', async () => {
+    const { port, state } = fakePort({ relayClosed: false, watts: 0, ping: true });
+    state.onSetRelay = (on) => {
+      if (on) state.watts = 240;
+    };
+    let failOn = 1;
+    const { desk, messages } = makeDesk(port, {
+      timings: { pollMs: 1_000, bootWaitMs: 3_000 },
+      beforeSend: (call) => {
+        if (call === failOn) throw new Error('telegram down');
+      },
+    });
+
+    await desk.handle(CHAT, requestOf('/power on'));
+    expect(state.relayCalls).toEqual([]);
+    expect(state.sshCalls).toBe(0);
+    expect(messages.at(-1)?.text).toBe('Workstation power on failed: telegram down');
+    await flush();
+
+    failOn = 0;
+    await desk.handle(CHAT, requestOf('/power on'));
+    await vi.waitFor(() => expect(state.relayCalls).toEqual([true]));
+    await vi.waitFor(() =>
+      expect(messages.at(-1)?.text).toBe(
+        formatBootResult({ kind: 'booted', reading: readingOf(true, 240), pingable: true }),
+      ),
+    );
+    await flush();
+  });
+
+  it('releases the lock and sends no SSH or relay when the off ack fails, then works again', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    state.onSsh = () => {
+      state.watts = 2.5;
+    };
+    let failOn = 1;
+    const { desk, messages } = makeDesk(port, {
+      beforeSend: (call) => {
+        if (call === failOn) throw new Error('telegram down');
+      },
+    });
+
+    await desk.handle(CHAT, requestOf('/power off'));
+    expect(state.sshCalls).toBe(0);
+    expect(state.relayCalls).toEqual([]);
+    expect(messages.at(-1)?.text).toBe('Workstation power off failed: telegram down');
+    await flush();
+
+    failOn = 0;
+    await desk.handle(CHAT, requestOf('/power off'));
+    await vi.waitFor(() => expect(state.relayCalls).toEqual([false]));
+    expect(state.sshCalls).toBe(1);
+    await flush();
+  });
+});
+
+describe('detached delivery failures', () => {
+  it('logs a Telegram failure while reporting a hardware error, releases the lock, and survives', async () => {
+    const { port, state } = fakePort({ relayClosed: false, watts: 0 });
+    state.relayError = new Error('relay jammed');
+    let failOn = 2;
+    const { desk, messages } = makeDesk(port, {
+      beforeSend: (call) => {
+        if (call === failOn) throw new Error('telegram down');
+      },
+    });
+
+    await desk.handle(CHAT, requestOf('/power on'));
+    // Call 1 is the ack; call 2 is the failure message, which fails to send.
+    await vi.waitFor(() =>
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining('[power] could not tell chat'),
+      ),
+    );
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('relay jammed'));
+    expect(messages.map((message) => message.text)).toEqual([
+      'Closing relay; booting workstation…',
+    ]);
+    await flush();
+
+    failOn = 0;
+    await desk.handle(CHAT, requestOf('/power status'));
+    await vi.waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[1]?.text).toBe(formatStatusMessage(readingOf(false, 0), false));
+  });
+
+  it.each([
+    [
+      'on',
+      '/power on',
+      { relayClosed: false, watts: 0, ping: true },
+      'Closing relay; booting workstation…',
+    ],
+    [
+      'off',
+      '/power off',
+      { relayClosed: true, watts: 2.5, ping: false },
+      'Shutting down workstation…',
+    ],
+  ] as const)(
+    'logs a delivery failure for the final %s result without reporting the power change as failed',
+    async (_what, text, initial, ack) => {
+      const { port, state } = fakePort(initial);
+      state.onSetRelay = (on) => {
+        if (on) state.watts = 240;
+      };
+      let failOn = 2;
+      const { desk, messages } = makeDesk(port, {
+        timings: { pollMs: 1_000, bootWaitMs: 3_000 },
+        beforeSend: (call) => {
+          if (call === failOn) throw new Error('telegram down');
+        },
+      });
+
+      await desk.handle(CHAT, requestOf(text));
+      await vi.waitFor(() =>
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining('[power] could not deliver result'),
+        ),
+      );
+      expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('power on failed'));
+      expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('power off failed'));
+      expect(messages.map((message) => message.text)).toEqual([ack]);
+      await flush();
+
+      failOn = 0;
+      await desk.handle(CHAT, requestOf('/power status'));
+      await vi.waitFor(() => expect(messages).toHaveLength(2));
+      expect(messages[1]?.text).toBe(
+        formatStatusMessage(readingOf(state.relayClosed, state.watts), state.ping),
+      );
+    },
+  );
+});
+
+describe('detached off failure recovery', () => {
+  const failures: readonly (readonly [string, (state: FakePortState) => void])[] = [
+    [
+      'relay failure',
+      (state) => {
+        state.onSsh = () => {
+          state.watts = 2.5;
+        };
+        state.relayError = new Error('relay jammed');
+      },
+    ],
+    [
+      'poll read failure',
+      (state) => {
+        state.onSsh = () => {
+          state.readError = new Error('plug vanished');
+        };
+      },
+    ],
+  ];
+
+  it.each(failures)('logs, notifies chat, releases the lock after a %s', async (_name, arrange) => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 237 });
+    arrange(state);
+    const { desk, messages } = makeDesk(port);
+
+    await desk.handle(CHAT, requestOf('/power off'));
+    await vi.waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[1]?.text).toMatch(
+      /^Workstation power off failed: (relay jammed|plug vanished)$/,
+    );
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('power off failed'));
+    await flush();
+
+    state.relayError = undefined;
+    state.readError = undefined;
+    state.onSsh = () => {
+      state.watts = 2.5;
+    };
+    await desk.handle(CHAT, requestOf('/power off'));
+    await vi.waitFor(() => expect(messages).toHaveLength(4));
+    expect(messages[2]?.text).toBe('Shutting down workstation…');
+    expect(messages[3]?.text).toBe(
+      formatShutdownResult({ kind: 'off', reading: readingOf(true, 2.5) }),
+    );
+    await flush();
+  });
+});
+
+describe('post-readPlug inFlight race', () => {
+  it('sends POWER_BUSY when an overlapping command claims the lock while readPlug was pending', async () => {
+    const { port, state } = fakePort({ relayClosed: false, watts: 0, ping: false });
+    let releaseFirst: () => void = () => {};
+    let releaseSecond: () => void = () => {};
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    state.beforeRead = async (call) => {
+      if (call === 1) await firstGate;
+      if (call === 2) await secondGate;
+    };
+    let releaseRelay: () => void = () => {};
+    const relayGate = new Promise<void>((resolve) => {
+      releaseRelay = resolve;
+    });
+    state.beforeSetRelay = async (on) => {
+      if (on) await relayGate;
+    };
+    state.onSetRelay = (on) => {
+      if (on) state.watts = 240;
+    };
+    const { desk, messages } = makeDesk(port, {
+      timings: { pollMs: 1_000, bootWaitMs: 3_000 },
+    });
+
+    const first = desk.handle(CHAT, requestOf('/power on'));
+    const second = desk.handle(CHAT, requestOf('/power off'));
+    await vi.waitFor(() => expect(state.readCalls).toBe(2));
+
+    releaseFirst();
+    await vi.waitFor(() => expect(state.relayCalls).toEqual([true]));
+    releaseSecond();
+    await second;
+    expect(messages.at(-1)?.text).toBe(POWER_BUSY);
+    expect(state.sshCalls).toBe(0);
+    expect(state.relayCalls).toEqual([true]);
+
+    releaseRelay();
+    await first;
+    await vi.waitFor(() =>
+      expect(messages.at(-1)?.text).toBe(
+        formatBootResult({ kind: 'booted', reading: readingOf(true, 240), pingable: false }),
+      ),
+    );
+    await flush();
+  });
+});
+
+describe('timings validation', () => {
+  it.each<[string, PowerDeskDeps['timings']]>([
+    ['zero poll interval', { pollMs: 0 }],
+    ['negative boot wait', { bootWaitMs: -1 }],
+    ['NaN confirm TTL', { confirmTtlMs: Number.NaN }],
+    ['infinite cycle off', { cycleOffMs: Number.POSITIVE_INFINITY }],
+  ])('rejects %s at construction', (_name, timings) => {
+    const { port } = fakePort();
+    expect(() => makeDesk(port, { timings })).toThrow(RangeError);
   });
 });
 
@@ -534,14 +906,20 @@ describe('graceful shutdown timeout', () => {
       timings: { poweroffWaitMs: 3_000, pollMs: 1_000 },
     });
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
     await vi.waitFor(() => expect(messages).toHaveLength(2));
     await flush();
 
     expect(state.relayCalls).toEqual([]);
     expect(state.sshCalls).toBe(1);
     expect(state.sleeps).toEqual([1_000, 1_000, 1_000]);
-    expect(messages[1]?.text).toBe(formatShutdownResult(false, readingOf(true, 237), 3));
+    expect(messages[1]?.text).toBe(
+      formatShutdownResult({
+        kind: 'timed-out',
+        reading: readingOf(true, 237),
+        waitSeconds: 3,
+      }),
+    );
     expect(messages[1]?.options).toEqual({
       ...PLAIN,
       buttons: [
@@ -579,23 +957,25 @@ describe('one power change at a time', () => {
       timings: { pollMs: 1_000, bootWaitMs: 60_000 },
     });
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     expect(messages[0]?.text).toBe('Closing relay; booting workstation…');
     expect(state.relayCalls).toEqual([true]);
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     expect(messages.at(-1)?.text).toBe(POWER_BUSY);
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
     expect(messages.at(-1)?.text).toBe(POWER_BUSY);
     expect(state.relayCalls).toEqual([true]);
     expect(state.sshCalls).toBe(0);
 
-    await desk.handle(CHAT, '/power status');
+    await desk.handle(CHAT, requestOf('/power status'));
     expect(messages.at(-1)?.text).toBe(formatStatusMessage(readingOf(false, 0), true));
 
     releaseRelay();
     await vi.waitFor(() => expect(messages).toHaveLength(5));
-    expect(messages[4]?.text).toBe(formatBootResult(true, readingOf(true, 240), true, 60));
+    expect(messages[4]?.text).toBe(
+      formatBootResult({ kind: 'booted', reading: readingOf(true, 240), pingable: true }),
+    );
     await flush();
   });
 
@@ -610,17 +990,19 @@ describe('one power change at a time', () => {
     };
     const { desk, messages } = makeDesk(port);
 
-    await desk.handle(CHAT, '/power off');
+    await desk.handle(CHAT, requestOf('/power off'));
     expect(messages[0]?.text).toBe('Shutting down workstation…');
     await vi.waitFor(() => expect(state.relayCalls).toEqual([false]));
 
-    await desk.handle(CHAT, '/power on');
+    await desk.handle(CHAT, requestOf('/power on'));
     expect(messages.at(-1)?.text).toBe(POWER_BUSY);
     expect(state.relayCalls).toEqual([false]);
 
     releaseRelay();
     await vi.waitFor(() => expect(messages).toHaveLength(3));
-    expect(messages[2]?.text).toBe(formatShutdownResult(true, readingOf(true, 2.5), 180));
+    expect(messages[2]?.text).toBe(
+      formatShutdownResult({ kind: 'off', reading: readingOf(false, 2.5) }),
+    );
     await flush();
   });
 });

@@ -2,8 +2,8 @@
 /**
  * Workstation power (CLI) — power the AI workstation on/off and read its draw through the
  * Shelly Plug M Gen3 it is plugged into. Decisions live in src/core/workstation-power.ts;
- * the I/O adapter lives in src/infra/workstation-power.ts and is shared with the Telegram
- * `/power` command.
+ * the I/O adapter lives in src/infra/workstation-power.ts and the hardware choreography is
+ * shared with the Telegram `/power` command through src/orchestration/workstation-power.ts.
  *
  * Usage:
  *   bun scripts/workstation-power.ts status        one line + JSON: relay, watts, state
@@ -14,12 +14,13 @@
  *
  * Env: SHELLY_HOST (192.168.0.58), WORKSTATION_HOST (192.168.0.80), WORKSTATION_SSH_USER (peterstorm),
  *      SHELLY_SECRET_FILE (~/.dotfiles/secrets/hosts/homelab/shelly.yaml; sops: shelly_user, shelly_password).
- * The plug login is decrypted with sops at call time: never argv, never a file on disk.
+ * The plug login is decrypted with sops lazily on first use and cached in memory (evicted on a
+ * failed read or an HTTP 401): never argv, never a file on disk.
  */
+import { setTimeout as pause } from 'node:timers/promises';
 import { errorMessage } from '../src/core/error-message.js';
+import { assertNever } from '../src/core/types.js';
 import {
-  type PlugReading,
-  assertNever,
   formatBootResult,
   formatReading,
   formatShutdownResult,
@@ -28,27 +29,15 @@ import {
   planOn,
 } from '../src/core/workstation-power.js';
 import { createWorkstationPowerPort } from '../src/infra/workstation-power.js';
-
-const CYCLE_OFF_MS = 10_000; // long enough for the PSU rails to drop, so the BIOS sees an AC loss
-const POWEROFF_WAIT_MS = 180_000;
-const BOOT_WAIT_MS = 120_000;
-const POLL_MS = 3_000;
+import {
+  DEFAULT_POWER_TIMINGS,
+  type PowerClock,
+  executeOff,
+  executeOn,
+} from '../src/orchestration/workstation-power.js';
 
 const port = createWorkstationPowerPort();
-
-/** Poll the plug until the predicate holds or the deadline passes; returns the last reading. */
-const waitFor = async (
-  holds: (r: PlugReading) => boolean,
-  timeoutMs: number,
-): Promise<{ readonly met: boolean; readonly reading: PlugReading }> => {
-  const deadline = port.now() + timeoutMs;
-  let reading = await port.readPlug();
-  while (!holds(reading) && port.now() < deadline) {
-    await port.sleep(POLL_MS);
-    reading = await port.readPlug();
-  }
-  return { met: holds(reading), reading };
-};
+const clock: PowerClock = { sleep: (ms) => pause(ms), now: Date.now };
 
 // ─── commands ──────────────────────────────────────────────────────────────────
 
@@ -66,12 +55,6 @@ const power = async (): Promise<void> => {
   say(`${(await port.readPlug()).watts.toFixed(1)} W`);
 };
 
-const bootWait = async (): Promise<void> => {
-  const { met, reading } = await waitFor((r) => machineState(r) === 'running', BOOT_WAIT_MS);
-  const ping = met ? await port.pingable() : false;
-  say(formatBootResult(met, reading, ping, BOOT_WAIT_MS / 1000));
-};
-
 const on = async (): Promise<void> => {
   const plan = planOn(await port.readPlug());
   switch (plan.kind) {
@@ -79,15 +62,13 @@ const on = async (): Promise<void> => {
       say(`Already running (${plan.watts.toFixed(0)} W). Nothing to do.`);
       return;
     case 'close-relay':
-      await port.setRelay(true);
-      say('Relay closed; booting.');
-      return bootWait();
+      say('Closing relay; booting.');
+      say(formatBootResult(await executeOn(port, plan, DEFAULT_POWER_TIMINGS, clock)));
+      return;
     case 'cycle-relay':
       say('Machine is off but the PSU is live: cycling AC so the BIOS boots it.');
-      await port.setRelay(false);
-      await port.sleep(CYCLE_OFF_MS);
-      await port.setRelay(true);
-      return bootWait();
+      say(formatBootResult(await executeOn(port, plan, DEFAULT_POWER_TIMINGS, clock)));
+      return;
     default:
       return assertNever(plan);
   }
@@ -100,26 +81,14 @@ const off = async (force: boolean): Promise<void> => {
       say('Already off (relay open).');
       return;
     case 'hard-cut':
-      await port.setRelay(false);
+      await executeOff(port, plan, DEFAULT_POWER_TIMINGS, clock);
       say('Relay opened with the machine running: hard power loss (--force).');
       return;
+    case 'open-relay':
     case 'graceful': {
-      try {
-        await port.sshPoweroff();
-      } catch {
-        // unread-failure: ssh exits non-zero when the connection drops during poweroff; the draw is the proof, not the exit code
-      }
-      const { met, reading } = await waitFor(
-        (r) => machineState(r) === 'standby',
-        POWEROFF_WAIT_MS,
-      );
-      if (!met) {
-        say(formatShutdownResult(false, reading, POWEROFF_WAIT_MS / 1000));
-        process.exitCode = 1;
-        return;
-      }
-      await port.setRelay(false);
-      say(formatShutdownResult(true, reading, POWEROFF_WAIT_MS / 1000));
+      const outcome = await executeOff(port, plan, DEFAULT_POWER_TIMINGS, clock);
+      say(formatShutdownResult(outcome));
+      if (outcome.kind === 'timed-out') process.exitCode = 1;
       return;
     }
     default:
