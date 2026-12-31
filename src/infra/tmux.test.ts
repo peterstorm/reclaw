@@ -1,10 +1,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Pane } from '../core/tmux-pane.js';
+import { type Pane, type PaneId, type TypedText, parseTypedText } from '../core/tmux-pane.js';
 import { createTmux, defaultTmuxSocket } from './tmux.js';
+
+const text = (said: string): TypedText => {
+  const typed = parseTypedText(said);
+  if (!typed.ok) throw new Error(typed.error);
+  return typed.value;
+};
 
 const name = `tmux-${userInfo().uid}/default`;
 
@@ -40,8 +46,7 @@ describe.skipIf(spawnSync('tmux', ['-V']).error !== undefined)('a real tmux', ()
     if (pane === undefined) throw new Error('no pane');
     return pane;
   };
-  const shows = async (text: string): Promise<void> => {
-    const { id } = await only();
+  const shows = async (text: string, id: PaneId): Promise<void> => {
     await vi.waitFor(
       async () =>
         expect(await tmux.capture(id)).toMatchObject({ value: expect.stringContaining(text) }),
@@ -76,15 +81,45 @@ describe.skipIf(spawnSync('tmux', ['-V']).error !== undefined)('a real tmux', ()
   it('types text and presses Enter, also when the pane was scrolled', async () => {
     const { id } = await only();
     own('copy-mode', '-t', id);
-    expect(await tmux.paste(id, 'grüße ✳ $HOME; #{x}')).toEqual({ ok: true, value: undefined });
+    expect(await tmux.paste(id, text('grüße ✳ $HOME; #{x}'))).toEqual({
+      ok: true,
+      value: undefined,
+    });
     expect(own('display-message', '-p', '-t', id, '#{pane_in_mode}').trim()).toBe('0');
     expect(await tmux.pressEnter(id)).toEqual({ ok: true, value: undefined });
-    await shows('$HOME; #{x}\n');
+    await shows('$HOME; #{x}\n', id);
+  });
+
+  it('marks a paste, and keeps its line breaks', async () => {
+    // It asks for marked pastes, as the agents do, and shows each key as it comes.
+    const asks = "stty raw -echo; printf '\\033[?2004hready'; exec cat -v";
+    const id = own('new-window', '-d', '-P', '-F', '#{pane_id}', asks).trim() as PaneId;
+    await shows('ready', id);
+    await tmux.paste(id, text('one\ntwo'));
+    await shows('^[[201~', id);
+    const shown = await tmux.capture(id);
+    own('kill-window', '-t', id);
+    expect(shown).toMatchObject({
+      value: expect.stringMatching(/\^\[\[200~one\n\s*two\^\[\[201~/),
+    });
+  });
+
+  it('lists a pane whose directory has a tab and a line break in its name', async () => {
+    const odd = join(dir, 'a\tb\nc');
+    mkdirSync(odd);
+    const id = own('new-window', '-d', '-P', '-F', '#{pane_id}', '-c', odd, 'cat').trim();
+    await vi.waitFor(async () => {
+      const panes = await tmux.panes();
+      expect(panes.ok && panes.value.find((pane) => pane.id === id)?.directory).toBe(
+        join(dir, 'a b c'),
+      );
+    }, 5_000);
+    own('kill-window', '-t', id);
   });
 
   it("leaves the user's own copy as it was", async () => {
     own('set-buffer', 'my copy');
-    await tmux.paste((await only()).id, 'x');
+    await tmux.paste((await only()).id, text('x'));
     expect(own('show-buffer')).toBe('my copy');
   });
 
@@ -93,7 +128,7 @@ describe.skipIf(spawnSync('tmux', ['-V']).error !== undefined)('a real tmux', ()
     const gone = { ...pane, id: '%99' as Pane['id'] };
     for (const answer of [
       await tmux.capture(gone.id),
-      await tmux.paste(gone.id, 'x'),
+      await tmux.paste(gone.id, text('x')),
       await tmux.pressEnter(gone.id),
     ]) {
       expect(answer).toEqual({

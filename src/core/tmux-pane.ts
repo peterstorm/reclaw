@@ -7,7 +7,13 @@
 import { match } from 'ts-pattern';
 import { z } from 'zod';
 import { cut, visibleLine } from './mail-text.js';
-import { type AgentScreen, readAgentScreen, screenText } from './tmux-screen.js';
+import {
+  type AgentScreen,
+  type Input,
+  agentNamed,
+  readAgentScreen,
+  screenText,
+} from './tmux-screen.js';
 import { type Result, err, ok } from './types.js';
 
 // ─── Panes ────────────────────────────────────────────────────────────────────
@@ -24,7 +30,10 @@ const countSchema = z
   .regex(/^\d{1,10}$/)
   .transform(Number);
 
-/** Names one pane for good: no later pane has both its id and its process. */
+/**
+ * Names one pane for good, by its id and the process that tmux started in it: no later pane has both.
+ * The program that runs in the pane can change. One that was started from a shell can end, and another be started there.
+ */
 export type PaneRef = { readonly id: PaneId; readonly pid: number };
 
 export type Pane = PaneRef & {
@@ -37,16 +46,19 @@ export type Pane = PaneRef & {
   readonly title: string;
 };
 
-/** What to ask tmux for each pane, on a line of its own. tmux allows no tab in a name. */
+/** A directory or a title with a tab or a line break in it would break the list for every pane. */
+const withoutControls = (field: string): string => `#{s/[\u0001-\u001f]/ /:${field}}`;
+
+/** What to ask tmux for each pane, on a line of its own, with tabs between. */
 export const PANE_FORMAT = [
   '#{pane_id}',
   '#{pane_pid}',
-  '#{session_name}',
+  withoutControls('session_name'),
   '#{window_index}',
   '#{pane_index}',
-  '#{pane_current_command}',
-  '#{pane_current_path}',
-  '#{pane_title}',
+  withoutControls('pane_current_command'),
+  withoutControls('pane_current_path'),
+  withoutControls('pane_title'),
 ].join('\t');
 
 const paneSchema = z
@@ -89,8 +101,11 @@ export type Tmux = {
   readonly panes: () => Promise<Result<readonly Pane[], TmuxFailure>>;
   /** What the pane shows now, with its styles. */
   readonly capture: (id: PaneId) => Promise<Result<string, TmuxFailure>>;
-  /** Puts text into the pane as one paste, which no program takes for keys. Leaves tmux's scroll mode. */
-  readonly paste: (id: PaneId, text: string) => Promise<Result<void, TmuxFailure>>;
+  /**
+   * Puts text into the pane as one paste, and leaves tmux's scroll mode. A program that asked for
+   * pastes to be marked, as the agents do, does not take its line breaks for Enter.
+   */
+  readonly paste: (id: PaneId, text: TypedText) => Promise<Result<void, TmuxFailure>>;
   readonly pressEnter: (id: PaneId) => Promise<Result<void, TmuxFailure>>;
 };
 
@@ -103,14 +118,7 @@ export const describeTmuxFailure = (failure: TmuxFailure): string =>
     )
     .exhaustive();
 
-// ─── Agents ───────────────────────────────────────────────────────────────────
-
-/** The programs that can be written to, and whether their input begins with a sign. */
-const AGENTS: ReadonlyMap<string, { readonly hasPrompt: boolean }> = new Map([
-  ['claude', { hasPrompt: true }],
-  ['agy', { hasPrompt: true }],
-  ['pi', { hasPrompt: false }],
-]);
+// ─── Seen panes ───────────────────────────────────────────────────────────────
 
 export type SeenPane = {
   readonly pane: Pane;
@@ -125,7 +133,7 @@ export type SeenPane = {
 /** `captured`: what the pane shows, with styles; null when that is not known. */
 export function seePane(pane: Pane, captured: string | null): SeenPane {
   if (captured === null) return { pane, shows: { kind: 'unseen' } };
-  const agent = AGENTS.get(pane.command);
+  const agent = agentNamed(pane.command);
   return {
     pane,
     shows:
@@ -169,14 +177,14 @@ const MAX_SCREEN_LENGTH = 3_000;
 const MAX_DRAFT_LENGTH = 200;
 const MAX_PAGE_LENGTH = 3_500;
 
-/** What an agent calls its pane before it has a better name. */
-const NO_NAMES: ReadonlySet<string> = new Set(['', 'Claude Code', 'pi', 'agy']);
-
-/** The session's name without the agent's sign in front, or the directory for a pane that has none. */
+/**
+ * For an agent, the name of its session, or its directory while that has none.
+ * For any other program, the program.
+ */
 function nameOf({ title, directory, command }: Pane): string {
-  if (!AGENTS.has(command)) return cut(visibleLine(command), MAX_NAME_LENGTH);
-  const name = visibleLine(title).replace(/^[^\s\p{L}\p{N}] (?:- )?|^π - /u, '');
-  return cut(NO_NAMES.has(name) ? placeOf(directory) : name, MAX_NAME_LENGTH);
+  const agent = agentNamed(command);
+  if (agent === undefined) return cut(visibleLine(command), MAX_NAME_LENGTH);
+  return cut(agent.nameIn(visibleLine(title)) || placeOf(directory), MAX_NAME_LENGTH);
 }
 
 /** The last part of a path, which is enough to tell projects apart. */
@@ -212,7 +220,11 @@ const stateOf = ({ input, activity }: AgentScreen): string => {
     .with({ kind: 'working' }, ({ time }) => `⏳ works${time === null ? '' : ` for ${time} now`}`)
     .with({ kind: 'resting' }, ({ at }) => `💤 waits for you${at === null ? '' : `, done ${at}`}`)
     .exhaustive();
-  return input.kind === 'draft' ? `${state} · ✏️ has an unsent draft` : state;
+  return match(input)
+    .with({ kind: 'empty' }, () => state)
+    .with({ kind: 'draft' }, () => `${state} · ✏️ something stands in its input`)
+    .with({ kind: 'shell' }, () => `${state} · ❗ its input is in shell mode`)
+    .exhaustive();
 };
 
 const NOT_SEEN = 'Its screen could not be read.';
@@ -297,13 +309,35 @@ export const askWhatToSay = (pane: Pane): string =>
 /** Characters that a terminal takes for keys or orders. A tab would complete a word. */
 const NOT_TEXT = /(?!\n)\p{Cc}/gu;
 
-/** The text as it is typed. Empty when nothing is left of it. */
-export const typedText = (said: string): string =>
-  said.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(NOT_TEXT, '').trim();
+/** Text that can be typed into an agent as a message: without control characters, not empty, and no shell command. */
+export type TypedText = string & { readonly __brand: 'TypedText' };
+
+/** `shell`: agents run what comes after a `!` in front, without a thought about it. */
+export type NotTyped = 'nothing' | 'shell';
+
+export function parseTypedText(said: string): Result<TypedText, NotTyped> {
+  const text = said.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(NOT_TEXT, '').trim();
+  if (text === '') return err('nothing');
+  return text.startsWith('!') ? err('shell') : ok(text as TypedText);
+}
+
+/** What an agent shows in place of a long paste. */
+const PASTED = /^\[(?:pasted text|paste) #\d+\b[^\]]*\]$/i;
+/** A box breaks lines, and a terminal can draw a sign differently. Letters and digits stay what they are. */
+const lettersOf = (text: string): string => text.replace(/[^\p{L}\p{N}]/gu, '');
+
+/** Whether what stands in the input box is this text, or the part of it that fits. Only then may Enter be pressed. */
+export function holds(input: Input, text: TypedText): boolean {
+  if (input.kind !== 'draft') return false;
+  if (PASTED.test(input.text)) return true;
+  const [seen, typed] = [lettersOf(input.text), lettersOf(text)];
+  return seen === '' ? typed === '' : typed.includes(seen);
+}
 
 export type Refusal =
   | { readonly kind: 'no-agent' }
   | { readonly kind: 'closed' }
+  | { readonly kind: 'shell' }
   | { readonly kind: 'draft'; readonly text: string }
   | { readonly kind: 'unseen' };
 
@@ -311,9 +345,7 @@ export type Refusal =
 export const refusalOf = ({ shows }: SeenPane): Refusal | null =>
   match(shows)
     .returnType<Refusal | null>()
-    .with({ kind: 'agent', input: { kind: 'empty' } }, () => null)
-    .with({ kind: 'agent', input: { kind: 'draft' } }, ({ input }) => input)
-    .with({ kind: 'agent', input: { kind: 'closed' } }, () => ({ kind: 'closed' }))
+    .with({ kind: 'agent' }, ({ input }) => (input.kind === 'empty' ? null : input))
     .with({ kind: 'program' }, () => ({ kind: 'no-agent' }))
     .with({ kind: 'unseen' }, () => ({ kind: 'unseen' }))
     .exhaustive();
@@ -321,8 +353,12 @@ export const refusalOf = ({ shows }: SeenPane): Refusal | null =>
 export type Told =
   | { readonly kind: 'sent' }
   | { readonly kind: 'refused'; readonly why: Refusal }
-  /** It was pasted, and then did not appear in the box: whether it is there is not known. */
+  /** It was pasted, and then not seen in the box. Enter was not pressed. */
   | { readonly kind: 'not-seen' }
+  /** Enter was pressed, and since then the screen could not be read. */
+  | { readonly kind: 'not-known' }
+  /** Enter was pressed, and now something else stands in the box: a completed word, or a menu. */
+  | { readonly kind: 'changed' }
   /** It stands in the box, and Enter did not send it. */
   | { readonly kind: 'not-sent' }
   | { readonly kind: 'failed'; readonly failure: TmuxFailure };
@@ -340,10 +376,19 @@ const describeRefusal = (why: Refusal): string =>
     .with(
       { kind: 'draft' },
       ({ text }) =>
-        `Its input has a draft that was not sent: “${cut(visibleLine(text), MAX_DRAFT_LENGTH)}”.`,
+        `Something stands in its input already: “${cut(visibleLine(text), MAX_DRAFT_LENGTH)}”.`,
+    )
+    .with(
+      { kind: 'shell' },
+      () => 'Its input is in shell mode, where a message would be run as a command.',
     )
     .with({ kind: 'unseen' }, () => NOT_SEEN)
     .exhaustive();
+
+const COMMAND = /^\/tmux(?:\s|$)/i;
+
+/** Whether a message is reclaw's own command, `/tmux`. */
+export const isTmuxCommand = (said: string): boolean => COMMAND.test(said.trim());
 
 /** What the user is told about a text for the pane. */
 export function toldText(pane: Pane, told: Told): string {
@@ -352,7 +397,18 @@ export function toldText(pane: Pane, told: Told): string {
     .with({ kind: 'refused' }, ({ why }) => `⚠️ ${NOTHING_TYPED} ${describeRefusal(why)}`)
     .with(
       { kind: 'not-seen' },
-      () => '⚠️ It was typed but did not appear in the input. Look before you send it again.',
+      () =>
+        '⚠️ It was typed but not seen in the input, so Enter was not pressed. Look before you send it again.',
+    )
+    .with(
+      { kind: 'not-known' },
+      () =>
+        '⚠️ Enter was pressed, but then the screen could not be read. Look before you send it again.',
+    )
+    .with(
+      { kind: 'changed' },
+      () =>
+        '⚠️ Enter was pressed, and now something else stands in the input. Look whether it was sent.',
     )
     .with({ kind: 'not-sent' }, () => '⚠️ It stands in the input, and Enter did not send it.')
     .with(

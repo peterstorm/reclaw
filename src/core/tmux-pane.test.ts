@@ -1,26 +1,41 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { claudeDraft, claudeQuestion, claudeQueued } from './__fixtures__/tmux-screens.js';
+import {
+  agyFresh,
+  agyQuestion,
+  agyWorks,
+  claudeDraft,
+  claudeQuestion,
+  claudeQueued,
+  claudeShell,
+  piDraft,
+  piFresh,
+  piSettings,
+} from './__fixtures__/tmux-screens.js';
 import {
   PANE_FORMAT,
   type Pane,
   type PaneRef,
   type SeenPane,
   type TmuxPress,
+  type TypedText,
   askWhatToSay,
   describeTmuxFailure,
   findPane,
+  holds,
+  isTmuxCommand,
   overviewPages,
   paneText,
   parsePanes,
   parseTmuxPress,
+  parseTypedText,
   refusalOf,
   seePane,
   tmuxCallbackData,
   tmuxMessage,
   toldText,
-  typedText,
 } from './tmux-pane.js';
+import { err, ok } from './types.js';
 
 const paneOf = (fields: readonly (string | number)[]): Pane => {
   const panes = parsePanes(`${fields.join('\t')}\n`);
@@ -136,7 +151,9 @@ describe('the overview', () => {
     const says = (screen: string) => overviewPages([seePane(loom, screen)])[0]?.text;
     expect(says(claudeQuestion)).toContain('❓ asks you something');
     expect(says(RESTING)).toContain('💤 waits for you\nDone.');
-    expect(says(claudeDraft)).toMatch(/💤 waits for you, done \d+:\d\d PM · ✏️ has an unsent draft/);
+    expect(says(claudeDraft)).toMatch(
+      /💤 waits for you, done \d+:\d\d PM · ✏️ something stands in its input/,
+    );
   });
 
   it('calls a pane after its directory while the agent has no name for it', () => {
@@ -146,6 +163,10 @@ describe('the overview', () => {
     expect(name('')).toBe('1. loom');
     expect(name('π - loom', 'pi')).toBe('1. loom');
     expect(name('Über uns')).toBe('1. Über uns');
+    // agy leaves the machine's name there until its first message.
+    expect(name('homelab', 'agy')).toBe('1. loom');
+    expect(name('Antigravity CLI · A greeting', 'agy')).toBe('1. A greeting');
+    expect(name('⚑ 1 needs you · Antigravity CLI · A greeting', 'agy')).toBe('1. A greeting');
   });
 
   it('shows all panes, each once, on pages that Telegram takes', () => {
@@ -212,21 +233,73 @@ describe('a message about a pane', () => {
   );
 });
 
-describe('typedText', () => {
+describe('parseTypedText', () => {
   it('keeps lines, and nothing that a terminal takes for a key', () => {
-    expect(typedText('  one\r\ntwo\tthree \u001b[201~\u0003\n')).toBe('one\ntwo three [201~');
-    expect(typedText('\u0007 \n')).toBe('');
-    expect(typedText('/compact')).toBe('/compact');
+    expect(parseTypedText('  one\r\ntwo\tthree \u001b[201~\u0003\n')).toEqual(
+      ok('one\ntwo three [201~'),
+    );
+    expect(parseTypedText('/compact')).toEqual(ok('/compact'));
+    expect(parseTypedText('\u0007 \n')).toEqual(err('nothing'));
+  });
+
+  it('is never a command for the shell of an agent', () => {
+    expect(parseTypedText('!ls')).toEqual(err('shell'));
+    expect(parseTypedText(' \u001b\n! ls')).toEqual(err('shell'));
+    expect(parseTypedText('go on!').ok).toBe(true);
   });
 
   it('is the same when it is done again', () => {
     fc.assert(
       fc.property(fc.string({ unit: 'binary' }), (said) => {
-        const typed = typedText(said);
-        expect(typedText(typed)).toBe(typed);
-        expect(typed).not.toMatch(/(?!\n)\p{Cc}/u);
+        const typed = parseTypedText(said);
+        if (!typed.ok) return;
+        expect(parseTypedText(typed.value)).toEqual(typed);
+        expect(typed.value).not.toMatch(/(?!\n)\p{Cc}/u);
       }),
     );
+  });
+});
+
+describe('holds', () => {
+  const text = (said: string): TypedText => {
+    const typed = parseTypedText(said);
+    if (!typed.ok) throw new Error(typed.error);
+    return typed.value;
+  };
+  const draft = (seen: string) => ({ kind: 'draft', text: seen }) as const;
+
+  it.each([
+    ['the text', 'go on', 'go on'],
+    ['a text that the box broke', 'one two three', 'one two\n  three'],
+    ['the end of a text that is too long for the box', 'one two three', 'two three'],
+    ['what Claude shows for a long paste', 'one\ntwo', '[Pasted text #1 +40 lines]'],
+    ['what pi shows for one', 'one\ntwo', '[paste #1 +40 lines]'],
+    ['signs that the terminal draws differently', '👍🏽 ok', '👍 ok'],
+    ['nothing but signs', '👍🏽', '👍'],
+  ])('knows %s', (_, said, seen) => {
+    expect(holds(draft(seen), text(said))).toBe(true);
+  });
+
+  it.each([
+    ['another text', 'go on', 'stop'],
+    ['a completed word', 'see @sr', 'see @src'],
+    ['signs in place of words', 'go on', '→ …'],
+    ['words in place of signs', '👍', 'yes'],
+  ])('does not take %s for it', (_, said, seen) => {
+    expect(holds(draft(seen), text(said))).toBe(false);
+  });
+
+  it('is only true for a box with something in it', () => {
+    for (const kind of ['empty', 'closed', 'shell'] as const) {
+      expect(holds({ kind }, text('go on'))).toBe(false);
+    }
+  });
+});
+
+describe('isTmuxCommand', () => {
+  it('knows the command in any case, and no longer word', () => {
+    expect([' /TMUX ', '/tmux now'].every(isTmuxCommand)).toBe(true);
+    expect(['/tmuxes', 'see /tmux', '/compact'].some(isTmuxCommand)).toBe(false);
   });
 });
 
@@ -237,7 +310,19 @@ describe('refusalOf', () => {
     expect(refusalOf(seePane(loom, claudeQuestion))).toEqual({ kind: 'closed' });
     expect(refusalOf(seePane(loom, claudeDraft))).toMatchObject({ kind: 'draft' });
     expect(refusalOf(seePane(loom, null))).toEqual({ kind: 'unseen' });
+    expect(refusalOf(seePane(loom, claudeShell))).toEqual({ kind: 'shell' });
     expect(refusalOf(seePane(shell, RESTING))).toEqual({ kind: 'no-agent' });
+  });
+
+  it('knows how each agent draws its box', () => {
+    const pi = { ...loom, command: 'pi' };
+    expect(refusalOf(seePane(pi, piFresh))).toBeNull();
+    expect(refusalOf(seePane(pi, piDraft))).toMatchObject({ kind: 'draft' });
+    expect(refusalOf(seePane(pi, piSettings))).toMatchObject({ kind: 'draft' });
+    const agy = { ...loom, command: 'agy' };
+    expect(refusalOf(seePane(agy, agyFresh))).toBeNull();
+    expect(refusalOf(seePane(agy, agyWorks))).toBeNull();
+    expect(refusalOf(seePane(agy, agyQuestion))).toEqual({ kind: 'closed' });
   });
 });
 
@@ -245,7 +330,10 @@ describe('toldText', () => {
   it('says what became of the text', () => {
     const said = (told: Parameters<typeof toldText>[1]) => toldText(loom, told).split('\n').at(-1);
     expect(said({ kind: 'sent' })).toBe('✉️ Sent.');
-    expect(said({ kind: 'not-seen' })).toContain('did not appear');
+    expect(said({ kind: 'not-seen' })).toContain('Enter was not pressed');
+    expect(said({ kind: 'not-known' })).toContain('Enter was pressed, but');
+    expect(said({ kind: 'changed' })).toContain('something else stands in the input');
+    expect(said({ kind: 'refused', why: { kind: 'shell' } })).toContain('shell mode');
     expect(said({ kind: 'not-sent' })).toContain('Enter did not send it');
     expect(said({ kind: 'failed', failure: { kind: 'not-running' } })).toContain('No tmux');
     expect(said({ kind: 'refused', why: { kind: 'closed' } })).toMatch(/^⚠️ Nothing was typed\./);

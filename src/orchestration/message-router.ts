@@ -37,6 +37,7 @@ import {
   parseRunCommand,
 } from '../core/run-command.js';
 import type { ConversationLineage } from '../core/session.js';
+import { isTmuxCommand } from '../core/tmux-pane.js';
 import {
   type AgentBackendName,
   type JobId,
@@ -130,7 +131,7 @@ function parseCommandKind(text: string): Command {
   if (/^\/mail(?:\s|$)/.test(lower)) return { kind: 'mail' };
   if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food', request: parseFoodCommand(trimmed) };
   if (lower.startsWith('/run')) return { kind: 'run' };
-  if (/^\/tmux(?:\s|$)/.test(lower)) return { kind: 'tmux' };
+  if (isTmuxCommand(trimmed)) return { kind: 'tmux' };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
 }

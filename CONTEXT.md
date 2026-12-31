@@ -121,9 +121,9 @@ Decision: `docs/adr/0033-tmux-in-the-chat.md`.
 | Term | Meaning | Not to be confused with |
 |---|---|---|
 | **Pane** | One terminal inside a tmux window, with the program that runs in it now. | A window, which can have several |
-| **Pane reference** | tmux's id of a pane together with its process. It names one pane for good. | The number in the overview, which counts anew each time |
+| **Pane reference** | tmux's id of a pane together with the process that tmux started in it. It names one pane for good, not the agent that runs there. | The number in the overview, which counts anew each time |
 | **Agent** | A program that can be written to: `claude`, `pi` or `agy` in a pane. | The agent that reclaw runs for a chat message |
-| **Input box** | Where an agent takes text: empty, with a draft, or closed (a menu or a question takes the keys). | — |
+| **Input box** | Where an agent takes text: empty, with something in it, in shell mode, or closed (a menu or a question takes the keys). | — |
 | **Overview** | Every pane with its number and what it is at. | — |
 
 ## Mail search (/mail)

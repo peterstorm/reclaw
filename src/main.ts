@@ -465,10 +465,9 @@ async function buildComponents(
   const tmux = await tmuxDeskFor(telegram, config);
   const fugueReviews = await fugueReviewsIn(telegram, redisStores.fugue, config);
   // tmux first: it needs no Redis to know which messages are its own.
-  telegram.onButtonPressed(
-    firstAnswer([tmux.press, ...(fugueReviews ? [fugueReviews.press] : [])]),
-  );
-  telegram.onReply(firstAnswer([tmux.reply, ...(fugueReviews ? [fugueReviews.reply] : [])]));
+  const desks = [tmux, ...(fugueReviews ? [fugueReviews] : [])];
+  telegram.onButtonPressed(firstAnswer(desks.map(({ press }) => press)));
+  telegram.onReply(firstAnswer(desks.map(({ reply }) => reply)));
   return {
     telegram,
     queues,
@@ -486,9 +485,9 @@ async function buildComponents(
 }
 
 /** Asks each handler in turn, until one knows what it is asked about. */
-function firstAnswer<Args extends readonly unknown[]>(
-  handlers: readonly ((...args: Args) => Promise<string | undefined>)[],
-): (...args: Args) => Promise<string | undefined> {
+function firstAnswer<Args extends readonly unknown[], Answer>(
+  handlers: readonly ((...args: Args) => Promise<Answer | undefined>)[],
+): (...args: Args) => Promise<Answer | undefined> {
   return async (...args) => {
     for (const handler of handlers) {
       const answer = await handler(...args);

@@ -1,21 +1,40 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
+  agyCommand,
+  agyConfig,
+  agyDraft,
+  agyFresh,
   agyLogin,
+  agyQuestion,
+  agyRests,
+  agyShell,
+  agyTrust,
+  agyWorks,
   claudeDone,
   claudeDraft,
   claudeFresh,
   claudeMenu,
   claudeQuestion,
   claudeQueued,
+  claudeShell,
+  claudeShellTyped,
   piDraft,
   piFresh,
+  piSettings,
+  piShell,
   piWorks,
 } from './__fixtures__/tmux-screens.js';
-import { readAgentScreen, screenText } from './tmux-screen.js';
+import { type Agent, agentNamed, readAgentScreen, screenText } from './tmux-screen.js';
 
-const CLAUDE = { hasPrompt: true };
-const PI = { hasPrompt: false };
+const agentOf = (command: string): Agent => {
+  const agent = agentNamed(command);
+  if (agent === undefined) throw new Error(`${command} is no agent`);
+  return agent;
+};
+const CLAUDE = agentOf('claude');
+const PI = agentOf('pi');
+const AGY = agentOf('agy');
 const EDGE = '─'.repeat(40);
 const DIM = '\u001b[2m';
 const PLAIN = '\u001b[0m';
@@ -30,6 +49,9 @@ describe('the input box', () => {
     ['Claude at work, with a message that waits', claudeQueued, CLAUDE],
     ['pi', piFresh, PI],
     ['pi at work', piWorks, PI],
+    ['agy with its hint, which is grey and not faint', agyFresh, AGY],
+    ['agy after a turn', agyRests, AGY],
+    ['agy at work, which “esc” would cancel', agyWorks, AGY],
   ])('is empty: %s', (_, screen, agent) => {
     expect(readAgentScreen(screen, agent).input).toEqual({ kind: 'empty' });
   });
@@ -40,15 +62,36 @@ describe('the input box', () => {
       text: 'line one\n  line two',
     });
     expect(readAgentScreen(piDraft, PI).input).toEqual({ kind: 'draft', text: 'a draft\nsecond' });
+    expect(readAgentScreen(agyDraft, AGY).input).toEqual({ kind: 'draft', text: 'my draft' });
+  });
+
+  it('has a command of agy, under which it lists completions', () => {
+    expect(readAgentScreen(agyCommand, AGY).input).toEqual({ kind: 'draft', text: '/config' });
   });
 
   it.each([
-    ['a menu', claudeMenu],
-    ['a question', claudeQuestion],
-    ['a login', agyLogin],
-    ['an empty screen', ''],
-  ])('is closed under %s', (_, screen) => {
-    expect(readAgentScreen(screen, CLAUDE).input).toEqual({ kind: 'closed' });
+    ['Claude', claudeShell, CLAUDE],
+    ['Claude, with a command', claudeShellTyped, CLAUDE],
+    ['pi', piShell, PI],
+    ['agy', agyShell, AGY],
+  ])('is in shell mode, and not empty, after a “!”: %s', (_, screen, agent) => {
+    expect(readAgentScreen(screen, agent).input).toEqual({ kind: 'shell' });
+  });
+
+  it('is not empty when pi draws a menu in its place', () => {
+    expect(readAgentScreen(piSettings, PI).input.kind).toBe('draft');
+  });
+
+  it.each([
+    ['a menu', claudeMenu, CLAUDE],
+    ['a question', claudeQuestion, CLAUDE],
+    ['an empty screen', '', CLAUDE],
+    ['a menu of agy', agyConfig, AGY],
+    ['a permission that agy asks for', agyQuestion, AGY],
+    ['its question about a folder', agyTrust, AGY],
+    ['its login', agyLogin, AGY],
+  ])('is closed under %s', (_, screen, agent) => {
+    expect(readAgentScreen(screen, agent).input).toEqual({ kind: 'closed' });
   });
 
   it('is closed when an old box stands above a menu', () => {
@@ -92,10 +135,10 @@ describe('the input box', () => {
   it('never calls a box empty that has something typed in it', () => {
     const typed = fc
       .string({ unit: 'grapheme', minLength: 1, maxLength: 60 })
-      .filter((text) => text.trim() !== '' && !/[\p{Cc}─]/u.test(text));
+      .filter((text) => /^[^!\s]/.test(text) && !/[\p{Cc}─]/u.test(text));
     fc.assert(
-      fc.property(typed, fc.constantFrom(CLAUDE, PI), (text, agent) => {
-        const inside = agent.hasPrompt ? `❯ ${text}` : `x${text}`;
+      fc.property(typed, fc.constantFrom(CLAUDE, PI, AGY), (text, agent) => {
+        const inside = agent === PI ? text : `> ${text}`;
         expect(readAgentScreen(claude('', inside), agent).input.kind).toBe('draft');
       }),
     );
@@ -113,6 +156,8 @@ describe('what it does', () => {
     });
     expect(readAgentScreen(piWorks, PI).activity).toEqual({ kind: 'working', time: null });
     expect(readAgentScreen(piFresh, PI).activity).toEqual({ kind: 'resting', at: null });
+    expect(readAgentScreen(agyWorks, AGY).activity).toEqual({ kind: 'working', time: null });
+    expect(readAgentScreen(agyRests, AGY).activity).toEqual({ kind: 'resting', at: null });
   });
 
   it.each([
@@ -123,6 +168,15 @@ describe('what it does', () => {
     ['✶ Architecting…', null],
   ])('works: %s', (line, time) => {
     expect(activity(line)).toEqual({ kind: 'working', time });
+  });
+
+  it.each([
+    ['⡿  Running command... 1s', '1s'],
+    ['⢿  Attempting to bypass t... 2m 14s', '2m'],
+    ['⢿  Generating...', null],
+  ])('works, in the words of agy: %s', (line, time) => {
+    const { activity } = readAgentScreen(claude(line, '> ', '? for shortcuts'), AGY);
+    expect(activity).toEqual({ kind: 'working', time });
   });
 
   it('works again after a turn that was done', () => {
@@ -145,6 +199,20 @@ describe('what it does', () => {
 });
 
 describe('what it did last', () => {
+  it('is what agy asks, or what it said last', () => {
+    expect(readAgentScreen(agyQuestion, AGY).last).toBe('Run this command?');
+    expect(readAgentScreen(agyTrust, AGY).last).toBe('Do you trust the contents of this project?');
+    const above =
+      '● Ran (ls)\n  There are\n  two files.\n\n⢿  Generating...\n└ Tip: To disable tips, …';
+    expect(readAgentScreen(claude(above, '> ', 'esc to cancel'), AGY).last).toBe(
+      'There are two files.',
+    );
+  });
+
+  it('is no line without a word', () => {
+    expect(readAgentScreen(claude(`Done.\n${EDGE}x\n═══`, 'x'), PI).last).toContain('Done.');
+  });
+
   const last = (above: string): string => readAgentScreen(claude(above, '❯ '), CLAUDE).last;
 
   it('is the last bullet with the lines it goes on in', () => {

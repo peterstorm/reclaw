@@ -22,14 +22,16 @@ export function defaultTmuxSocket(
   env: Readonly<Record<string, string | undefined>>,
   exists: (path: string) => boolean = existsSync,
 ): string {
+  const socketIn = (dir: string): string => join(dir, `tmux-${userInfo().uid}`, 'default');
   const places = [env.TMUX_TMPDIR, env.XDG_RUNTIME_DIR, '/tmp', tmpdir()]
     .filter((dir): dir is string => dir !== undefined && dir !== '')
-    .map((dir) => join(dir, `tmux-${userInfo().uid}`, 'default'));
-  return places.find(exists) ?? join('/tmp', `tmux-${userInfo().uid}`, 'default');
+    .map(socketIn);
+  return places.find(exists) ?? socketIn('/tmp');
 }
 
+/** Without a server there is no socket, or one that a server left behind. Any other reason is told as it is. */
 const failureOf = (detail: string): TmuxFailure =>
-  /no server running|error connecting to|server exited/i.test(detail)
+  /no server running|\((?:No such file or directory|Connection refused)\)/i.test(detail)
     ? { kind: 'not-running' }
     : { kind: 'failed', detail };
 

@@ -5,7 +5,9 @@ import type { SendOptions } from '../infra/telegram-send.js';
 import {
   DID_NOT_WORK,
   NOTHING_TO_TYPE,
+  NOT_SHOWN,
   NO_PANES,
+  NO_SHELL,
   ONLY_IN_PRIVATE,
   PANE_GONE,
   SHOWN,
@@ -39,12 +41,14 @@ function fakeAgent(start: { readonly box?: string | null; readonly panes?: reado
       agent.sent.push(box ?? '');
       box = '';
     },
+    onPause: () => {},
     onPaste: (text: string) => {
       box = `${box ?? ''}${text}`;
     },
     setBox: (next: string | null) => {
       box = next;
     },
+    showsShell: false,
     failure: undefined as
       | { on: 'panes' | 'capture' | 'paste' | 'enter'; as: TmuxFailure }
       | undefined,
@@ -56,7 +60,9 @@ function fakeAgent(start: { readonly box?: string | null; readonly panes?: reado
     capture: (id) =>
       orFail('capture', () => {
         if (id !== '%1') return '$ make\n';
-        return box === null ? MENU : `● Done.\n${EDGE}\n❯ ${box}\n${EDGE}\n`;
+        return box === null
+          ? MENU
+          : `● Done.\n${EDGE}\n${agent.showsShell ? '!' : '❯'} ${box}\n${EDGE}\n`;
       }),
     paste: (id, text) =>
       orFail('paste', () => {
@@ -83,12 +89,13 @@ function deskWith(options?: Parameters<typeof fakeAgent>[0]) {
     tmux,
     telegram: { sendMessage },
     chatIds: [CHAT],
-    pause: async () => {},
+    pause: async () => agent.onPause(),
   });
-  /** Replies to a message about the agent, as the user does who pressed its number. */
+  /** Replies to a message about the agent, as the user does who pressed its number, and gives the answer. */
   const tell = async (said: string): Promise<string | undefined> => {
     await desk.press(CHAT, 'tmux:look:%1:11');
-    return desk.reply(CHAT, { messageId: 1, text: messages.at(-1)?.text }, said);
+    const answer = await desk.reply(CHAT, { messageId: 1, text: messages.at(-1)?.text }, said);
+    return answer === null ? messages.at(-1)?.text : answer;
   };
   return { agent, tmux, desk, messages, sendMessage, tell };
 }
@@ -176,6 +183,13 @@ describe('a press', () => {
     expect(messages).toEqual([]);
   });
 
+  it('that breaks says so', async () => {
+    const { desk, sendMessage } = deskWith();
+    sendMessage.mockRejectedValueOnce(new Error('too long'));
+    expect(await desk.press(CHAT, 'tmux:look:%1:11')).toBe(NOT_SHOWN);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('too long'));
+  });
+
   it('leaves other buttons alone, and shows nothing in a group', async () => {
     const { desk, messages } = deskWith();
     expect(await desk.press(CHAT, 'fugue:show:abc')).toBeUndefined();
@@ -186,9 +200,12 @@ describe('a press', () => {
 
 describe('a reply', () => {
   it('is typed into the agent and sent', async () => {
-    const { agent, tell } = deskWith();
+    const { agent, tell, messages } = deskWith();
     expect(await tell('fix the title\nand the date')).toBe(
       '🖥 Roadmap\n%1 · 11 · claude in loom\n\n✉️ Sent.',
+    );
+    expect(messages.at(-1)?.options?.buttons?.map(({ callbackData }) => callbackData)).toContain(
+      'tmux:look:%1:11',
     );
     expect(agent.sent).toEqual(['fix the title\nand the date']);
     expect(agent.keys).toEqual(['paste %1', 'enter %1']);
@@ -216,10 +233,63 @@ describe('a reply', () => {
     expect([...menu.agent.keys, ...draft.agent.keys]).toEqual([]);
   });
 
+  it('is never run as a command by the agent', async () => {
+    const { agent, tell } = deskWith();
+    expect(await tell('!rm -rf x')).toBe(NO_SHELL);
+    agent.showsShell = true;
+    expect(await tell('remove x')).toContain('shell mode');
+    expect(agent.keys).toEqual([]);
+  });
+
+  it('waits for an agent that draws late, and presses nothing twice', async () => {
+    const { agent, tell } = deskWith();
+    let pauses = 0;
+    let draw = () => {};
+    const late = (act: () => void) => {
+      pauses = 0;
+      draw = act;
+    };
+    agent.onPause = () => {
+      pauses += 1;
+      if (pauses === 5) draw();
+    };
+    agent.onPaste = (text) => late(() => agent.setBox(text));
+    agent.onEnter = () => late(() => agent.setBox(''));
+    expect(await tell('hello')).toContain('Sent.');
+    expect(agent.keys).toEqual(['paste %1', 'enter %1']);
+  });
+
+  it('gets no second Enter once the screen cannot be read', async () => {
+    const { agent, tell } = deskWith();
+    agent.onEnter = () => {
+      agent.failure = { on: 'capture', as: { kind: 'failed', detail: 'gone' } };
+    };
+    expect(await tell('hello')).toContain('then the screen could not be read');
+    expect(agent.keys).toEqual(['paste %1', 'enter %1']);
+  });
+
+  it.each([
+    ['a completed word', 'see @src/core'],
+    ['a menu of pi', '→ Auto-compact  true'],
+  ])('gets no second Enter when the first left %s in the box', async (_, box) => {
+    const { agent, tell } = deskWith();
+    agent.onEnter = () => agent.setBox(box);
+    expect(await tell('see @sr')).toContain('something else stands in the input');
+    expect(agent.keys).toEqual(['paste %1', 'enter %1']);
+  });
+
+  it('gets no Enter when something else than the text is in the box', async () => {
+    const { agent, tell } = deskWith();
+    agent.onPaste = () => agent.setBox('somebody else typed');
+    expect(await tell('hello')).toContain('Enter was not pressed');
+    expect(agent.keys).toEqual(['paste %1']);
+  });
+
   it('is never typed into a shell, or a pane that is gone', async () => {
-    const { agent, desk } = deskWith();
+    const { agent, desk, messages } = deskWith();
     const about = (ref: string) => ({ messageId: 1, text: `🖥 x\n${ref} · zsh in /` });
-    expect(await desk.reply(CHAT, about('%2 · 22'), 'rm -rf x')).toContain('No agent runs there');
+    expect(await desk.reply(CHAT, about('%2 · 22'), 'rm -rf x')).toBeNull();
+    expect(messages.at(-1)?.text).toContain('No agent runs there');
     expect(await desk.reply(CHAT, about('%1 · 12'), 'hello')).toBe(PANE_GONE);
     expect(agent.keys).toEqual([]);
   });
@@ -227,7 +297,7 @@ describe('a reply', () => {
   it('is not sent when it is not seen in the box', async () => {
     const { agent, tell } = deskWith();
     agent.onPaste = () => agent.setBox(null);
-    expect(await tell('hello')).toContain('did not appear in the input');
+    expect(await tell('hello')).toContain('Enter was not pressed');
     expect(agent.keys).toEqual(['paste %1']);
   });
 
@@ -249,6 +319,7 @@ describe('a reply', () => {
     const { agent, tell } = deskWith();
     agent.failure = { on, as: { kind: 'failed', detail: 'no space' } };
     expect(await tell('hello')).toContain('tmux did not do it: no space');
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('no space'));
     expect(agent.sent).toEqual([]);
   });
 
@@ -259,11 +330,10 @@ describe('a reply', () => {
   });
 
   it('is answered when something breaks: the update must not come again', async () => {
-    const { tmux, tell, desk } = deskWith();
+    const { tmux, tell } = deskWith();
     vi.spyOn(tmux, 'paste').mockRejectedValueOnce(new Error('broken'));
     expect(await tell('hello')).toBe(DID_NOT_WORK);
     expect(await tell('hello')).toContain('Sent.');
-    expect(desk).toBeDefined();
   });
 
   it('waits for the one before it', async () => {
@@ -283,11 +353,18 @@ describe('a reply', () => {
   });
 
   it('is not written to the log', async () => {
-    const { tell } = deskWith();
+    const { tell, desk, messages, sendMessage } = deskWith();
     await tell('a secret');
+    const to = { messageId: 1, text: messages.at(-1)?.text };
+    sendMessage.mockRejectedValueOnce(new Error('offline'));
+    await desk.reply(CHAT, to, 'another secret');
     const logged = [console.info, console.warn, console.error].flatMap((log) =>
       vi.mocked(log).mock.calls.flat(),
     );
-    expect(logged).toEqual(['[tmux] A message for pane %1: sent']);
+    expect(logged).toEqual([
+      '[tmux] A message for pane %1: sent',
+      '[tmux] A message for pane %1: sent',
+      '[tmux] A message was not passed on: offline',
+    ]);
   });
 });
