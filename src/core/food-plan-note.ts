@@ -78,7 +78,7 @@ export const parseFoodPlanNote = (markdown: string): Result<FoodPlanSettings, Fo
       continue;
     }
     if (section === null || text.trim() === '') continue;
-    const item = /^\s*[-*]\s+(.+)$/.exec(text)?.[1]?.trim();
+    const item = /^\s*[-*]\s+(\S.*)$/.exec(text)?.[1]?.trim();
     if (item === undefined) {
       wrong('a line that starts with "- "');
       continue;

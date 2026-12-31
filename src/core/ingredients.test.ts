@@ -1,6 +1,13 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { type Amount, type Found, neededFor, recipeOfPage, searchTextOf } from './ingredients.js';
+import {
+  type Amount,
+  type Found,
+  neededFor,
+  recipeOfPage,
+  searchTextOf,
+  searchesFor,
+} from './ingredients.js';
 import { parseRecipeUrl } from './recipe-sites.js';
 
 const URL =
@@ -57,8 +64,42 @@ describe('a line of a recipe', () => {
   });
 
   it('is nothing to buy when it is a heading, salt, water or a spoon of spice', () => {
-    const lines = ['Tilbehør:', 'salt', '2 dl vand', '1 tsk paprika', '1 kanelstang'];
+    const lines = [
+      'Tilbehør:',
+      'salt',
+      '2 dl vand',
+      '1 tsk paprika',
+      '1 kanelstang',
+      'oregano',
+      'salt og friskkværnet hvid peber',
+    ];
     expect(neededFor({ ingredients: lines }).filter(({ basic }) => !basic)).toEqual([]);
+  });
+
+  it('is no spice when it is fresh', () => {
+    const lines = ['rød peberfrugt', 'peberrod', 'frisk koriander', 'rød chili', 'saltede mandler'];
+    expect(neededFor({ ingredients: lines }).filter(({ basic }) => basic)).toEqual([]);
+  });
+
+  it('is searched when it is not at home, or when the user asks to buy it', () => {
+    const page = { ingredients: ['2 løg', '1 tsk paprika', '3 løg', 'salt'] };
+    expect(searchesFor(page, [])).toEqual(['løg']);
+    expect(searchesFor(page, ['Paprika'])).toEqual(['løg', 'paprika']);
+  });
+
+  it('is meat when it only ends as wine does', () => {
+    const lines = [
+      '400 g hakket svin',
+      '500 g hakket okse og svin',
+      '1 kg vildsvin',
+      '1 dl risvin',
+    ];
+    expect(neededFor({ ingredients: lines }).map(({ leave }) => leave)).toEqual([
+      null,
+      null,
+      null,
+      'your choice',
+    ]);
   });
 
   it('is for the user to decide on when it is optional or wine', () => {
@@ -74,6 +115,20 @@ describe('a line of a recipe', () => {
     const [butter, ...others] = neededFor({ ingredients: ['25 g smør', '2 løg', '50 g smør'] });
     expect(butter?.measure).toEqual({ kind: 'amount', amount: { unit: 'g', count: 75 } });
     expect(others).toHaveLength(1);
+  });
+
+  it.each([
+    ['1 dåse majs', '2 dåser majs', { kind: 'packs', count: 3 }],
+    ['smør', '50 g smør', { kind: 'amount', amount: { unit: 'g', count: 50 } }],
+    ['50 g smør', 'smør', { kind: 'amount', amount: { unit: 'g', count: 50 } }],
+    ['200 g majs', '1 dåse majs', { kind: 'packs', count: 1 }],
+    ['1 dåse majs', '200 g majs', { kind: 'packs', count: 1 }],
+    ['100 g løg', '2 løg', { kind: 'amount', amount: { unit: 'g', count: 300 } }],
+    // What one weighs is not known.
+    ['100 g jordskok', '2 jordskok', { kind: 'amount', amount: { unit: 'g', count: 100 } }],
+  ])('%s and %s are together %j', (one, other, measure) => {
+    const all = neededFor({ ingredients: [one, other] });
+    expect(all.map((needed) => needed.measure)).toEqual([measure]);
   });
 });
 
@@ -144,6 +199,33 @@ describe('the product for a line', () => {
         ['Cheddar', g(200)],
       ],
     ],
+    // The cheaper one for the whole amount, wherever it stands.
+    [
+      '500 g hakket oksekød',
+      '1 × Hakket oksekød 8-12%',
+      [
+        ['Hakket oksekød 3-6%', g(500), { kroner: 60 }],
+        ['Hakket oksekød 8-12%', g(500), { kroner: 40 }],
+      ],
+    ],
+    // Six small packs save 5 kr, and are more to carry than that is worth.
+    [
+      '600 g hakket oksekød',
+      '1 × Hakket oksekød stor',
+      [
+        ['Hakket oksekød lille', g(100), { kroner: 10 }],
+        ['Hakket oksekød stor', g(600), { kroner: 65 }],
+      ],
+    ],
+    // More of the recipe's words come before a lower price.
+    [
+      '1 dåse hakkede tomater',
+      '1 × Hakkede tomater',
+      [
+        ['Tomater', g(400), { kroner: 5 }],
+        ['Hakkede tomater', g(400), { kroner: 12 }],
+      ],
+    ],
     ['2 løg', null, [['Løg', g(1000), { available: false }]]],
     ['400 g pasta', '1 × Penne', [['Penne', g(500)]]],
   ])('%s: %s', (line, product, hits) => {
@@ -158,6 +240,9 @@ describe('the product for a line', () => {
     ['440 g hakkede tomater', 4, '1 × Hakkede tomater'],
     ['2 dåser hakkede tomater', 8, '4 × Hakkede tomater'],
     ['9 kg hakkede tomater', 4, null],
+    ['12 dåser hakkede tomater', 4, '12 × Hakkede tomater'],
+    ['500 dåser hakkede tomater', 4, null],
+    ['1/0 dåser hakkede tomater', 4, null],
   ])('%s for %i: %s', (line, portions, packs) => {
     expect(bought(line, [['Hakkede tomater', g(400)]], portions)).toBe(packs);
   });
@@ -167,6 +252,9 @@ describe('the product for a line', () => {
     ['3 dl ris', g(1000), 1],
     ['4 æg', pieces(6), 1],
     ['3 gulerødder', g(1000), 1],
+    // Cubes for two litres, and a bottle of it ready to use.
+    ['8 dl oksefond', g(112), 1],
+    ['8 dl oksefond', { unit: 'ml', count: 400 } as const, 2],
   ])('%s is a pack of %j', (line, holds, count) => {
     const name = line.replace(/^[\d ]+(?:fed |dl )?/, '');
     expect(bought(line, [[name, holds]])).toBe(`${count} × ${name}`);

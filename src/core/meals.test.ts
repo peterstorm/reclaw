@@ -10,7 +10,8 @@ import {
   chosen,
   listCost,
   missingFrom,
-  parseCount,
+  parsePacks,
+  parsePortions,
   shoppingList,
   wantedPacks,
 } from './meals.js';
@@ -38,6 +39,7 @@ const recipe = (...ingredients: readonly Ingredient[]): Recipe => ({
   url: 'https://example.test/stew-1',
   portions: 8,
   minutes: 45,
+  written: [],
   ingredients,
 });
 const wishes = (fields: Partial<Wishes> = {}): Wishes => ({
@@ -108,6 +110,22 @@ describe('the shopping list', () => {
       },
     });
     expect(list.ok && listCost(list.value)).toBe(3000);
+  });
+
+  it.each([
+    ['ris', 'basmatiris', true],
+    ['ris', 'hakket gris', false],
+    ['æg', 'pålæg', false],
+    ['mel', 'karamel', false],
+    ['løg', 'rødløg', true],
+    ['løg', 'hvidløg', false],
+    ['hvidløg', 'hvidløg', true],
+  ])('with %s at home, takes %s to be there: %s', (kind, name, there) => {
+    const list = shoppingList(
+      [recipe(ingredient(name, packs(product('1', name))))],
+      wishes({ atHome: [kind] }),
+    );
+    expect(list.ok && list.value.atHome).toEqual(there ? [name] : []);
   });
 
   it('follows the wishes, whatever the case', () => {
@@ -192,13 +210,24 @@ describe('filling a basket', () => {
   });
 });
 
+const LASAGNE = 'https://mummum.dk/lasagne/';
 it.each([
-  ['chili-con-carne-98003626:8', { id: 'chili-con-carne-98003626', count: 8 }],
-  ['100160:12', { id: '100160', count: 12 }],
-  ['100160', null],
-  ['100160:0', null],
-  ['100160:100', null],
+  ['chili-con-carne-98003626:8', { id: 'chili-con-carne-98003626', portions: 8 }],
+  [`${LASAGNE}:8`, { id: LASAGNE, portions: 8 }],
+  ['https://example.test/lasagne/:8', null],
+  ['stew-1', null],
+  ['stew-1:0', null],
+  ['stew-1:100', null],
   ['../basket:1', null],
-])('reads %s', (text, expected) => {
-  expect(parseCount(text)).toEqual(expected);
+])('reads %s as portions of a dish', (text, expected) => {
+  expect(parsePortions(text)).toEqual(expected);
+});
+
+it.each([
+  ['100160:12', { productId: '100160', packs: 12 }],
+  [`${LASAGNE}:2`, null],
+  ['stew-1:2', null],
+  ['100160', null],
+])('reads %s as packs of a product', (text, expected) => {
+  expect(parsePacks(text)).toEqual(expected);
 });

@@ -1,5 +1,6 @@
 // The food plan: dishes from the store in, a suggestion out; and the chosen dishes into the basket.
 
+import { match } from 'ts-pattern';
 import { BANK_TIME_ZONE } from '../core/bank.js';
 import { localDate } from '../core/clock.js';
 import type { DishHistory } from '../core/dish-history.js';
@@ -11,6 +12,7 @@ import {
 import {
   BURGER_SHELF,
   LEFTOVER_SHELVES,
+  SLOT_DAYS,
   SUGGESTED,
   type Shelf,
   type Suggestion,
@@ -18,9 +20,9 @@ import {
   foodPlanMessage,
   fridayFrom,
   isCalledBurger,
-  isForUs,
   isOfBeef,
   isSold,
+  notForUsIn,
   rotation,
 } from '../core/food-plan.js';
 import type { StoreError } from '../core/groceries.js';
@@ -41,6 +43,7 @@ import {
 } from '../core/meals.js';
 import { type ReadPage, bookmarkedDishes } from '../core/recipe-sites.js';
 import type { ScriptOutcome } from '../core/script-skill.js';
+import { plural } from '../core/spending.js';
 import { type Result, err, ok } from '../core/types.js';
 import { readSiteDishes, withSites } from './site-recipes.js';
 
@@ -79,23 +82,27 @@ const openBurgers = async (store: MealStore): Promise<Result<Shelf, StoreError>>
     : dishes;
 };
 
-const openLeftovers = async (store: MealStore): Promise<Result<readonly Shelf[], StoreError>> => {
-  const shelves: Shelf[] = [];
+/** The shelves of the store that the plan chooses from. */
+const openShelves = async (
+  store: MealStore,
+): Promise<
+  Result<{ readonly leftovers: readonly Shelf[]; readonly burgers: Shelf }, StoreError>
+> => {
+  const leftovers: Shelf[] = [];
   for (const name of LEFTOVER_SHELVES) {
     const dishes = await store.dishes(name, 'family');
     if (!dishes.ok) return dishes;
-    shelves.push({ name, dishes: dishes.value });
+    leftovers.push({ name, dishes: dishes.value });
   }
-  return ok(shelves);
+  const burgers = await openBurgers(store);
+  return burgers.ok ? ok({ leftovers, burgers: burgers.value }) : burgers;
 };
 
 /** Every dish and burger there is to choose from, for a user who wants another one. */
 export const allDishes = (ports: MealPorts): Promise<Result<readonly Shelf[], StoreError>> =>
   atStore(ports, async (store) => {
-    const leftovers = await openLeftovers(store);
-    if (!leftovers.ok) return leftovers;
-    const burgers = await openBurgers(store);
-    return burgers.ok ? ok([...leftovers.value, burgers.value]) : burgers;
+    const shelves = await openShelves(store);
+    return shelves.ok ? ok([...shelves.value.leftovers, shelves.value.burgers]) : shelves;
   });
 
 /** So many recipes are opened at most to find some that the household eats. */
@@ -103,7 +110,7 @@ const MOST_OPENED = 8;
 /** Of a recipe on a page every ingredient is searched, which takes a quarter of a minute. */
 const MOST_PAGES = 3;
 
-/** The first dishes that fit, opened one at a time. */
+/** The first dishes that fit, opened one at a time. An error when none could be read, and not when none fits. */
 const openDishes = async (
   store: MealStore,
   dishes: readonly Dish[],
@@ -112,19 +119,22 @@ const openDishes = async (
 ): Promise<Result<readonly Recipe[], MealError>> => {
   const recipes: Recipe[] = [];
   let odd: MealError | null = null;
+  let anyRead = false;
   for (const { id } of dishes.slice(0, MOST_OPENED)) {
     if (recipes.length === wanted) break;
     const recipe = await store.recipe(id, portions);
     if (recipe.ok) {
+      anyRead = true;
       if (fits(recipe.value)) recipes.push(recipe.value);
     }
     // One odd recipe must not keep the others out.
-    else if (recipe.error.kind === 'unreadable' || recipe.error.kind === 'no-page')
+    else if (recipe.error.kind === 'unreadable' || recipe.error.kind === 'no-page') {
       odd = recipe.error;
-    else return recipe;
+      console.warn(`[food-plan] dish ${id} left out: ${describeMealError(odd)}`);
+    } else return recipe;
   }
-  // When none could be read, it is the store that changed.
-  return recipes.length === 0 && odd !== null ? err(odd) : ok(recipes);
+  // Every one of them odd: the store or the site is built differently now.
+  return odd !== null && !anyRead ? err(odd) : ok(recipes);
 };
 
 /** Danish local time as the store writes a deadline: `2027-01-01T09:00`. */
@@ -186,51 +196,51 @@ const openWeekend = async (
   });
 };
 
-/** This week's suggestion, or why there is none. */
+/** What to tell the user, and which dishes that names. */
+export type WeekPlan = { readonly text: string; readonly dishes: readonly string[] };
+
+/** This week's suggestion, or why there is none. It only reads. */
 const planWeek = async (
   { history, now, readBookmarks, ...ports }: Omit<FoodPlanPorts, 'readSettings'>,
   settings: FoodPlanSettings,
-): Promise<Result<string, MealError>> => {
+): Promise<Result<WeekPlan, MealError>> => {
   const today = localDate(now(), BANK_TIME_ZONE);
   const friday = fridayFrom(today);
   const past = history.before(today);
   const bookmarks = bookmarkedDishes((await readBookmarks()) ?? '');
   const sites = await readSiteDishes(ports.readPage);
   const isBookmark = ({ id }: Dish): boolean => bookmarks.some((dish) => dish.id === id);
-  return atStore({ ...ports, now }, async (store): Promise<Result<string, MealError>> => {
-    const shelves = await openLeftovers(store);
+  const isForUs = (recipe: Recipe): boolean => notForUsIn(recipe, settings).length === 0;
+  return atStore({ ...ports, now }, async (store): Promise<Result<WeekPlan, MealError>> => {
+    const shelves = await openShelves(store);
     if (!shelves.ok) return shelves;
-    const burgerShelf = await openBurgers(store);
-    if (!burgerShelf.ok) return burgerShelf;
     const { people } = settings;
     const weekend = await openWeekend(
       store,
       {
-        store: rotation(shelves.value, past, friday),
+        store: rotation(shelves.value.leftovers, past, friday),
         bookmarks: rotation([{ name: BOOKMARKS, dishes: bookmarks }], past, friday),
         sites: rotation(sites.shelves, past, friday).filter((dish) => !isBookmark(dish)),
       },
       people * WEEKEND_DAYS,
-      (recipe) => isForUs(recipe, settings) && isSold(recipe, settings),
+      (recipe) => isForUs(recipe) && isSold(recipe, settings),
     );
     if (!weekend.ok) return weekend;
     const { dishes, unread } = weekend.value;
     const burgers = await openDishes(
       store,
-      rotation([burgerShelf.value], past, friday),
+      rotation([shelves.value.burgers], past, friday),
       { wanted: 1, portions: people },
-      (recipe) => isOfBeef(recipe) && isForUs(recipe, settings),
+      (recipe) => isOfBeef(recipe) && isForUs(recipe),
     );
     if (!burgers.ok) return burgers;
-    // Up to and with Saturday, from a Saturday on for the week after.
-    const slots = await store.slots(8);
+    const slots = await store.slots(SLOT_DAYS);
     if (!slots.ok) return slots;
     const basket = await store.basket();
     if (!basket.ok) return basket;
-    for (const { id } of [...dishes.map(({ recipe }) => recipe), ...burgers.value])
-      history.remember({ id, day: today, kind: 'suggested' });
-    return ok(
-      foodPlanMessage({
+    return ok({
+      dishes: [...dishes.map(({ recipe }) => recipe), ...burgers.value].map(({ id }) => id),
+      text: foodPlanMessage({
         friday,
         now: localTime(now()),
         settings,
@@ -240,17 +250,23 @@ const planWeek = async (
         slots: slots.value,
         minimum: basket.value.minimum,
       }),
-    );
+    });
   });
 };
 
-/** What the user is told, whether from the schedule or from chat. */
+export type FoodPlanFailure = MealError | { readonly kind: 'note'; readonly reason: string };
+
+export const describePlanFailure = (failure: FoodPlanFailure): string =>
+  failure.kind === 'note' ? failure.reason : describeMealError(failure);
+
+/**
+ * What the user is told, whether from the schedule or from chat. A look at the plan does not count as suggesting its
+ * dishes: they would then be the last to come up on Thursday.
+ */
 export const suggestFoodPlan = async ({
   readSettings,
   ...ports
-}: FoodPlanPorts): Promise<
-  Result<string, MealError | { readonly kind: 'note'; readonly reason: string }>
-> => {
+}: FoodPlanPorts): Promise<Result<WeekPlan, FoodPlanFailure>> => {
   const settings = await readSettings();
   return settings.ok
     ? planWeek(ports, settings.value)
@@ -260,13 +276,15 @@ export const suggestFoodPlan = async ({
 /** The scheduled run. What only the user can mend is a message; the rest throws, for a retry. */
 export const runFoodPlan = async (ports: FoodPlanPorts): Promise<ScriptOutcome> => {
   const plan = await suggestFoodPlan(ports);
-  if (plan.ok) return { kind: 'message', text: plan.value };
-  const { error } = plan;
-  if (error.kind === 'note' || error.kind === 'login-ended') {
-    const reason = error.kind === 'note' ? error.reason : describeMealError(error);
-    return { kind: 'message', text: `🍲 No food plan: ${reason}` };
+  if (plan.ok) {
+    const day = localDate(ports.now(), BANK_TIME_ZONE);
+    for (const id of plan.value.dishes) ports.history.remember({ id, day, kind: 'suggested' });
+    return { kind: 'message', text: plan.value.text };
   }
-  throw new Error(describeMealError(error));
+  const reason = describePlanFailure(plan.error);
+  if (plan.error.kind === 'note' || plan.error.kind === 'login-ended')
+    return { kind: 'message', text: `🍲 No food plan: ${reason}` };
+  throw new Error(reason);
 };
 
 // ─── Fill the basket ──────────────────────────────────────────────────────────
@@ -288,7 +306,47 @@ export type Filled = {
 
 export type FillError =
   | MealError
-  | { readonly kind: 'unknown-wish'; readonly names: readonly string[] };
+  | { readonly kind: 'unknown-wish'; readonly names: readonly string[] }
+  /** The store failed when some of it was in the basket. */
+  | { readonly kind: 'partly'; readonly added: number; readonly error: StoreError };
+
+export const describeFillError = (error: FillError): string =>
+  match(error)
+    .with(
+      { kind: 'unknown-wish' },
+      ({ names }) => `these dishes have no ${names.join(', ')}. Nothing was added.`,
+    )
+    .with(
+      { kind: 'partly' },
+      ({ added, error: cause }) =>
+        `${plural(added, 'product was', 'products were')} added before it failed. Send your choice again for the rest: nothing is added twice. The reason: ${describeMealError(cause)}`,
+    )
+    .otherwise(describeMealError);
+
+/** Give the basket what it lacks, one product at a time. One that the store does not give must not leave the others out. */
+const putIn = async (
+  store: MealStore,
+  before: Basket,
+  wanted: readonly Want[],
+): Promise<Result<Basket, FillError>> => {
+  const missing = missingFrom(before, wanted);
+  if (missing.length === 0) return ok(before);
+  let added = 0;
+  let declined: number | null = null;
+  const failed = (error: StoreError): Result<never, FillError> =>
+    err(added === 0 ? error : { kind: 'partly', added, error });
+  for (const { productId, packs } of missing) {
+    const answer = await store.setPacks(productId, packs);
+    if (!answer.ok) return failed(answer.error);
+    if (answer.value.kind === 'set') added += 1;
+    else declined = answer.value.status;
+  }
+  // Not one of all that is wanted: that is about the request, and not about the products.
+  if (declined !== null && added === 0 && wanted.length > 1 && missing.length === wanted.length)
+    return failed({ kind: 'refused', status: declined });
+  const after = await store.basket();
+  return after.ok ? after : failed(after.error);
+};
 
 /**
  * Fill the basket so that it has at least what these dishes need. What the user put there stays. Nothing is
@@ -302,7 +360,7 @@ export const fillBasket = async (
   return atStore(ports, async (store): Promise<Result<Filled, FillError>> => {
     const read: Recipe[] = [];
     for (const { id, portions } of recipes) {
-      const recipe = await store.recipe(id, portions);
+      const recipe = await store.recipe(id, portions, wishes.buyAlso);
       if (!recipe.ok) return recipe;
       read.push(recipe.value);
     }
@@ -311,13 +369,9 @@ export const fillBasket = async (
     const before = await store.basket();
     if (!before.ok) return before;
     const wanted = wantedPacks(list.value, products);
-    let basket = before.value;
-    for (const { productId, packs } of missingFrom(before.value, wanted)) {
-      const changed = await store.setPacks(productId, packs);
-      if (changed.ok) basket = changed.value;
-      // One product that nemlig refuses must not leave the others out: it is told as short.
-      else if (changed.error.kind !== 'refused') return changed;
-    }
+    const after = await putIn(store, before.value, wanted);
+    if (!after.ok) return after;
+    const basket = after.value;
     for (const { id } of read) history.remember({ id, day: today, kind: 'bought' });
     return ok({ recipes: read, list: list.value, basket, short: missingFrom(basket, wanted) });
   });

@@ -152,6 +152,7 @@ describe('a recipe', () => {
       url: 'https://www.nemlig.com/maaltider/opskrift/stew-1',
       portions: 8,
       minutes: 45,
+      written: ['Beef', 'Cumin', 'Salt'],
     });
     expect(asked[1]?.url.searchParams.get('servings')).toBe('8');
     expect(ingredients.map(({ name, basic }) => [name, basic])).toEqual([
@@ -236,10 +237,44 @@ describe('the basket', () => {
     expect(await store.basket()).toEqual({ ok: false, error: { kind: 'login-ended' } });
   });
 
+  it.each(['Lines', 'Recipes'])('is not taken for an empty one without %s', async (field) => {
+    const { store } = setUp({ [BASKET]: () => json(basket({ [field]: undefined })) });
+    const read = await store.basket();
+    expect(!read.ok && read.error.kind).toBe('unreadable');
+    const empty = setUp({ [BASKET]: () => json(basket({ Lines: null, Recipes: null })) });
+    const none = await empty.store.basket();
+    expect(none.ok && none.value.lines).toEqual([]);
+  });
+
+  it.each([
+    [400, { ok: true, value: { kind: 'declined', status: 400 } }],
+    [404, { ok: true, value: { kind: 'declined', status: 404 } }],
+    [409, { ok: true, value: { kind: 'declined', status: 409 } }],
+    [422, { ok: true, value: { kind: 'declined', status: 422 } }],
+    [403, { ok: false, error: { kind: 'refused', status: 403 } }],
+    [429, { ok: false, error: { kind: 'refused', status: 429 } }],
+    [500, { ok: false, error: { kind: 'refused', status: 500 } }],
+    [503, { ok: false, error: { kind: 'refused', status: 503 } }],
+  ])('does not take HTTP %i for something else', async (status, expected) => {
+    const { store } = setUp({ [ADD]: () => json({}, status) });
+    expect(await store.setPacks('100', 2)).toEqual(expected);
+  });
+
+  it('is not changed without a form token, which is no word about the product', async () => {
+    const { store, asked } = setUp({
+      [`${SITE}/webapi/AntiForgery`]: () => json({}, 400),
+      [ADD]: () => json({}),
+    });
+    expect(await store.setPacks('100', 2)).toEqual({
+      ok: false,
+      error: { kind: 'refused', status: 400 },
+    });
+    expect(asked.some(({ init }) => init?.method === 'POST')).toBe(false);
+  });
+
   it('is changed by one request that sets the number of packs', async () => {
     const { store, asked, headers } = setUp({ [ADD]: () => json(basket()) });
-    const changed = await store.setPacks('100', 2);
-    expect(changed.ok && changed.value.lines).toHaveLength(1);
+    expect(await store.setPacks('100', 2)).toEqual({ ok: true, value: { kind: 'set' } });
     const posts = asked.filter(({ init }) => init?.method === 'POST');
     expect(posts.map(({ url }) => url.pathname)).toEqual(['/webapi/basket/AddToBasket']);
     expect(JSON.parse(String(posts[0]?.init?.body))).toEqual({

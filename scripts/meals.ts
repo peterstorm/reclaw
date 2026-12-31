@@ -2,7 +2,7 @@
 /**
  * meals (I/O shell): suggest dishes, price them at nemlig.com, and fill the basket there.
  *
- *   bun scripts/meals.ts plan                      the message that food-plan.yaml sends on Thursday
+ *   bun scripts/meals.ts plan                      the message that food-plan.yaml sends on Thursday; it changes nothing
  *   bun scripts/meals.ts dishes                    every dish to choose from, per shelf
  *   bun scripts/meals.ts recipe <id>:<portions>    what a dish needs, with today's prices
  *   bun scripts/meals.ts search <text>             products by name, with today's prices
@@ -22,24 +22,32 @@
 
 import { parseArgs } from 'node:util';
 import { formatAmount } from '../src/core/bank.js';
-import { describeFoodPlanError } from '../src/core/food-plan-note.js';
+import { type FoodPlanSettings, describeFoodPlanError } from '../src/core/food-plan-note.js';
+import { SLOT_DAYS, notForUsIn } from '../src/core/food-plan.js';
 import {
   type Basket,
   type MealError,
   type MealStore,
   type Packs,
   type StoreProduct,
-  type Want,
   type Wishes,
   costOf,
   describeMealError,
   listCost,
-  parseCount,
+  parsePacks,
+  parsePortions,
   shoppingList,
 } from '../src/core/meals.js';
 import type { Result } from '../src/core/types.js';
 import { withFoodPorts } from '../src/infra/food-ports.js';
-import { allDishes, atStore, fillBasket, suggestFoodPlan } from '../src/orchestration/food-plan.js';
+import {
+  allDishes,
+  atStore,
+  describeFillError,
+  describePlanFailure,
+  fillBasket,
+  suggestFoodPlan,
+} from '../src/orchestration/food-plan.js';
 
 const USAGE =
   'usage: meals.ts plan | dishes | recipe <id>:<portions> | search <text> | slots | basket | fill --recipe <id>:<portions> … [--product <number>:<packs> …] [--buy-also <ingredient> …] [--leave-out <ingredient> …]';
@@ -64,18 +72,18 @@ const read = async <T>(work: (store: MealStore) => Promise<Result<T, MealError>>
   const answer = await withFoodPorts((ports) => atStore(ports, work));
   return answer.ok ? answer.value : fail(describeMealError(answer.error));
 };
-const counted = (text: string | undefined) => parseCount(text ?? '') ?? fail(USAGE);
+const dishOf = (text: string | undefined) => parsePortions(text ?? '') ?? fail(USAGE);
 
-const wishes = async (): Promise<Wishes> => {
-  const settings = await withFoodPorts(({ readSettings }) => readSettings());
-  if (!settings.ok) return fail(describeFoodPlanError(settings.error));
-  return {
-    organicFirst: settings.value.organicFirst,
-    atHome: settings.value.atHome,
-    buyAlso: values['buy-also'],
-    leaveOut: values['leave-out'],
-  };
+const readSettings = async (): Promise<FoodPlanSettings> => {
+  const settings = await withFoodPorts((ports) => ports.readSettings());
+  return settings.ok ? settings.value : fail(describeFoodPlanError(settings.error));
 };
+const wishesOf = ({ organicFirst, atHome }: FoodPlanSettings): Wishes => ({
+  organicFirst,
+  atHome,
+  buyAlso: values['buy-also'],
+  leaveOut: values['leave-out'],
+});
 
 const shownProduct = ({ id, name, size, hundredths, available }: StoreProduct) => ({
   id,
@@ -103,8 +111,8 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
     'plan',
     async () => {
       const plan = await withFoodPorts(suggestFoodPlan);
-      if (plan.ok) process.stdout.write(`${plan.value}\n`);
-      else fail(plan.error.kind === 'note' ? plan.error.reason : describeMealError(plan.error));
+      if (plan.ok) process.stdout.write(`${plan.value.text}\n`);
+      else fail(describePlanFailure(plan.error));
     },
   ],
   [
@@ -117,16 +125,18 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
   [
     'recipe',
     async () => {
-      const { id, count } = counted(words[0]);
-      const wanted = await wishes();
-      const recipe = await read((store) => store.recipe(id, count));
-      const list = shoppingList([recipe], wanted);
+      const { id, portions } = dishOf(words[0]);
+      const settings = await readSettings();
+      const wishes = wishesOf(settings);
+      const recipe = await read((store) => store.recipe(id, portions, wishes.buyAlso));
+      const list = shoppingList([recipe], wishes);
       if (!list.ok) return fail(`not in this dish: ${list.error.unknown.join(', ')}`);
       print({
         title: recipe.title,
         url: recipe.url,
         portions: recipe.portions,
         minutes: recipe.minutes,
+        notForUs: notForUsIn(recipe, settings),
         cost: kroner(listCost(list.value)),
         ...list.value,
         buy: list.value.buy.map(shownPacks),
@@ -146,7 +156,7 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
   [
     'slots',
     async () => {
-      const slots = await read((store) => store.slots(8));
+      const slots = await read((store) => store.slots(SLOT_DAYS));
       print(slots.map(({ hundredths, ...slot }) => ({ ...slot, price: kroner(hundredths) })));
     },
   ],
@@ -154,21 +164,16 @@ const COMMANDS = new Map<string | undefined, () => Promise<void>>([
   [
     'fill',
     async () => {
-      const recipes = values.recipe.map(counted).map(({ id, count }) => ({ id, portions: count }));
-      const products = values.product
-        .map(counted)
-        .map(({ id, count }): Want => ({ productId: id, packs: count }));
+      const recipes = values.recipe.map(dishOf);
+      const products = values.product.map((text) => parsePacks(text) ?? fail(USAGE));
       if (recipes.length + products.length === 0) return fail(USAGE);
-      const order = { recipes, products, wishes: await wishes() };
+      const settings = await readSettings();
+      const order = { recipes, products, wishes: wishesOf(settings) };
       const filled = await withFoodPorts((ports) => fillBasket(ports, order));
-      if (!filled.ok)
-        return fail(
-          filled.error.kind === 'unknown-wish'
-            ? `not in these dishes: ${filled.error.names.join(', ')}`
-            : describeMealError(filled.error),
-        );
-      const { list, basket, short } = filled.value;
+      if (!filled.ok) return fail(describeFillError(filled.error));
+      const { recipes: read, list, basket, short } = filled.value;
       print({
+        notForUs: read.flatMap((recipe) => notForUsIn(recipe, settings)),
         needed: list.buy.map(shownPacks),
         atHome: list.atHome,
         leftOut: list.leftOut,

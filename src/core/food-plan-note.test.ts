@@ -45,6 +45,7 @@ describe('the food plan note', () => {
         '- 5',
         '## Not for us',
         'nuts',
+        '-  ',
         '## Preferences',
         '- x',
         '## Fish',
@@ -54,8 +55,10 @@ describe('the food plan note', () => {
       { line: 4, expected: 'one number from 1 to 16' },
       { line: 6, expected: 'one number from 1 to 16' },
       { line: 8, expected: 'a line that starts with "- "' },
-      { line: 10, expected: '"- organic first"' },
-      { line: 11, expected: 'one of People, Not for us, At home, Preferences' },
+      // An empty word would be in every dish.
+      { line: 9, expected: 'a line that starts with "- "' },
+      { line: 11, expected: '"- organic first"' },
+      { line: 12, expected: 'one of People, Not for us, At home, Preferences' },
     ]);
   });
 

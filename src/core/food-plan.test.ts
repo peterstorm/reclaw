@@ -7,9 +7,9 @@ import {
   foodPlanMessage,
   fridayFrom,
   isCalledBurger,
-  isForUs,
   isOfBeef,
   isSold,
+  notForUsIn,
   rotation,
 } from './food-plan.js';
 import { addDays } from './household-supply.js';
@@ -83,6 +83,7 @@ const recipe = (fields: Partial<Recipe> = {}): Recipe => ({
   url: 'https://example.test/stew-1',
   portions: 8,
   minutes: 45,
+  written: [],
   ingredients: [
     {
       name: 'Hakket oksekød',
@@ -100,10 +101,14 @@ function product(id: string, name: string) {
   return { id, name, size: '500 g', hundredths: 0, available: true, organic: false, spice: false };
 }
 
-it('leaves out a dish by a word in its name or its ingredients', () => {
-  expect(isForUs(recipe(), { notForUs: ['svampe'] })).toBe(true);
-  expect(isForUs(recipe(), { notForUs: ['okse'] })).toBe(false);
-  expect(isForUs(recipe({ title: 'Lever' }), { notForUs: ['lever'] })).toBe(false);
+it.each([
+  ['svampe', {}, false],
+  ['okse', {}, true],
+  ['lever', { title: 'Lever' }, true],
+  // What is written behind the name of the ingredient can be what somebody cannot eat.
+  ['pinjekerner', { written: ['100 g pesto (med Pinjekerner)'] }, true],
+])('finds what is not for us by a word: %s in %j', (word, fields, found) => {
+  expect(notForUsIn(recipe(fields), { notForUs: ['fisk', word] })).toEqual(found ? [word] : []);
 });
 
 it('does not suggest a dish of which the store lacks more than two things', () => {
@@ -144,10 +149,11 @@ describe('the delivery time', () => {
   const hours = { from: 12, to: 18 };
   const now = '2026-12-31T09:00';
 
-  it('is the cheapest that fits, and of equal ones the shortest wait', () => {
+  it('is the cheapest that fits, and of equally cheap ones the narrowest, then the earliest', () => {
     const cheap = slot({ hundredths: 500 });
     const short = slot({ hundredths: 500, to: 14 });
-    expect(bestSlot([slot(), cheap, short], FRIDAY, hours, now)).toBe(short);
+    const later = slot({ hundredths: 500, from: 14, to: 16 });
+    expect(bestSlot([slot(), cheap, later, short], FRIDAY, hours, now)).toBe(short);
   });
 
   it.each([

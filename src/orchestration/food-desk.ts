@@ -1,18 +1,19 @@
 // The food desk: a request of the user in, an answer for the chat out. No model is asked.
 
-import { match } from 'ts-pattern';
 import { BANK_TIME_ZONE } from '../core/bank.js';
 import { localDate } from '../core/clock.js';
 import { basketMessage, filledMessage, pricedMessage } from '../core/food-answer.js';
 import { type FoodPlanSettings, describeFoodPlanError } from '../core/food-plan-note.js';
-import { WEEKEND_DAYS, fridayFrom } from '../core/food-plan.js';
+import { SLOT_DAYS, WEEKEND_DAYS, fridayFrom } from '../core/food-plan.js';
 import type { FoodRequest } from '../core/food-request.js';
 import { describeMealError } from '../core/meals.js';
-import type { Result } from '../core/types.js';
+import { type Result, err } from '../core/types.js';
 import {
   type FillError,
   type FoodPlanPorts,
   atStore,
+  describeFillError,
+  describePlanFailure,
   fillBasket,
   localTime,
   suggestFoodPlan,
@@ -20,19 +21,10 @@ import {
 
 export type FoodDesk = (request: FoodRequest) => Promise<string>;
 
-type DeskError = FillError | { readonly kind: 'note'; readonly reason: string };
+const failed = (reason: string): string => `🍲 That did not work: ${reason}`;
 
-const describe = (error: DeskError): string =>
-  match(error)
-    .with({ kind: 'note' }, ({ reason }) => reason)
-    .with(
-      { kind: 'unknown-wish' },
-      ({ names }) => `these dishes have no ${names.join(', ')}. Nothing was added.`,
-    )
-    .otherwise(describeMealError);
-
-const told = <T>(answer: Result<T, DeskError>, say: (value: T) => string): string =>
-  answer.ok ? say(answer.value) : `🍲 That did not work: ${describe(answer.error)}`;
+const told = <T>(answer: Result<T, FillError>, say: (value: T) => string): string =>
+  answer.ok ? say(answer.value) : failed(describeFillError(answer.error));
 
 const price = async (
   ports: FoodPlanPorts,
@@ -46,22 +38,27 @@ const price = async (
 
 const fill = async (
   ports: FoodPlanPorts,
-  { organicFirst, atHome }: FoodPlanSettings,
+  settings: FoodPlanSettings,
   { dishes, withBurgers, buyAlso, leaveOut, notOrganic }: Extract<FoodRequest, { kind: 'fill' }>,
 ): Promise<string> => {
   const filled = await fillBasket(ports, {
     recipes: dishes,
     products: [],
-    wishes: { organicFirst: organicFirst && !notOrganic, atHome, buyAlso, leaveOut },
+    wishes: {
+      organicFirst: settings.organicFirst && !notOrganic,
+      atHome: settings.atHome,
+      buyAlso,
+      leaveOut,
+    },
   });
-  if (!filled.ok) return told(filled, () => '');
-  const slots = await atStore(ports, (store) => store.slots(8));
+  if (!filled.ok) return failed(describeFillError(filled.error));
+  const slots = await atStore(ports, (store) => store.slots(SLOT_DAYS));
   return filledMessage({
     ...filled.value,
+    settings,
     withBurgers,
     friday: fridayFrom(localDate(ports.now(), BANK_TIME_ZONE)),
-    // unread-failure: the basket is filled, and the user sees the times when choosing one
-    slots: slots.ok ? slots.value : [],
+    slots: slots.ok ? slots : err(describeMealError(slots.error)),
     now: localTime(ports.now()),
   });
 };
@@ -71,15 +68,14 @@ export const foodDesk =
   (withPorts: <T>(work: (ports: FoodPlanPorts) => Promise<T>) => Promise<T>): FoodDesk =>
   (request) =>
     withPorts(async (ports) => {
-      if (request.kind === 'plan') return told(await suggestFoodPlan(ports), (plan) => plan);
+      if (request.kind === 'plan') {
+        const plan = await suggestFoodPlan(ports);
+        return plan.ok ? plan.value.text : failed(describePlanFailure(plan.error));
+      }
       if (request.kind === 'basket')
         return told(await atStore(ports, (store) => store.basket()), basketMessage);
       const settings = await ports.readSettings();
-      if (!settings.ok)
-        return told(
-          { ok: false, error: { kind: 'note', reason: describeFoodPlanError(settings.error) } },
-          () => '',
-        );
+      if (!settings.ok) return failed(describeFoodPlanError(settings.error));
       return request.kind === 'price'
         ? price(ports, settings.value, request)
         : fill(ports, settings.value, request);

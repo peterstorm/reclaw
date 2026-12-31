@@ -22,6 +22,7 @@ const recipe = (
   url,
   portions,
   minutes: 45,
+  written: [],
   ingredients: [{ name: 'oksebov', basic: false, leave: null, choices: [] }],
 });
 const SETTINGS = { organicFirst: true, atHome: [] };

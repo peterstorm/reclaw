@@ -27,10 +27,8 @@ export type FoodRequest =
 
 /** The name of a dish by its address: at nemlig.com, or at a site that can be read. */
 const dishAt = (address: string): string | null => {
-  const own = address.startsWith(RECIPE_PAGE)
-    ? (address.slice(RECIPE_PAGE.length).split(/[?#/]/)[0] ?? '')
-    : null;
-  if (own === null) return parseRecipeUrl(address);
+  if (!address.startsWith(RECIPE_PAGE)) return parseRecipeUrl(address);
+  const [own = ''] = address.slice(RECIPE_PAGE.length).split(/[?#/]/);
   return RECIPE_ID.test(own) ? own : null;
 };
 

@@ -3,14 +3,13 @@
 import type { FoodPlanSettings } from './food-plan-note.js';
 import {
   FOOD_MARKER,
-  FRIDAY_HOURS,
-  SATURDAY_HOURS,
-  bestSlot,
+  NO_TIME,
+  deliveryFor,
   listFor,
+  notForUsIn,
   offer,
   slotLine,
 } from './food-plan.js';
-import { addDays } from './household-supply.js';
 import type { IsoDate } from './iso-date.js';
 import {
   type Basket,
@@ -22,6 +21,7 @@ import {
   costOf,
 } from './meals.js';
 import { kroner } from './spending.js';
+import type { Result } from './types.js';
 
 const packsLine = (packs: Packs): string =>
   `• ${packs.packs} × ${packs.product.name}${packs.product.size === '' ? '' : `, ${packs.product.size}`}: ${kroner(costOf(packs))}`;
@@ -29,12 +29,25 @@ const packsLine = (packs: Packs): string =>
 const named = (what: string, names: readonly string[]): readonly string[] =>
   names.length === 0 ? [] : [`${what}: ${names.join(', ')}`];
 
+/** The user chose the dish, so it is not refused. But the note can hold an allergy, so it is never passed over. */
+const warnings = (
+  recipes: readonly Recipe[],
+  settings: Pick<FoodPlanSettings, 'notForUs'>,
+): readonly string[] =>
+  recipes.flatMap((recipe) => {
+    const words = notForUsIn(recipe, settings);
+    return words.length === 0
+      ? []
+      : [`⚠️ ${recipe.title} has what your note says is not for you: ${words.join(', ')}`];
+  });
+
 /** One dish with everything it needs. It can be chosen with a reply, like those of the weekly message. */
 export const pricedMessage = (recipe: Recipe, settings: FoodPlanSettings): string => {
   const list = listFor(recipe, settings);
   return [
     `${FOOD_MARKER} What it needs`,
     offer('1', recipe, settings),
+    ...warnings([recipe], settings),
     '',
     ...list.buy.map(packsLine),
     '',
@@ -66,8 +79,21 @@ export type FilledBasket = {
   readonly short: readonly Want[];
   readonly withBurgers: boolean;
   readonly friday: IsoDate;
-  readonly slots: readonly DeliverySlot[];
+  /** An error says why the times could not be read, which is not the same as none being left. */
+  readonly slots: Result<readonly DeliverySlot[], string>;
   readonly now: string;
+  readonly settings: Pick<FoodPlanSettings, 'notForUs'>;
+};
+
+const deliveryLine = ({
+  slots,
+  friday,
+  now,
+  withBurgers,
+}: Pick<FilledBasket, 'slots' | 'friday' | 'now' | 'withBurgers'>): string => {
+  if (!slots.ok) return `🚚 The delivery times could not be read: ${slots.error}`;
+  const slot = deliveryFor(slots.value, friday, now, { withBurgers });
+  return `🚚 ${slot === null ? NO_TIME : slotLine(slot)}`;
 };
 
 export const filledMessage = ({
@@ -75,18 +101,14 @@ export const filledMessage = ({
   list,
   basket,
   short,
-  withBurgers,
-  friday,
-  slots,
-  now,
+  settings,
+  ...delivery
 }: FilledBasket): string => {
-  const slot = withBurgers
-    ? bestSlot(slots, friday, FRIDAY_HOURS, now)
-    : bestSlot(slots, addDays(friday, 1), SATURDAY_HOURS, now);
   const nameOf = (id: string): string =>
     list.buy.find(({ product }) => product.id === id)?.product.name ?? id;
   return [
     `🧺 In the basket: ${recipes.map(({ title, portions }) => `${title} for ${portions}`).join(' and ')}`,
+    ...warnings(recipes, settings),
     ...list.buy.map(packsLine),
     '',
     ...named(
@@ -99,7 +121,7 @@ export const filledMessage = ({
     ...named('Left out', list.leftOut),
     '',
     ...basketLines(basket),
-    slot === null ? '🚚 nemlig.com has no time left that fits.' : `🚚 ${slotLine(slot)}`,
+    deliveryLine(delivery),
     'You choose the time and pay.',
   ].join('\n');
 };

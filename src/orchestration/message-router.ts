@@ -9,7 +9,7 @@ import {
 import { parseDlqCommand } from '../core/dead-letter.js';
 import { isContactsReply } from '../core/dotslash-contacts.js';
 import { errorMessage } from '../core/error-message.js';
-import { foodChoice, parseFoodCommand } from '../core/food-request.js';
+import { type FoodRequest, foodChoice, parseFoodCommand } from '../core/food-request.js';
 import { isMailReply, mailHeader, parseMailQuestion } from '../core/mail-search.js';
 import { splitMessage } from '../core/message-splitter.js';
 import {
@@ -103,7 +103,8 @@ type Command =
   | { readonly kind: 'podcast' }
   | { readonly kind: 'ask' }
   | { readonly kind: 'mail' }
-  | { readonly kind: 'food' }
+  /** An error is what to tell the user. */
+  | { readonly kind: 'food'; readonly request: Result<FoodRequest, string> }
   | { readonly kind: 'status' }
   | { readonly kind: 'run' }
   | { readonly kind: 'dlq' }
@@ -123,7 +124,7 @@ function parseCommandKind(text: string): Command {
   if (lower.startsWith('/podcast')) return { kind: 'podcast' };
   if (lower.startsWith('/ask')) return { kind: 'ask' };
   if (/^\/mail(?:\s|$)/.test(lower)) return { kind: 'mail' };
-  if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food' };
+  if (/^\/food(?:\s|$)/.test(lower)) return { kind: 'food', request: parseFoodCommand(trimmed) };
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
@@ -139,7 +140,8 @@ function commandOf(msg: IncomingMessage): Command {
   const command = parseCommandKind(msg.text);
   if (command.kind !== 'chat') return command;
   if (isMailReply(msg.replyContext)) return { kind: 'mail' };
-  return foodChoice(msg.text, msg.replyContext) === null ? command : { kind: 'food' };
+  const request = foodChoice(msg.text, msg.replyContext);
+  return request === null ? command : { kind: 'food', request };
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
@@ -180,7 +182,7 @@ export async function routeMessage(
     .with({ kind: 'podcast' }, () => complete(routePodcastCommand(msg, deps)))
     .with({ kind: 'ask' }, () => complete(runAsk(msg, deps)))
     .with({ kind: 'mail' }, () => complete(routeMailCommand(msg, deps)))
-    .with({ kind: 'food' }, () => complete(routeFoodCommand(msg, deps)))
+    .with({ kind: 'food' }, ({ request }) => complete(routeFoodCommand(msg, request, deps)))
     .with({ kind: 'status' }, () => complete(routeStatusCommand(msg, deps)))
     .with({ kind: 'run' }, () => complete(routeRunCommand(msg, deps)))
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
@@ -657,9 +659,11 @@ async function routeMailCommand(msg: IncomingMessage, deps: MessageRouterDeps): 
 /** Titles come from recipe sites, so they go out as plain text. */
 const FOOD_SEND_OPTIONS = { plain: true, noPreview: true } as const;
 
-async function routeFoodCommand(msg: IncomingMessage, deps: MessageRouterDeps): Promise<void> {
-  const { askFood, telegram } = deps;
-  const request = foodChoice(msg.text, msg.replyContext) ?? parseFoodCommand(msg.text);
+async function routeFoodCommand(
+  msg: IncomingMessage,
+  request: Result<FoodRequest, string>,
+  { askFood, telegram }: MessageRouterDeps,
+): Promise<void> {
   if (!request.ok) {
     await telegram.sendMessage(msg.chatId, request.error, FOOD_SEND_OPTIONS);
     return;

@@ -103,6 +103,7 @@ const graphSchema = z.object({ '@graph': z.array(z.unknown()) });
 const nodesOf = (document: unknown): readonly unknown[] => {
   if (Array.isArray(document)) return document.flatMap(nodesOf);
   const graph = graphSchema.safeParse(document);
+  // unread-failure: a block without a graph is itself the node
   return graph.success ? graph.data['@graph'] : [document];
 };
 
@@ -113,6 +114,7 @@ const fromJsonLd = (html: string): PageRecipe | null => {
   );
   for (const node of blocks.flatMap(({ inner }) => nodesOf(jsonOrNull(inner)))) {
     const recipe = recipeSchema.safeParse(node);
+    // unread-failure: most nodes describe something else, and a page without a recipe is an error below
     if (!recipe.success) continue;
     const { name, recipeYield, totalTime, cookTime, recipeIngredient } = recipe.data;
     return {
@@ -152,10 +154,13 @@ const MOST_TITLE = 60;
 const MOST_INGREDIENTS = 60;
 const MOST_LINE = 200;
 
-/** `Paprikagryde – en klassisk mørbradgryde` is a `Paprikagryde`. Letters only: it goes into a chat message. */
+/**
+ * `Paprikagryde – en klassisk mørbradgryde` is a `Paprikagryde`. It goes into a chat message, so only letters, digits
+ * and `,'&-` are kept: without `.` and `/` there is no address in it.
+ */
 const shortTitle = (title: string): string =>
   (title.split(/ [-–|] |: /)[0] ?? '')
-    .replace(/[^\p{L}\p{M}\p{N} ,.'&/-]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N} ,'&-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MOST_TITLE)

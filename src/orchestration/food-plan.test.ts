@@ -12,6 +12,7 @@ import {
   type FoodPlanPorts,
   type Order,
   allDishes,
+  describeFillError,
   fillBasket,
   runFoodPlan,
   suggestFoodPlan,
@@ -37,10 +38,15 @@ const ingredient = (id: string, name: string, packs = 1): Ingredient => ({
   ],
 });
 const FOUND: Readonly<Record<string, readonly Found[]>> = {
-  løg: (ingredient('10', 'Løg').choices ?? []).map(({ product }) => ({
+  løg: ingredient('10', 'Løg').choices.map(({ product }) => ({
     product,
     holds: { unit: 'g', count: 500 },
     shelf: 'Grov grønt',
+  })),
+  paprika: ingredient('11', 'Paprika').choices.map(({ product }) => ({
+    product: { ...product, spice: true },
+    holds: { unit: 'g', count: 40 },
+    shelf: 'Krydderier',
   })),
 };
 const page = (title: string, ...lines: readonly string[]) =>
@@ -50,10 +56,10 @@ const page = (title: string, ...lines: readonly string[]) =>
     recipeYield: '4 personer',
     recipeIngredient: lines,
   })}</script>`;
-const INGREDIENTS: Readonly<Record<string, readonly Ingredient[]>> = {
-  'beef-burger': [ingredient('1', 'Hakket oksekød'), ingredient('2', 'Boller')],
-  'fish-burger': [ingredient('3', 'Fisk')],
-};
+const INGREDIENTS = new Map<string, readonly Ingredient[]>([
+  ['beef-burger', [ingredient('1', 'Hakket oksekød'), ingredient('2', 'Boller')]],
+  ['fish-burger', [ingredient('3', 'Fisk')]],
+]);
 
 const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
   const ledger = openGroceryLedger(':memory:');
@@ -65,6 +71,8 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
     opened: [] as string[],
     searched: [] as string[],
     failing: new Map<string, StoreError>(),
+    /** Products the store does not give. */
+    declined: new Set<string>(),
     /** A limit per customer. */
     most: 99,
   };
@@ -96,7 +104,8 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
         url: `https://example.test/${id}`,
         portions,
         minutes: 30,
-        ingredients: INGREDIENTS[id] ?? [
+        written: [],
+        ingredients: INGREDIENTS.get(id) ?? [
           ingredient('1', 'Hakket oksekød', 2),
           ingredient(`only-${id}`, 'Løg'),
         ],
@@ -112,9 +121,10 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
     setPacks: async (productId, packs) => {
       const failure = failureOf(productId);
       if (failure !== null) return failure;
+      if (nemlig.declined.has(productId)) return ok({ kind: 'declined', status: 400 });
       nemlig.writes.push({ productId, packs });
       nemlig.basket.set(productId, Math.min(packs, nemlig.most));
-      return ok(basketNow());
+      return ok({ kind: 'set' });
     },
   };
   const pages = new Map<string, string>();
@@ -137,10 +147,15 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
 };
 
 const dishesIn = (text: string) => [...text.matchAll(/^[1-3B]\. (\S+):/gm)].map((m) => m[1]);
-const suggested = async (ports: FoodPlanPorts) => {
+const planOf = async (ports: FoodPlanPorts): Promise<string> => {
   const plan = await suggestFoodPlan(ports);
   if (!plan.ok) throw new Error(plan.error.kind);
-  return dishesIn(plan.value);
+  return plan.value.text;
+};
+const suggested = async (ports: FoodPlanPorts) => dishesIn(await planOf(ports));
+const sent = async (ports: FoodPlanPorts) => {
+  const run = await runFoodPlan(ports);
+  return run.kind === 'message' ? dishesIn(run.text) : [];
 };
 
 describe('the suggestion', () => {
@@ -156,17 +171,47 @@ describe('the suggestion', () => {
 
   it('says the same in a retry, and other dishes a week later', async () => {
     const { ports, clock } = setUp();
-    const first = await suggested(ports);
-    expect(await suggested(ports)).toEqual(first);
+    const first = await sent(ports);
+    expect(await sent(ports)).toEqual(first);
     clock.now = new Date('2027-01-07T08:00:00Z');
-    const next = await suggested(ports);
+    const next = await sent(ports);
     expect(next.slice(0, 3).filter((id) => first.includes(id))).toEqual([]);
+  });
+
+  it('is only looked at from chat, which changes nothing about the one on Thursday', async () => {
+    const { ports, history } = setUp();
+    await suggested(ports);
+    expect(history.before(isoDateSchema.parse('2027-01-01'))).toEqual([]);
+    const dishes = await sent(ports);
+    expect(
+      history
+        .before(isoDateSchema.parse('2027-01-01'))
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([...dishes].sort());
+  });
+
+  it('passes over a dish of which the store lacks too much', async () => {
+    const usual = await suggested(setUp().ports);
+    const [first = ''] = usual;
+    const lacking = ['x', 'y', 'z'].map((name) => ({ ...ingredient('0', name), choices: [] }));
+    INGREDIENTS.set(first, lacking);
+    const dishes = await suggested(setUp().ports);
+    INGREDIENTS.delete(first);
+    expect(dishes).toHaveLength(4);
+    expect(dishes).not.toContain(first);
+  });
+
+  it('has no dish, and not an odd one to blame, when the others were read and do not fit', async () => {
+    const { ports, nemlig } = setUp({ notForUs: ['løg'] });
+    nemlig.failing.set('suppe-1', { kind: 'unreadable', what: 'a recipe', issues: ['title'] });
+    nemlig.failing.set('suppe-2', { kind: 'unreadable', what: 'a recipe', issues: ['title'] });
+    expect(await planOf(ports)).toContain('None of the dishes fits');
   });
 
   it('leaves out what the household does not eat', async () => {
     const { ports } = setUp({ notForUs: ['løg'] });
-    const plan = await suggestFoodPlan(ports);
-    expect(plan.ok && plan.value).toContain('None of the dishes fits');
+    expect(await planOf(ports)).toContain('None of the dishes fits');
   });
 
   it('goes on past one odd recipe, but not when every one is odd', async () => {
@@ -203,21 +248,19 @@ describe('a dish of a recipe site', () => {
     pages.set(STEW, page('Kyllingegryde', '2 løg'));
     pages.set(LISTING, `<a href="/kyllinge-korma/">Korma</a><a href="${STEW}">Stew</a>`);
     pages.set(KORMA, page('Korma', '400 g løg'));
-    const plan = await suggestFoodPlan(ports);
-    if (!plan.ok) throw new Error(plan.error.kind);
-    expect(plan.value).toMatch(/^2\. Kyllingegryde \(your bookmark\): about 50 kr for 8 portions/m);
-    expect(plan.value).toMatch(/^3\. Korma: about 100 kr for 8 portions/m);
-    expect(plan.value).toContain('Could not be read this time: Mummum, Arla, Ullas Opskrifter.');
+    const plan = await planOf(ports);
+    expect(plan).toMatch(/^2\. Kyllingegryde \(your bookmark\): about 50 kr for 8 portions/m);
+    expect(plan).toMatch(/^3\. Korma: about 100 kr for 8 portions/m);
+    expect(plan).toContain('Could not be read this time: Mummum, Arla, Ullas Opskrifter.');
     expect(nemlig.searched).toEqual(['løg']);
   });
 
   it('leaves its place to the store when no page can be read', async () => {
     const { ports, notes } = setUp();
     notes.bookmarks = `[Stew](${STEW})`;
-    const plan = await suggestFoodPlan(ports);
-    if (!plan.ok) throw new Error(plan.error.kind);
-    expect(dishesIn(plan.value)).toHaveLength(4);
-    expect(plan.value).toContain('your bookmarks.');
+    const plan = await planOf(ports);
+    expect(dishesIn(plan)).toHaveLength(4);
+    expect(plan).toContain('your bookmarks.');
   });
 
   it('stops the plan when it is the store that fails', async () => {
@@ -243,6 +286,23 @@ describe('a dish of a recipe site', () => {
       unavailable: [],
     });
     expect(Object.fromEntries(nemlig.basket)).toEqual({ '10': 4 });
+  });
+
+  it('is not suggested for a word that only its page has', async () => {
+    const { ports, pages, notes } = setUp({ notForUs: ['pinjekerner'] });
+    notes.bookmarks = `[Stew](${STEW})`;
+    pages.set(STEW, page('Kyllingegryde', '2 løg', '100 g pesto (med pinjekerner)'));
+    expect(await planOf(ports)).not.toContain('Kyllingegryde');
+  });
+
+  it('brings a spice only when the user asks for it, and then looks for it', async () => {
+    const { ports, pages, nemlig } = setUp();
+    pages.set(STEW, page('Kyllingegryde', '800 g løg', '1 tsk paprika'));
+    const wishes = { organicFirst: false, atHome: [], buyAlso: ['paprika'], leaveOut: [] };
+    const recipes = [{ id: STEW, portions: 4 }];
+    const filled = await fillBasket(ports, { recipes, products: [], wishes });
+    expect(filled.ok && filled.value.list.unavailable).toEqual([]);
+    expect(Object.fromEntries(nemlig.basket)).toEqual({ '10': 2, '11': 1 });
   });
 
   it.each([
@@ -324,13 +384,49 @@ describe('filling the basket', () => {
   it('tells what the store gave less of or refused, and adds the rest', async () => {
     const { ports, nemlig } = setUp();
     nemlig.most = 2;
-    nemlig.failing.set('2', { kind: 'refused', status: 400 });
-    const filled = await fillBasket(ports, order());
-    expect(filled.ok && filled.value.short).toEqual([
+    nemlig.declined.add('2');
+    const short = [
       { productId: '1', packs: 3 },
       { productId: '2', packs: 1 },
-    ]);
+    ];
+    const filled = await fillBasket(ports, order());
+    expect(filled.ok && filled.value.short).toEqual(short);
     expect(nemlig.basket.get('only-suppe-1')).toBe(1);
+    // Also when the repeat has only those left to ask for.
+    const again = await fillBasket(ports, order());
+    expect(again.ok && again.value.short).toEqual(short);
+  });
+
+  it('is no success when the store gives none of it, and none of it counts as bought', async () => {
+    const { ports, nemlig, history } = setUp();
+    for (const id of ['1', '2', 'only-suppe-1']) nemlig.declined.add(id);
+    expect(await fillBasket(ports, order())).toEqual({
+      ok: false,
+      error: { kind: 'refused', status: 400 },
+    });
+    expect(history.before(isoDateSchema.parse('2027-01-01'))).toEqual([]);
+  });
+
+  it('tells of one product alone that it is short, and not that the store failed', async () => {
+    const { ports, nemlig } = setUp();
+    nemlig.declined.add('7');
+    const products = [{ productId: '7', packs: 1 }];
+    const filled = await fillBasket(ports, order({ recipes: [], products }));
+    expect(filled.ok && filled.value.short).toEqual(products);
+  });
+
+  it.each([403, 429, 500, 503])('stops at HTTP %i, and says what was added', async (status) => {
+    const { ports, nemlig, history } = setUp();
+    nemlig.failing.set('only-suppe-1', { kind: 'refused', status });
+    const filled = await fillBasket(ports, order());
+    expect(filled).toEqual({
+      ok: false,
+      error: { kind: 'partly', added: 1, error: { kind: 'refused', status } },
+    });
+    expect(!filled.ok && describeFillError(filled.error)).toBe(
+      `1 product was added before it failed. Send your choice again for the rest: nothing is added twice. The reason: nemlig.com answered HTTP ${status}`,
+    );
+    expect(history.before(isoDateSchema.parse('2027-01-01'))).toEqual([]);
   });
 
   it('is finished by a repeat when it broke off', async () => {

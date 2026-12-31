@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import type { FoodPlanSettings } from '../core/food-plan-note.js';
 import type { FoodRequest } from '../core/food-request.js';
+import type { StoreError } from '../core/groceries.js';
 import { isoDateSchema } from '../core/iso-date.js';
-import type { MealStore, Recipe } from '../core/meals.js';
-import { err, ok } from '../core/types.js';
+import type { DeliverySlot, MealStore, Recipe } from '../core/meals.js';
+import { type Result, err, ok } from '../core/types.js';
 import { openDishHistory } from '../infra/dish-history.js';
 import { openGroceryLedger } from '../infra/grocery-ledger.js';
 import { foodDesk } from './food-desk.js';
@@ -14,6 +16,7 @@ const dish = (id: string, portions: number): Recipe => ({
   url: `https://www.nemlig.com/maaltider/opskrift/${id}`,
   portions,
   minutes: 30,
+  written: ['300 g ris', '500 g oksebov (eller lam)'],
   ingredients: [
     {
       name: 'ris',
@@ -38,7 +41,7 @@ const dish = (id: string, portions: number): Recipe => ({
   ],
 });
 
-const setUp = () => {
+const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
   const ledger = openGroceryLedger(':memory:');
   ledger.saveLogin('nemlig', 'session');
   const basket = new Map<string, number>();
@@ -56,16 +59,24 @@ const setUp = () => {
     hundredths: 0,
     orderBefore: `${day}T00:00`,
   });
+  const nemlig = {
+    slots: ok([slot('2027-01-01'), slot('2027-01-02')]) as Result<
+      readonly DeliverySlot[],
+      StoreError
+    >,
+    down: false,
+  };
   const store: MealStore = {
     dishes: async () => ok([]),
     recipe: async (id, portions) =>
       id === 'gone' ? err({ kind: 'refused', status: 404 }) : ok(dish(id, portions)),
     search: async () => ok([]),
-    slots: async () => ok([slot('2027-01-01'), slot('2027-01-02')]),
+    slots: async () => nemlig.slots,
     basket: async () => ok(now()),
     setPacks: async (id, packs) => {
+      if (nemlig.down) return err({ kind: 'refused', status: 503 });
       basket.set(id, packs);
-      return ok(now());
+      return ok({ kind: 'set' });
     },
   };
   const ports: FoodPlanPorts = {
@@ -75,9 +86,10 @@ const setUp = () => {
     now: () => new Date('2026-12-31T08:00:00Z'),
     readPage: async () => err({ reason: 'HTTP 404' }),
     readBookmarks: async () => null,
-    readSettings: async () => ok({ people: 4, notForUs: [], atHome: [], organicFirst: true }),
+    readSettings: async () =>
+      ok({ people: 4, notForUs: [], atHome: [], organicFirst: true, ...settings }),
   };
-  return { ports, basket, ask: foodDesk((work) => work(ports)) };
+  return { ports, basket, nemlig, ask: foodDesk((work) => work(ports)) };
 };
 
 const fill = (fields: Partial<Extract<FoodRequest, { kind: 'fill' }>> = {}): FoodRequest => ({
@@ -105,6 +117,33 @@ The basket has 60 kr of products.
 https://www.nemlig.com/kurv
 🚚 Saturday 12-16, 0 kr, order by Friday at midnight
 You choose the time and pay.`);
+  });
+
+  it('does not call a time that could not be read a time that is not left', async () => {
+    const { ask, nemlig } = setUp();
+    nemlig.slots = err({ kind: 'refused', status: 503 });
+    const unread = await ask(fill());
+    expect(unread).toContain(
+      '🚚 The delivery times could not be read: nemlig.com answered HTTP 503',
+    );
+    expect(unread).toContain('https://www.nemlig.com/kurv');
+    expect(unread).not.toContain('no time left');
+    nemlig.slots = ok([]);
+    expect(await ask(fill())).toContain('🚚 nemlig.com has no time left that fits.');
+  });
+
+  it('does not call a store that is down a product that is sold out', async () => {
+    const { ask, nemlig } = setUp();
+    nemlig.down = true;
+    expect(await ask(fill())).toBe('🍲 That did not work: nemlig.com answered HTTP 503');
+  });
+
+  it('warns of what the note says is not for the household, and does as it was told', async () => {
+    const { ask, basket } = setUp({ notForUs: ['lam', 'fisk'] });
+    const warning = '⚠️ stew has what your note says is not for you: lam';
+    expect(await ask({ kind: 'price', id: 'stew', portions: null })).toContain(warning);
+    expect(await ask(fill())).toContain(warning);
+    expect(basket.size).toBe(1);
   });
 
   it('gives the same basket when asked twice', async () => {

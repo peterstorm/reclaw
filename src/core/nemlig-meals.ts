@@ -116,6 +116,9 @@ export const recipeOf = (
   url: `${RECIPE_PAGE}${id}`,
   portions: products.servings,
   minutes: details.durationTotal?.from ?? null,
+  written: [...products.includedProducts, ...(products.selfSuppliedProducts ?? [])].map(
+    ({ ingredientTitle }) => ingredientTitle.trim(),
+  ),
   ingredients: [
     ...ingredientsOf(products.includedProducts, false),
     ...ingredientsOf(products.selfSuppliedProducts ?? [], true),
@@ -160,13 +163,16 @@ const basketLineSchema = z.object({
   Quantity: z.number(),
 });
 
+/** A field that is gone is an error: as an empty basket it would be filled over what the user put in. */
 export const basketSchema = z
   .object({
     /** Only a basket of a login has one. A login that ended gives a stranger's basket, not a refusal. */
     Email: z.string().nullish(),
-    Lines: z.array(basketLineSchema).nullish(),
+    Lines: z.array(basketLineSchema).nullable(),
     /** What the user put in as a whole recipe on the website. */
-    Recipes: z.array(z.object({ RecipeLineItems: z.array(basketLineSchema).nullish() })).nullish(),
+    Recipes: z
+      .array(z.object({ RecipeLineItems: z.array(basketLineSchema).nullable() }))
+      .nullable(),
     TotalProductsPrice: kronerSchema,
     TotalPrice: kronerSchema,
     MinimumOrderTotal: kronerSchema,
@@ -187,6 +193,9 @@ export const basketSchema = z
       url: NEMLIG_BASKET,
     },
   }));
+
+/** Answers to a change of the basket that are about the product, and not about the login or the service. */
+export const DECLINES: readonly number[] = [400, 404, 409, 422];
 
 /** What the product search wants to know about the site and the delivery. */
 export const siteSchema = z.object({ CombinedProductsAndSitecoreTimestamp: z.string() });

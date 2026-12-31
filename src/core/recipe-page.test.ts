@@ -69,9 +69,14 @@ describe('a recipe on a page', () => {
         const title = page.ok ? page.value.title : 'none';
         expect(title.length).toBeGreaterThan(0);
         expect(title.length).toBeLessThanOrEqual(60);
-        expect(title).not.toMatch(/[\n<>[\]()*_`]/);
+        expect(title).not.toMatch(/[\n<>[\]()*_`./]/);
       }),
     );
+  });
+
+  it('has a title without an address', () => {
+    const page = parseRecipePage(jsonLd({ ...STEW, name: 'Gryde, evil.example/x' }));
+    expect(page.ok && page.value.title).toBe('Gryde, evil example x');
   });
 });
 

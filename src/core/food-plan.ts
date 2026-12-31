@@ -98,13 +98,15 @@ export const rotation = (
   return inOrder.filter(({ id }, at) => inOrder.findIndex((other) => other.id === id) === at);
 };
 
-/** Whether the household eats it, by the words in its note. */
-export const isForUs = (
-  { title, ingredients }: Pick<Recipe, 'title' | 'ingredients'>,
+/** The words of the household's note that the dish has in its name or its ingredients, as they were written. */
+export const notForUsIn = (
+  { title, written, ingredients }: Pick<Recipe, 'title' | 'written' | 'ingredients'>,
   { notForUs }: Pick<FoodPlanSettings, 'notForUs'>,
-): boolean => {
-  const texts = [title, ...ingredients.map(({ name }) => name)].map((text) => text.toLowerCase());
-  return !notForUs.some((word) => texts.some((text) => text.includes(word)));
+): readonly string[] => {
+  const texts = [title, ...written, ...ingredients.map(({ name }) => name)].map((text) =>
+    text.toLowerCase(),
+  );
+  return notForUs.filter((word) => texts.some((text) => text.includes(word)));
 };
 
 /** Whether the store sells about all of it. */
@@ -121,11 +123,11 @@ export const isOfBeef = ({ ingredients }: Pick<Recipe, 'ingredients'>): boolean 
 
 type Hours = { readonly from: number; readonly to: number };
 /** In time to cook burgers, and with somebody at home. */
-export const FRIDAY_HOURS: Hours = { from: 12, to: 18 };
+const FRIDAY_HOURS: Hours = { from: 12, to: 18 };
 /** In time to cook on Saturday. */
-export const SATURDAY_HOURS: Hours = { from: 8, to: 16 };
+const SATURDAY_HOURS: Hours = { from: 8, to: 16 };
 
-/** The cheapest time within these hours that can still be ordered; of equal ones the shortest wait. */
+/** The cheapest time within these hours that can still be ordered; of equally cheap ones the narrowest, then the earliest. */
 export const bestSlot = (
   slots: readonly DeliverySlot[],
   day: IsoDate,
@@ -139,10 +141,25 @@ export const bestSlot = (
       (a, b) => a.hundredths - b.hundredths || a.to - a.from - (b.to - b.from) || a.from - b.from,
     )[0] ?? null;
 
+/** The times of so many days are read: with a Saturday today, the one a week later is among them. */
+export const SLOT_DAYS = 8;
+export const NO_TIME = 'nemlig.com has no time left that fits.';
+
+/** When to have it brought: on Friday when the burgers are in it, and else on Saturday. */
+export const deliveryFor = (
+  slots: readonly DeliverySlot[],
+  friday: IsoDate,
+  now: string,
+  { withBurgers }: { readonly withBurgers: boolean },
+): DeliverySlot | null =>
+  withBurgers
+    ? bestSlot(slots, friday, FRIDAY_HOURS, now)
+    : bestSlot(slots, addDays(friday, 1), SATURDAY_HOURS, now);
+
 const dayName = (day: string): string =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
 
-/** Midnight belongs to the evening before it: "before Friday 00:00" is read as Friday evening. */
+/** `Friday 00:00` is written as "Thursday at midnight": it would be taken for Friday evening. */
 const deadline = (at: string): string => {
   const day = isoDateSchema.parse(at.slice(0, 10));
   const time = at.slice(11, 16);
@@ -185,7 +202,7 @@ const LONG = 180;
 const duration = (minutes: number): string =>
   minutes < LONG ? `${minutes} min` : `${Math.round(minutes / 30) / 2} hours`;
 
-/** The food messages start with it, so that a reply to one is known. */
+/** What offers dishes starts with it: `offersIn` of `food-request.ts` reads offers from no other message. */
 export const FOOD_MARKER = '🍲';
 
 /**
@@ -223,8 +240,8 @@ export const foodPlanMessage = ({
   slots,
   minimum,
 }: FoodPlan): string => {
-  const onFriday = bestSlot(slots, friday, FRIDAY_HOURS, now);
-  const onSaturday = bestSlot(slots, addDays(friday, 1), SATURDAY_HOURS, now);
+  const onFriday = deliveryFor(slots, friday, now, { withBurgers: true });
+  const onSaturday = deliveryFor(slots, friday, now, { withBurgers: false });
   return [
     `${FOOD_MARKER} One dish for Saturday and Sunday`,
     ...(dishes.length === 0 ? ['None of the dishes fits what your note leaves out.'] : []),
@@ -243,9 +260,7 @@ export const foodPlanMessage = ({
     '🚚 Delivery',
     ...(onFriday === null ? [] : [`• With burgers: ${slotLine(onFriday)}`]),
     ...(onSaturday === null ? [] : [`• Without: ${slotLine(onSaturday)}`]),
-    ...(onFriday === null && onSaturday === null
-      ? ['• nemlig.com has no time left that fits.']
-      : []),
+    ...(onFriday === null && onSaturday === null ? [`• ${NO_TIME}`] : []),
     `• nemlig.com delivers from ${kroner(minimum)} of products.`,
     '',
     'Reply with a number, and B if you want the burgers: "1 and B", "2 without ris" or "3 not organic". I fill the basket and send the link; you choose the time and pay. Spices and what your note has at home are not in the prices.',

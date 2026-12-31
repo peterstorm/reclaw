@@ -34,7 +34,7 @@ export type Ingredient = {
   readonly name: string;
   /** The store's own choice first. Empty: it sells none. */
   readonly choices: readonly Packs[];
-  /** The store takes for granted that it is at home: salt, oil. */
+  /** Taken to be at home, such as salt: the store says so of its own recipes, `ingredients.ts` of a page. */
   readonly basic: boolean;
   /** Why it is for the user to decide on and not bought unasked. Null: it is bought. */
   readonly leave: 'optional' | 'your choice' | null;
@@ -47,6 +47,8 @@ export type Recipe = {
   readonly portions: number;
   /** Null: the store does not say. */
   readonly minutes: number | null;
+  /** The ingredients as they were written. A short name can lack the word that somebody cannot eat. */
+  readonly written: readonly string[];
   readonly ingredients: readonly Ingredient[];
 };
 
@@ -88,13 +90,23 @@ export type MealStore = {
     shelf: string,
     whose: 'family' | 'all',
   ) => Promise<Result<readonly Dish[], StoreError>>;
-  readonly recipe: (id: string, portions: number) => Promise<Result<Recipe, MealError>>;
+  /** What is probably at home gets its products only when it is named in `buyAlso`. */
+  readonly recipe: (
+    id: string,
+    portions: number,
+    buyAlso?: readonly string[],
+  ) => Promise<Result<Recipe, MealError>>;
   readonly search: (text: string) => Promise<Result<readonly Found[], StoreError>>;
   readonly slots: (days: number) => Promise<Result<readonly DeliverySlot[], StoreError>>;
   readonly basket: () => Promise<Result<Basket, StoreError>>;
   /** Set how many packs of a product the basket has, which a repeat leaves as it is. */
-  readonly setPacks: (productId: string, packs: number) => Promise<Result<Basket, StoreError>>;
+  readonly setPacks: (productId: string, packs: number) => Promise<Result<PacksSet, StoreError>>;
 };
+
+/** The store took the change, or it does not give this product: sold out, or no longer sold. */
+export type PacksSet =
+  | { readonly kind: 'set' }
+  | { readonly kind: 'declined'; readonly status: number };
 
 // ─── What to buy ──────────────────────────────────────────────────────────────
 
@@ -142,17 +154,22 @@ export type ShoppingList = {
 };
 
 /** By its whole name, or by a word of it: `ris` is `basmati ris`, and `løg` is not `hvidløg`. */
-const isIn = (names: readonly string[], { name }: Ingredient): boolean =>
+export const isIn = (names: readonly string[], { name }: Pick<Ingredient, 'name'>): boolean =>
   names.some((wanted) => ` ${spelled(name)} `.includes(` ${spelled(wanted)} `));
 
+/** These end in the name of another thing: `gris` is no `ris`, and `pålæg` is no `æg`. */
+const OTHER_THING = /gris$|pålæg$|karamel$|^hvidløg$|^forårsløg$/;
 /** Danish puts the kind last: `olie` is in `solsikkeolie`, and `sukker` is not what `sukkerærter` are. */
+const isOfKind = (word: string, kind: string): boolean =>
+  word === kind || (word.endsWith(kind) && !OTHER_THING.test(word));
+
 const isAtHome = ({ basic, name, choices }: Ingredient, atHome: readonly string[]): boolean => {
   const own = choices[0]?.product;
   if (basic || own?.spice) return true;
   // The recipe may call it `terning` where the product says `oksebouillon`.
   return spelled(`${name} ${own?.name ?? ''}`)
     .split(/[\s,()]+/)
-    .some((word) => atHome.some((kind) => word.endsWith(kind)));
+    .some((word) => atHome.some((kind) => isOfKind(word, kind)));
 };
 
 const unique = (names: readonly string[]): readonly string[] => [...new Set(names)];
@@ -166,28 +183,36 @@ const together = (all: readonly Packs[]): readonly Packs[] =>
       : [{ product: first.product, packs: same.reduce((sum, { packs }) => sum + packs, 0) }];
   });
 
+type Fate = 'leftOut' | 'buy' | 'atHome' | 'yours';
+/** What happens to an ingredient. A wish of the user comes first, and then what is at home. */
+const fateOf = (
+  ingredient: Ingredient,
+  { atHome, buyAlso, leaveOut }: Omit<Wishes, 'organicFirst'>,
+): Fate => {
+  if (isIn(leaveOut, ingredient)) return 'leftOut';
+  if (isIn(buyAlso, ingredient)) return 'buy';
+  if (isAtHome(ingredient, atHome)) return 'atHome';
+  return ingredient.leave === null ? 'buy' : 'yours';
+};
+
 /** What to buy for these dishes. A wish that names no ingredient of them is an error: it would be missed. */
 export const shoppingList = (
   recipes: readonly Recipe[],
-  { organicFirst, atHome: always, buyAlso, leaveOut }: Wishes,
+  { organicFirst, ...wishes }: Wishes,
 ): Result<ShoppingList, { readonly unknown: readonly string[] }> => {
   const all = recipes.flatMap(({ ingredients }) => ingredients);
-  const unknown = [...buyAlso, ...leaveOut].filter(
+  const unknown = [...wishes.buyAlso, ...wishes.leaveOut].filter(
     (name) => !all.some((ingredient) => isIn([name], ingredient)),
   );
   if (unknown.length > 0) return err({ unknown });
-  const leftOut = all.filter((i) => isIn(leaveOut, i));
-  const asked = all.filter((i) => !isIn(leaveOut, i) && !isIn(buyAlso, i));
-  const atHome = asked.filter((i) => isAtHome(i, always));
-  const yours = asked.filter((i) => i.leave !== null && !atHome.includes(i));
-  const needed = all
-    .filter((i) => ![leftOut, atHome, yours].some((others) => others.includes(i)))
-    .map((i) => ({ name: i.name, packs: chosen(i, organicFirst) }));
+  const fates = Map.groupBy(all, (ingredient) => fateOf(ingredient, wishes));
+  const those = (fate: Fate): readonly Ingredient[] => fates.get(fate) ?? [];
+  const needed = those('buy').map((i) => ({ name: i.name, packs: chosen(i, organicFirst) }));
   return ok({
     buy: together(needed.flatMap(({ packs }) => packs ?? [])),
-    atHome: unique(atHome.map(({ name }) => name)),
-    leftOut: unique(leftOut.map(({ name }) => name)),
-    yours: unique(yours.map(({ name, leave }) => `${name} (${leave})`)),
+    atHome: unique(those('atHome').map(({ name }) => name)),
+    leftOut: unique(those('leftOut').map(({ name }) => name)),
+    yours: unique(those('yours').map(({ name, leave }) => `${name} (${leave})`)),
     unavailable: unique(needed.filter(({ packs }) => packs === null).map(({ name }) => name)),
   });
 };
@@ -228,15 +253,22 @@ export const missingFrom = (
 
 // ─── On the command line ──────────────────────────────────────────────────────
 
-/**
- * `lasagne-1:8`, eight portions of a dish, `https://mummum.dk/lasagne/:8`, the same of a site that can be read, or
- * `5021:2`, two packs of a product. Null: it is none of them.
- */
-export const parseCount = (
+const counted = (text: string): readonly [name: string, count: number] | null => {
+  const [, name, count] = /^(\S+):([1-9]\d?)$/.exec(text) ?? [];
+  return name === undefined || count === undefined ? null : [name, Number(count)];
+};
+
+/** Portions of a dish: `lasagne-1:8`, or `https://mummum.dk/lasagne/:8` of a site that can be read. Null: it is neither. */
+export const parsePortions = (
   text: string,
-): { readonly id: string; readonly count: number } | null => {
-  const [, named, count] = /^(\S+):([1-9]\d?)$/.exec(text) ?? [];
-  if (named === undefined || count === undefined) return null;
-  const id = /^[a-z0-9-]+$/.test(named) ? named : parseRecipeUrl(named);
-  return id === null ? null : { id, count: Number(count) };
+): { readonly id: string; readonly portions: number } | null => {
+  const [name, portions] = counted(text) ?? ['', 0];
+  const id = /^[a-z0-9-]+$/.test(name) ? name : parseRecipeUrl(name);
+  return id === null ? null : { id, portions };
+};
+
+/** Packs of a product by the store's number: `5021:2`. Null: it is none. */
+export const parsePacks = (text: string): Want | null => {
+  const [productId, packs] = counted(text) ?? ['', 0];
+  return /^\d+$/.test(productId) ? { productId, packs } : null;
 };

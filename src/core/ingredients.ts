@@ -4,7 +4,14 @@
 // line, says what to search for, and chooses among what was found. What it is not sure of it leaves out:
 // the user is told, and no wrong product is bought.
 
-import { type Ingredient, type Packs, type Recipe, type StoreProduct, costOf } from './meals.js';
+import {
+  type Ingredient,
+  type Packs,
+  type Recipe,
+  type StoreProduct,
+  costOf,
+  isIn,
+} from './meals.js';
 import type { PageRecipe } from './recipe-page.js';
 import type { RecipeUrl } from './recipe-sites.js';
 
@@ -96,7 +103,12 @@ const BOUGHT_CHOPPED = /^(?:tomat|flåede|okse|svin|gris|kalv|kylling|lam|kød|k
 const NOTHING_TO_BUY =
   /^(?:\p{L}*vand(?: .*)?|salt|(?:sort )?peber|salt\/peber|peberkorn|is|isterninger|laurbærblade?|kanelst(?:ang|ænger)|stjerneanis|nelliker?|allehånde|enebær|sovsekulør)$/u;
 const SPICES =
-  /paprika|spidskommen|kommen|karry|kanel|gurkemeje|chiliflager|chilipulver|oregano|timian|basilikum|laurbær|muskat|koriander|cayenne|allehånde|kardemomme|nellike|ingefær|garam|masala|merian|estragon|rosmarin|salvie|hvidløgspulver|løgpulver|sennepsfrø|fennikelfrø|krydderi|peber|salt|chili/;
+  /paprika|spidskommen|kommen|karry|kanel|gurkemeje|chiliflager|chilipulver|oregano|timian|basilikum|laurbær|muskat|koriander|cayenne|allehånde|kardemomme|nellike|ingefær|garam|masala|merian|estragon|rosmarin|salvie|hvidløgspulver|løgpulver|sennepsfrø|fennikelfrø|krydderi|peber(?!frugt|rod)|salt(?!e)|chili/;
+/** A herb from the pot. `Friskkværnet` pepper is ground at home. */
+const FRESHLY_CUT = /(?:^|[ ,(])frisk[et]?(?:$|[ ,)])/;
+/** Without an amount these are herbs and vegetables, and no spice. */
+const isFresh = (line: string): boolean =>
+  FRESHLY_CUT.test(line) || /(?:rød|grøn)e? chili|potte|bundt/.test(line);
 
 /** `1½`, `2,5`, `2-3` (the most), `1 1/2`. */
 const readCount = (text: string): readonly [count: number | null, rest: string] => {
@@ -120,8 +132,8 @@ const isHow = (word: string, next: string | undefined): boolean => {
   return HOW.has(word);
 };
 
-/** Any bottle will do, and only the user knows which. */
-const ALCOHOL = /vin$|^øl$|bourgogne|cognac|brandy|sherry|vermouth/;
+/** Any bottle will do, and only the user knows which. `Hakket svin` is meat. */
+const ALCOHOL = /(?<!(?:^| |vild)s)vin$|^øl$|bourgogne|cognac|brandy|sherry|vermouth/;
 const OPTIONAL = /^(?:evt\.?|eventuelt)\s+/;
 
 /** What a line asks for: nothing when it is a heading, and several things when it lists them without amounts. */
@@ -183,13 +195,13 @@ const readOne = (text: string, line: string, optional: boolean): NeededIngredien
   // Minced is what a store shows first when only the animal is named.
   const name = MEAT.test(bare) && IN_CUBES.test(line) ? `${bare} i tern` : bare;
   const [, measured = pieces, spoon] = unit ?? [];
-  const inSpoons = spoon === SPOON;
+  const isSpice = SPICES.test(name) && (spoon === SPOON || (count === null && !isFresh(line)));
   return {
     name,
     line,
     measure: measureOf(count, measured, line),
     leave: ALCOHOL.test(name) ? 'your choice' : optional ? 'optional' : null,
-    basic: NOTHING_TO_BUY.test(name) || ((inSpoons || count === null) && SPICES.test(name)),
+    basic: NOTHING_TO_BUY.test(name) || isSpice,
   };
 };
 
@@ -276,7 +288,7 @@ const isPlain = (
   const asked = `${line} ${searchTextOf(needed)}`;
   if (CANNED.test(size) && FRESH.test(thing) && !line.includes('dåse')) return false;
   // A bunch or a handful is not a jar.
-  if (spice && (needed.measure.kind === 'packs' || line.includes('frisk'))) return false;
+  if (spice && (needed.measure.kind === 'packs' || FRESHLY_CUT.test(line))) return false;
   if (OTHER_SHELF.test(shelf) || isOtherColour(name, searchTextOf(needed))) return false;
   const said = `${name} `.toLowerCase().replace(' m. salt', '').match(PREPARED) ?? [];
   const frozen =
@@ -327,6 +339,7 @@ const DENSITIES: readonly (readonly [RegExp, number])[] = [
   [/spinat|rucola/, 10],
 ];
 const CLOVES = 10;
+const STOCK = /fond$|bouillon$/;
 const HERBS = /persille|purløg|^dild|koriander|basilikum|mynte|timian|rosmarin|estragon/;
 
 const lookUp = (table: readonly (readonly [RegExp, number])[], name: string): number | null => {
@@ -352,11 +365,20 @@ const inUnit = (name: string, { unit, count }: Amount, wanted: Amount['unit']): 
 
 /** A dish does not need the last tenth: 440 g is one pack of 400. */
 const ENOUGH = 0.1;
-/** More of one thing than a dinner needs is a misreading. */
+/** More of one thing than a dinner needs is a misreading, however it is counted. */
 const MOST_PACKS = 12;
 
 /** How many packs are needed, or null when that cannot be told. */
 const packsNeeded = (
+  needed: NeededIngredient,
+  holds: Amount | null,
+  scale: number,
+): number | null => {
+  const count = packsCounted(needed, holds, scale);
+  return count === null || count > MOST_PACKS ? null : count;
+};
+
+const packsCounted = (
   { name, measure }: NeededIngredient,
   holds: Amount | null,
   scale: number,
@@ -367,6 +389,8 @@ const packsNeeded = (
   if (holds === null) return null;
   // `2 dl purløg` is one plant.
   if (HERBS.test(name) && need.unit !== 'pieces') return 1;
+  // Stock is sold by weight as cubes and paste: one box makes more than a dish needs.
+  if (STOCK.test(name) && need.unit === 'ml' && holds.unit === 'g') return 1;
   // Garlic is counted in cloves and sold in bulbs.
   const inPack =
     /^hvidløg$/.test(name) && need.unit === 'pieces' && holds.unit === 'pieces'
@@ -375,8 +399,7 @@ const packsNeeded = (
   // One of something whose weight is not known is a pack of it.
   if (inPack === null)
     return need.unit === 'pieces' && measure.amount.count <= 1 ? Math.ceil(need.count) : null;
-  const count = Math.max(1, Math.ceil(inPack / holds.count - ENOUGH));
-  return count > MOST_PACKS ? null : count;
+  return Math.max(1, Math.ceil(inPack / holds.count - ENOUGH));
 };
 
 /** Eight small packs are no bargain for saving a few kroner. */
@@ -388,7 +411,8 @@ const EARLY = 3;
 
 /**
  * The products for an ingredient, the best first; none when it is not sure. Of those that are the thing itself,
- * with the most of what the recipe says about it, the cheapest for the whole amount wins.
+ * with the most of what the recipe says about it, the lowest cost for the whole amount wins, counting `PER_PACK`
+ * extra for every pack.
  */
 export const choicesFor = (
   needed: NeededIngredient,
@@ -433,7 +457,7 @@ const joined = (a: NeededIngredient, b: NeededIngredient): NeededIngredient => (
   measure: sumOf(a.name, a.measure, b.measure),
 });
 
-/** The larger when they cannot be added up. */
+/** When they cannot be added up: the one counted in packs, or else the first. */
 const sumOf = (name: string, a: Measure, b: Measure): Measure => {
   if (a.kind === 'unsaid') return b;
   if (b.kind === 'unsaid') return a;
@@ -463,7 +487,19 @@ const USUAL_PEOPLE = 4;
 export const neededFor = ({ ingredients }: Pick<PageRecipe, 'ingredients'>) =>
   mergeNeeded(ingredients.flatMap(readIngredients));
 
-/** The recipe of a page for so many portions, with what the store was found to sell for each search text. */
+/** What to search the store for: what is at home only when the user asks to buy it. */
+export const searchesFor = (
+  page: Pick<PageRecipe, 'ingredients'>,
+  buyAlso: readonly string[],
+): readonly string[] => [
+  ...new Set(
+    neededFor(page)
+      .filter((needed) => !needed.basic || isIn(buyAlso, needed))
+      .map(searchTextOf),
+  ),
+];
+
+/** The recipe of a page for so many portions, with what the store gave for each of `searchesFor`. */
 export const recipeOfPage = (
   url: RecipeUrl,
   page: PageRecipe,
@@ -475,6 +511,7 @@ export const recipeOfPage = (
   url,
   portions,
   minutes: page.minutes,
+  written: page.ingredients,
   ingredients: neededFor(page).map((needed) =>
     ingredientOf(
       needed,

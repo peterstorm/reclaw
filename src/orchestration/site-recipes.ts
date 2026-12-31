@@ -2,7 +2,7 @@
 
 import type { Shelf } from '../core/food-plan.js';
 import type { StoreError } from '../core/groceries.js';
-import { type Found, neededFor, recipeOfPage, searchTextOf } from '../core/ingredients.js';
+import { type Found, recipeOfPage, searchesFor } from '../core/ingredients.js';
 import type { MealError, MealStore, Recipe } from '../core/meals.js';
 import { linksOf, parseRecipePage } from '../core/recipe-page.js';
 import {
@@ -27,14 +27,17 @@ export const withSites = (store: MealStore, readPage: ReadPage): MealStore => {
     return found;
   };
 
-  const open = async (url: RecipeUrl, portions: number): Promise<Result<Recipe, MealError>> => {
+  const open = async (
+    url: RecipeUrl,
+    portions: number,
+    buyAlso: readonly string[],
+  ): Promise<Result<Recipe, MealError>> => {
     const html = await readPage(url);
     if (!html.ok) return err({ kind: 'no-page', url, reason: html.error.reason });
     const page = parseRecipePage(html.value);
     if (!page.ok) return err({ kind: 'no-page', url, reason: 'there is no recipe on it' });
-    for (const needed of neededFor(page.value)) {
-      if (needed.basic) continue;
-      const found = await search(searchTextOf(needed));
+    for (const text of searchesFor(page.value, buyAlso)) {
+      const found = await search(text);
       if (!found.ok) return found;
     }
     return ok(recipeOfPage(url, page.value, portions, searched));
@@ -43,9 +46,9 @@ export const withSites = (store: MealStore, readPage: ReadPage): MealStore => {
   return {
     ...store,
     search,
-    recipe: (id, portions) => {
+    recipe: (id, portions, buyAlso = []) => {
       const url = parseRecipeUrl(id);
-      return url === null ? store.recipe(id, portions) : open(url, portions);
+      return url === null ? store.recipe(id, portions) : open(url, portions, buyAlso);
     },
   };
 };
@@ -63,8 +66,9 @@ export const readSiteDishes = async (readPage: ReadPage): Promise<SiteDishes> =>
       const links: string[] = [];
       for (const listing of listingsOf(site)) {
         const page = await readPage(listing);
-        // unread-failure: a site none of whose pages could be read is named in `unread`
+        // A site none of whose pages could be read is also named in `unread`.
         if (page.ok) links.push(...linksOf(page.value, listing));
+        else console.warn(`[food-plan] ${listing} not read: ${page.error.reason}`);
       }
       return { name: site.name, dishes: dishesAmong(links) };
     }),
