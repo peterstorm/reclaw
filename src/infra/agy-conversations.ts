@@ -5,12 +5,13 @@
 // `brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl`.
 // Read-only: reclaw only inspects agy's conversations, never edits the index.
 
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
+import { isMissingPath } from './transcript-store.js';
 
 /** One conversation agy indexed, with the path to its full transcript. */
 export type AgyConversationRecord = Readonly<{
@@ -83,7 +84,12 @@ export function listAgyConversations(
 ): readonly AgyConversationRecord[] {
   const agyRoot = options.agyRoot ?? join(homedir(), '.gemini', 'antigravity-cli');
   const dbPath = join(agyRoot, 'conversation_summaries.db');
-  if (!existsSync(dbPath)) return [];
+  try {
+    statSync(dbPath);
+  } catch (error) {
+    if (isMissingPath(error)) return [];
+    throw error;
+  }
 
   const agentNames = options.agentNames === undefined ? null : new Set(options.agentNames);
   const records: AgyConversationRecord[] = [];

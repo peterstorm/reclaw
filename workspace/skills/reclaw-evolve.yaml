@@ -67,10 +67,14 @@ promptTemplate: |
   Read the JSON file at `{{evolveDigestPath}}`. It is the complete result of the host's
   transcript scan — do not re-scan `~/.claude`, `~/.pi` or `~/.gemini` yourself.
 
-  If `sessionCount === 0`, respond with exactly ALL_CLEAR — no backticks, no formatting, nothing
-  else — and stop; no signal to mine this week. Note the `byBackend` counts and any `scanWarnings`
-  so you know which backends contributed (if `scanWarnings` is non-empty, note the warning in the
-  proposal note or report it rather than silently treating an errored backend as idle).
+  Note the `byBackend` counts and `scanWarnings` so you know which backends contributed.
+  - If `sessionCount === 0` AND `scanWarnings.length === 0`, respond with exactly ALL_CLEAR — no
+    backticks, no formatting, nothing else — and stop; no signal to mine this week.
+  - If `sessionCount === 0` AND `scanWarnings.length > 0`, do NOT emit ALL_CLEAR and do NOT write
+    a vault note: send a short warning message listing the `scanWarnings` so broken transcript
+    collection is never silenced as an idle week, and stop.
+  - If `scanWarnings.length > 0` alongside real sessions, note the warnings in the proposal note
+    (or in a short warning message if no proposals survive Step 5).
 
   ## Step 2 — Review the user turns
 
@@ -118,13 +122,15 @@ promptTemplate: |
 
   ## Step 5.5 — Bail out if nothing survived (do this BEFORE writing anything)
 
-  If the digest reports `sessionCount === 0`, or `corrections.length === 0 && trigrams.length === 0`,
-  respond with exactly ALL_CLEAR — no backticks, no formatting, nothing else — and stop here.
-  Then count the proposals that survived Step 5. **If zero survived**, respond with exactly
-  ALL_CLEAR — no backticks, no formatting, nothing else — and stop here. Do NOT write a
-  proposal note, do NOT create/append the MOC, do NOT `/remember`, do NOT send a Telegram
-  message. An empty week must leave zero side effects; writing a `status: all-clear` note is a
-  bug, not a record. Only proceed to Step 6 when there is at least one real proposal.
+  If `scanWarnings.length === 0` AND (`sessionCount === 0`, or `corrections.length === 0 &&
+  trigrams.length === 0`, or zero proposals survived Step 5), respond with exactly ALL_CLEAR — no
+  backticks, no formatting, nothing else — and stop here. Do NOT write a proposal note, do NOT
+  create/append the MOC, do NOT `/remember`, do NOT send a Telegram message. An empty healthy week
+  must leave zero side effects; writing a `status: all-clear` note is a bug, not a record.
+  If `scanWarnings.length > 0` and zero proposals survived (or no signals were mined), do NOT emit
+  ALL_CLEAR and do NOT write a vault note or `/remember` — instead reply with a brief warning
+  listing the `scanWarnings` so the operator sees the scan failure.
+  Only proceed to Step 6 when there is at least one real proposal.
 
   ## Step 6 — Write the proposal note
 
@@ -273,10 +279,11 @@ promptTemplate: |
     are proposals on paper.
   - NEVER `/forget` a cortex memory. Suggest forgets in the proposal
     only.
-  - If the digest reports `sessionCount === 0` (no conversational traffic
-    that week), respond with bare ALL_CLEAR (no backticks or formatting).
-  - If `corrections.length === 0` AND `trigrams.length === 0`, respond with bare ALL_CLEAR
-    (no backticks or formatting).
+  - If the digest reports `sessionCount === 0` AND `scanWarnings.length === 0` (no conversational
+    traffic that week and no scan errors), respond with bare ALL_CLEAR (no backticks or formatting).
+  - If `corrections.length === 0` AND `trigrams.length === 0` AND `scanWarnings.length === 0`,
+    respond with bare ALL_CLEAR (no backticks or formatting).
+  - Never suppress a non-empty `scanWarnings` list with ALL_CLEAR.
   - Cap total runtime: the digest already samples user turns down to 200
     (`sampledUserTurnCount`) and caps corrections and trigrams at 30 each.
     Work from the digest instead of re-mining raw transcripts, and don't blow timeout.

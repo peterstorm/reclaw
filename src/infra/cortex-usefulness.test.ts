@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -442,6 +450,22 @@ describe('runCortexUsefulness', () => {
     writeFileSync(projectDb(), 'not a sqlite database');
     await expect(runAt(at)).rejects.toThrow();
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'throws on parent-directory EACCES instead of treating the store as absent',
+    async () => {
+      const at = new Date('2026-12-31T06:00:00.000Z');
+      createMemoryDb(projectDb(), [{ id: 'p-1', summary: SUMMARY_CLAUDE }]);
+      createMemoryDb(globalDb(), [{ id: 'g-1', summary: SUMMARY_CLAUDE }]);
+      const memDir = dirname(projectDb());
+      chmodSync(memDir, 0o000);
+      try {
+        await expect(runAt(at)).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        chmodSync(memDir, 0o700);
+      }
+    },
+  );
 
   it('recovers from a corrupt divergence state file and logs an error', async () => {
     const at = new Date('2026-12-31T06:00:00.000Z');

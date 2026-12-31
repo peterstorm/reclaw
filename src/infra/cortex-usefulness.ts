@@ -4,8 +4,7 @@
 // what was used, bumps matched active memories in both cortex stores, and keeps
 // the divergence tracker and observability files under ~/.cache/reclaw/.
 
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -104,11 +103,17 @@ const memoryRowSchema = z.object({ id: z.string(), summary: z.string() });
 
 /**
  * Load active memories from one optional SQLite store. An absent database file
- * returns null; corruption, locks, permission errors, and schema drift throw so
- * a broken store is never hidden behind the other store's matches.
+ * (ENOENT) returns null; permission errors (EACCES), symlink loops, corruption,
+ * locks, and schema drift throw so a broken store is never hidden behind the
+ * other store's matches.
  */
-const readActiveMemories = (path: string): MemoryStoreSnapshot | null => {
-  if (!existsSync(path)) return null;
+const readActiveMemories = async (path: string): Promise<MemoryStoreSnapshot | null> => {
+  try {
+    await stat(path);
+  } catch (error) {
+    if (isMissingPath(error)) return null;
+    throw error;
+  }
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout = 5000');
@@ -240,10 +245,10 @@ export const runCortexUsefulness = async (
     join(options.workspacePath, '.memory', 'cortex.db'),
     join(xdgDataHome, 'cortex', 'global.db'),
   ];
-  const stores = storePaths.flatMap((path) => {
-    const snapshot = readActiveMemories(path);
-    return snapshot === null ? [] : [snapshot];
-  });
+  const loadedStores = await Promise.all(storePaths.map(readActiveMemories));
+  const stores = loadedStores.filter(
+    (snapshot): snapshot is MemoryStoreSnapshot => snapshot !== null,
+  );
 
   const match = matchUsefulSummaries(
     analysis.useful.map(({ summary }) => summary),
