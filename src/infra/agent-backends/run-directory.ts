@@ -3,18 +3,101 @@
  * backend planned into a private directory, and remove that when the run is over.
  */
 
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { errorMessage } from '../../core/error-message.js';
+import { isMissingPath } from '../transcript-store.js';
 import type { ContextFile, FileBackend, LaunchOptions, LaunchPlan } from './types.js';
+
+/**
+ * Pure: the git directory named by a `.git` pointer file's `gitdir:` line, or
+ * null when that line is absent or names no path.
+ */
+export function parseGitDirPointer(content: string): string | null {
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('gitdir:')) continue;
+    const target = trimmed.slice('gitdir:'.length).trim();
+    return target === '' ? null : target;
+  }
+  return null;
+}
+
+/** A missing `.git` entry means this directory is not a repository root: keep walking. */
+async function lstatOrMissing(path: string): Promise<Stats | null> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (isMissingPath(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Collect a git directory and, when it differs, its real path. A path whose real
+ * path cannot be resolved is kept unresolved rather than dropped.
+ */
+async function collectGitDirectory(paths: string[], path: string): Promise<void> {
+  if (path === '') return;
+  paths.push(path);
+  // unread-failure: an unresolved real path is unknown; the path itself still names the git dir.
+  const resolved = await realpath(path).catch(() => null);
+  if (resolved !== null && resolved !== path) paths.push(resolved);
+}
+
+/** A linked worktree shares the repository of its `commondir` file, when it has one. */
+async function collectCommonGitDirectory(paths: string[], worktreeGitDir: string): Promise<void> {
+  let content: string;
+  try {
+    content = await readFile(join(worktreeGitDir, 'commondir'), 'utf8');
+  } catch (error) {
+    if (isMissingPath(error)) return;
+    throw error;
+  }
+  const target = content.trim();
+  if (target !== '') await collectGitDirectory(paths, resolve(worktreeGitDir, target));
+}
+
+/**
+ * Resolve the git directories enclosing `cwd`: a repository's `.git` directory, or
+ * a linked worktree's gitdir plus its shared repository gitdir. Returns the
+ * deduplicated list, or [] outside a repository.
+ */
+export async function resolveGitDirectories(cwd: string): Promise<readonly string[]> {
+  const paths: string[] = [];
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    const gitPath = join(dir, '.git');
+    const stats = await lstatOrMissing(gitPath);
+    if (stats === null) {
+      if (dirname(dir) === dir) break;
+      continue;
+    }
+    if (stats.isDirectory()) {
+      await collectGitDirectory(paths, gitPath);
+      break;
+    }
+    if (stats.isFile()) {
+      const pointer = parseGitDirPointer(await readFile(gitPath, 'utf8'));
+      if (pointer !== null) {
+        const worktreeGitDir = resolve(dir, pointer);
+        await collectGitDirectory(paths, worktreeGitDir);
+        await collectCommonGitDirectory(paths, worktreeGitDir);
+        break;
+      }
+    }
+    if (dirname(dir) === dir) break;
+  }
+  return [...new Set(paths)];
+}
 
 /** A context file is optional: only its absence is ignored. */
 async function readContextFile(cwd: string, path: string): Promise<readonly ContextFile[]> {
   try {
     return [{ path, text: await readFile(join(cwd, path), 'utf8') }];
   } catch (e) {
-    if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return [];
+    if (isMissingPath(e)) return [];
     throw e;
   }
 }
@@ -41,11 +124,21 @@ type OpenRunDirectory = Readonly<{ plan: LaunchPlan; remove: () => Promise<void>
 export async function openRunDirectory(
   backend: FileBackend,
   cwd: string,
-  options: Omit<LaunchOptions, 'runDirectory' | 'context'>,
+  options: Omit<LaunchOptions, 'runDirectory' | 'context' | 'cwd' | 'gitDirectories'>,
 ): Promise<OpenRunDirectory> {
-  const context = (
-    await Promise.all(backend.contextFiles.map((path) => readContextFile(cwd, path)))
-  ).flat();
+  const resolvedCwd = resolve(cwd);
+  // unread-failure: an unresolved real path keeps the lexical workspace path alone.
+  const canonicalCwdPromise = realpath(resolvedCwd).catch(() => null);
+  const [contextFiles, gitDirectories, canonicalCwd] = await Promise.all([
+    Promise.all(backend.contextFiles.map((path) => readContextFile(cwd, path))),
+    resolveGitDirectories(resolvedCwd),
+    canonicalCwdPromise,
+  ]);
+  const writableExtras = [
+    ...(canonicalCwd !== null && canonicalCwd !== resolvedCwd ? [canonicalCwd] : []),
+    ...gitDirectories,
+  ];
+  const context = contextFiles.flat();
   // mkdtemp makes it private to the user: the files hold the prompt and the personality.
   const runDirectory = await mkdtemp(join(tmpdir(), `reclaw-${backend.name}-`));
   // A run that is over stays over: failing it here would drop its answer and run it again.
@@ -54,7 +147,13 @@ export async function openRunDirectory(
       console.error(`[runner] could not remove ${runDirectory}: ${errorMessage(e)}`),
     );
   try {
-    const plan = backend.planLaunch({ ...options, runDirectory, context });
+    const plan = backend.planLaunch({
+      ...options,
+      runDirectory,
+      context,
+      cwd: resolvedCwd,
+      gitDirectories: writableExtras,
+    });
     for (const [name, contents] of Object.entries(plan.files)) {
       const path = join(runDirectory, name);
       await mkdir(dirname(path), { recursive: true });

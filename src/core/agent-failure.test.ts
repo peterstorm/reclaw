@@ -70,6 +70,37 @@ describe('classifyAgentDiagnostic', () => {
     expect(classifyAgentDiagnostic('pi', detail).kind).toBe(expected);
   });
 
+  // agy 1.6.1 quota and billing wording, from the binary. Not yet seen live on a depleted quota
+  // window: a missed wording becomes a task failure and does not fall back.
+  it.each([
+    ['You have exhausted your quota on this model.', 'provider-quota-exhausted'],
+    ["You've reached your quota limit.", 'provider-quota-exhausted'],
+    ["You've reached your quota limit. Resets 2027-01-01T00:00:00Z.", 'provider-quota-exhausted'],
+    ['Model quota exhausted', 'provider-quota-exhausted'],
+    ['GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED', 'provider-quota-exhausted'],
+    ['individual quota reached', 'provider-quota-exhausted'],
+    [
+      "your organization's AI spending limit was reached; ask your admin to raise it",
+      'provider-billing',
+    ],
+    [
+      "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+      'provider-billing',
+    ],
+  ] as const)('classifies agy 1.6.1 wording %j as %s', (detail, expected) => {
+    expect(classifyAgentDiagnostic('agy', detail).kind).toBe(expected);
+  });
+
+  it('keeps quota wording ahead of rate-limit and session-invalid wording', () => {
+    for (const detail of [
+      "You've reached your quota limit.",
+      'You have exhausted your quota on this model.',
+    ]) {
+      expect(classifyAgentDiagnostic('agy', detail).kind).toBe('provider-quota-exhausted');
+    }
+    expect(classifyAgentDiagnostic('agy', '429 quota exceeded').kind).toBe('provider-rate-limited');
+  });
+
   it('normalizes, redacts, and bounds untrusted diagnostics', () => {
     const result = classifyAgentDiagnostic(
       'pi',
@@ -140,7 +171,7 @@ describe('parseQuotaExhaustedMessage', () => {
   it('inverts formatAgentFailure for a quota failure', () => {
     fc.assert(
       fc.property(
-        fc.constantFrom('claude', 'pi'),
+        fc.constantFrom('claude', 'pi', 'agy'),
         fc.string({ minLength: 1 }),
         (backend, detail) => {
           const message = formatAgentFailure({ kind: 'provider-quota-exhausted', backend, detail });

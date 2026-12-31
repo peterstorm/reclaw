@@ -15,6 +15,7 @@ import {
 import {
   AGENT_BACKEND_NAMES,
   type AgentBackendName,
+  HOST_INPUT_NAMES,
   type Result,
   type SkillAgent,
   type SkillConfig,
@@ -79,6 +80,8 @@ const SkillConfigSchema = z
       .optional(),
     // Not for web-reader: the skill's commands need the host. See SkillPermissions.
     hostAccess: z.boolean().default(false),
+    // Host data the scheduled handler fetches before the run (see infra/host-inputs.ts).
+    hostInputs: z.array(z.enum(HOST_INPUT_NAMES)).default([]),
     validityWindowMinutes: z.number().int().positive().default(30),
     // Optional with NO default: an absent timeout must fall through to the scheduled handler's
     // SCHEDULED_TIMEOUT_MS default (20 min), not a hard 120s. A schema default here would mask
@@ -128,16 +131,26 @@ function parseSkillAgent(
 
 /** `named` is every target the skill names: its own, if any, and its fallbacks. */
 function parsePermissions(
-  { permissionProfile: profile, files, hostAccess }: z.output<typeof SkillConfigSchema>,
+  { permissionProfile: profile, files, hostAccess, hostInputs }: z.output<typeof SkillConfigSchema>,
   named: readonly SkillAgent[],
 ): Result<SkillPermissions, string> {
   if (profile !== 'web-reader') {
+    const uniqueInputs = [...new Set(hostInputs)];
     return files === undefined
-      ? ok({ permissionProfile: profile, ...(hostAccess ? { hostAccess } : {}) })
+      ? ok({
+          permissionProfile: profile,
+          ...(hostAccess ? { hostAccess } : {}),
+          ...(uniqueInputs.length > 0 ? { hostInputs: uniqueInputs } : {}),
+        })
       : err('files: only a web-reader skill is sandboxed and takes file grants');
   }
   if (hostAccess) {
     return err('hostAccess: a web-reader skill reads what strangers wrote, and stays sandboxed');
+  }
+  if (hostInputs.length > 0) {
+    return err(
+      'hostInputs: a web-reader skill reads what strangers wrote, and takes no host inputs',
+    );
   }
   // Such a target would fail on every run.
   const unsandboxable = named
@@ -172,6 +185,11 @@ function parseSkillBody(
   if (data.hostAccess) {
     return err(
       'a script skill runs in-process, which is on the host already, and takes no hostAccess',
+    );
+  }
+  if (data.hostInputs.length > 0) {
+    return err(
+      'a script skill runs in-process, which is on the host already, and takes no hostInputs',
     );
   }
   if (data.permissionProfile === 'web-reader') {
@@ -314,11 +332,9 @@ function assembleSkillConfig(
   if (!body.ok) {
     return err(`Skill config validation failed in "${filePath}": ${body.error}`);
   }
-  return ok({
+  const shared = {
     ...agent.value,
-    ...permissions.value,
     ...(fallback.value !== undefined ? { fallback: fallback.value } : {}),
-    ...body.value,
     id,
     name: data.name,
     schedule: data.schedule,
@@ -328,6 +344,24 @@ function assembleSkillConfig(
     ...(data.timeout !== undefined ? { timeout: data.timeout } : {}),
     environment: data.environment,
     dependsOn: dependsOnId,
+  };
+  if ('script' in body.value) {
+    // parseSkillBody already rejected web-reader for script skills.
+    if (permissions.value.permissionProfile === 'web-reader') {
+      return err(
+        `Skill config validation failed in "${filePath}": a script skill cannot use web-reader`,
+      );
+    }
+    return ok({
+      ...shared,
+      permissionProfile: permissions.value.permissionProfile,
+      script: body.value.script,
+    } satisfies SkillConfig);
+  }
+  return ok({
+    ...shared,
+    ...permissions.value,
+    promptTemplate: body.value.promptTemplate,
   } satisfies SkillConfig);
 }
 

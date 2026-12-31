@@ -1,6 +1,7 @@
 name: Reclaw Evolve
 schedule: "0 5 * * 1"  # Monday 05:00 — weekly. The prompt mines a 7-day window; a daily cron re-mined each transcript up to 7× and spammed near-identical proposal notes.
 permissionProfile: scheduled
+hostInputs: [evolve-digest]
 # Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
 fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 60
@@ -20,208 +21,73 @@ promptTemplate: |
 
   ## Inputs
 
-  - Transcripts (two backends — check BOTH):
-    - Claude: `~/.claude/projects/-home-peterstorm-dev-claude-plugins-reclaw-workspace/*.jsonl`
-    - Pi: `~/.pi/agent/sessions/--home-peterstorm-dev-claude-plugins-reclaw-workspace--/*.jsonl`
-    - agy: not read. Its transcripts (`~/.gemini/antigravity-cli/brain/`) name neither the workspace
-      nor the system prompt, so a chat cannot be told from a scheduled run or another program's.
+  - Host-collected digest: `{{evolveDigestPath}}` — JSON written on the host before this run.
+    It already scanned the past 7 days of conversational sessions on **all three backends**
+    (Claude, Pi and agy), filtering out scheduled runs, cortex internal calls and non-reclaw
+    workspaces. It extracts every user turn, samples them down to at most 200 turns
+    (session-stratified, deterministic), mines the top 30 correction signals with their
+    immediately preceding assistant turn, and the top 30 collapsed tool-call trigrams with
+    total counts and distinct session counts.
   - Skills: `/home/peterstorm/dev/claude-plugins/reclaw/workspace/skills/`
   - Personality: `/home/peterstorm/dev/claude-plugins/reclaw/workspace/personality.md`
   - Prior proposals: `~/dev/notes/remotevault/reclaw/evolve/`
   - Cortex memory store at `{{cwd}}/.memory/cortex.db`
 
-  ## Transcript format reference
+  ## Digest format
 
-  The two backends use different JSONL schemas:
+  Read `{{evolveDigestPath}}` to inspect the JSON:
 
-  **Claude format:**
-  - User messages: `{"type":"user", "message":{"content":"..."}}`
-  - Assistant messages: `{"type":"assistant", "message":{"content":[{"type":"text","text":"..."},{"type":"tool_use","name":"Bash",...}]}}`
-  - Content is a string for user messages, array of blocks for assistant messages.
-
-  **Pi format:**
-  - User messages: `{"type":"message", "message":{"role":"user", "content":[{"type":"text","text":"..."}]}}`
-  - Assistant messages: `{"type":"message", "message":{"role":"assistant", "content":[{"type":"text","text":"..."},{"type":"toolCall","name":"bash",...}]}}`
-  - Content is always an array of typed blocks. Tool names are lowercase.
-
-  ## Step 1 — Find conversational sessions from the past 7 days
-
-  Transcripts include three kinds of sessions: (a) Telegram user
-  conversations, (b) scheduled skill runs, (c) cortex internal LLM
-  calls (consolidate/prune/extract). Only (a) is useful here.
-
-  Reclaw passes the personality in the SYSTEM prompt (`--append-system-prompt`)
-  on every run, and both backends record it in the transcript: Claude as a
-  `prompt_snapshot` attachment, Pi as the system message's `addendum` section.
-  A scheduled run's system prompt also ends with the line
-  `Reclaw scheduled skill run: <skill-id>`, so a conversation is a session
-  whose system prompt has the personality and NOT that marker. Sessions from
-  before 2026-11-20 carried the personality as a prefix of the first user
-  message instead, so that check stays too.
-
-  Search BOTH transcript directories:
-
-  ```bash
-  CLAUDE_DIR=~/.claude/projects/-home-peterstorm-dev-claude-plugins-reclaw-workspace
-  PI_DIR=~/.pi/agent/sessions/--home-peterstorm-dev-claude-plugins-reclaw-workspace--
-  PERSONA="You are a personal AI assistant"
-  SCHEDULED="Reclaw scheduled skill run:"
-
-  rm -f /tmp/reclaw-evolve-sessions.txt
-  touch /tmp/reclaw-evolve-sessions.txt
-
-  # ─── Claude transcripts ───────────────────────────────────────────
-  if [ -d "$CLAUDE_DIR" ]; then
-    find "$CLAUDE_DIR" -maxdepth 1 -name "*.jsonl" -mtime -7 -type f | while read -r f; do
-      FIRST=$(grep -m1 '"type":"user"' "$f" 2>/dev/null | jq -rc '.message.content // ""' 2>/dev/null)
-      [ -z "$FIRST" ] && continue
-      # Filter out scheduled/cortex sessions
-      case "$FIRST" in
-        *"Classify relationships between memory pairs"*) continue ;;
-        *"You are a memory pruner"*) continue ;;
-        *"Extract memories from this Claude Code session"*) continue ;;
-        *"Time: "*"Step 1"*) continue ;;
-        *"Today is"*"Step 1"*) continue ;;
-      esac
-      # Conversational: personality in the system-prompt snapshot without the
-      # scheduled-run marker, or (legacy) wrapped around the first user message
-      if jq -n -e --arg p "$PERSONA" --arg s "$SCHEDULED" 'any(inputs; .attachment.type? == "prompt_snapshot"
-            and (.attachment.systemPrompt | tostring | contains($p) and (contains($s) | not)))' "$f" >/dev/null 2>&1; then
-        echo "claude:$f"
-      else
-        case "$FIRST" in
-          *"$PERSONA"*"---"*) echo "claude:$f" ;;
-        esac
-      fi
-    done >> /tmp/reclaw-evolve-sessions.txt
-  fi
-
-  # ─── Pi transcripts ──────────────────────────────────────────────
-  if [ -d "$PI_DIR" ]; then
-    find "$PI_DIR" -name "*.jsonl" -mtime -7 -type f | while read -r f; do
-      # Pi uses {"type":"message","message":{"role":"user","content":[...]}}
-      FIRST_LINE=$(grep -m1 '"role":"user"' "$f" 2>/dev/null)
-      [ -z "$FIRST_LINE" ] && continue
-      # Extract text from the content array
-      FIRST=$(echo "$FIRST_LINE" | jq -rc '[.message.content[]? | select(.type=="text") | .text] | join("")' 2>/dev/null)
-      [ -z "$FIRST" ] && continue
-      # Filter out scheduled/cortex sessions (same heuristics)
-      case "$FIRST" in
-        *"Classify relationships between memory pairs"*) continue ;;
-        *"You are a memory pruner"*) continue ;;
-        *"Extract memories from this Claude Code session"*) continue ;;
-        *"Extract memories from this"*"session"*) continue ;;
-        *"Time: "*"Step 1"*) continue ;;
-        *"Today is"*"Step 1"*) continue ;;
-      esac
-      # Conversational: personality in the system message's addendum without
-      # the scheduled-run marker, or (legacy) wrapped around the first user message
-      if jq -n -e --arg p "$PERSONA" --arg s "$SCHEDULED" 'any(inputs; .type == "message" and .message.role? == "system"
-            and ((.message.sections.addendum? // "") | contains($p) and (contains($s) | not)))' "$f" >/dev/null 2>&1; then
-        echo "pi:$f"
-      else
-        case "$FIRST" in
-          *"$PERSONA"*"---"*) echo "pi:$f" ;;
-        esac
-      fi
-    done >> /tmp/reclaw-evolve-sessions.txt
-  fi
-
-  sort /tmp/reclaw-evolve-sessions.txt -o /tmp/reclaw-evolve-sessions.txt
-  wc -l /tmp/reclaw-evolve-sessions.txt
-  ```
-
-  If 0 sessions, emit `ALL_CLEAR` and stop — no signal to mine this week.
-
-  ## Step 2 — Extract user messages from those sessions
-
-  User turns are the user's own words. Only a legacy session's first turn
-  carries the personality prefix and `---` separator; strip those. Collect
-  every user turn across all sessions.
-
-  ```bash
-  while IFS= read -r entry; do
-    backend="${entry%%:*}"
-    f="${entry#*:}"
-
-    if [ "$backend" = "claude" ]; then
-      # Claude: type=user, content is a string
-      jq -rc --arg file "$f" --arg backend "claude" '
-        select(.type=="user" and (.message.content | type == "string"))
-        | {ts: .timestamp, sid: .sessionId, file: $file, backend: $backend, text: .message.content}
-      ' "$f" 2>/dev/null
-    else
-      # Pi: type=message, message.role=user, content is array of blocks
-      jq -rc --arg file "$f" --arg backend "pi" '
-        select(.type=="message" and .message.role=="user")
-        | {ts: .timestamp, sid: .id, file: $file, backend: $backend,
-           text: ([.message.content[]? | select(.type=="text") | .text] | join("\n"))}
-      ' "$f" 2>/dev/null
-    fi
-  done < /tmp/reclaw-evolve-sessions.txt > /tmp/reclaw-evolve-user-turns.jsonl
-
-  wc -l /tmp/reclaw-evolve-user-turns.jsonl
-  ```
-
-  If a session's first turn begins with the personality prefix (a legacy
-  session from before 2026-11-20), keep only what follows the `---\n\n`
-  separator. Every other turn is kept whole.
-
-  ## Step 3 — Mine correction signals
-
-  These are the highest-signal events: the user told the agent it was
-  wrong. Grep the user turns for correction patterns (case-insensitive,
-  word-boundary):
-
-  High-precision directives (match on their own — these are almost always real corrections):
-  - `\bnope\b`
-  - `\bwrong\b`, `\bnot what\b`
-  - `\bredo\b`, `\bagain\b.*\bbut\b`
-  - `\binstead\b`
-  - "you should have", "you should've", "should not have"
-
-  Noisy terms (`no`, `stop`, `don't`, `actually`, `never`) fire constantly in ordinary
-  conversation ("no ev can make those trips?", "actually that reminds me"). Only count these
-  when they co-occur with a second-person/imperative directive in the same turn — i.e. the user
-  is telling *you* to change behavior, not just using the word. Require one of
-  `you|your|should|always|instead|don.?t` nearby.
-
-  ```bash
-  # Pass 1: high-precision terms match anywhere in the turn.
-  # Pass 2: noisy terms only count alongside a directive context word.
-  jq -rc 'select(
-      (.text | test("(?i)\\b(nope|wrong|not what|redo|instead)\\b"))
-      or (.text | test("(?i)you should(?:'"'"'ve| have| not have)"))
-      or ((.text | test("(?i)\\b(no|stop|never)\\b")) and (.text | test("(?i)\\b(you|your|should|always|instead)\\b")))
-    )' \
-    /tmp/reclaw-evolve-user-turns.jsonl > /tmp/reclaw-evolve-corrections.jsonl
-  wc -l /tmp/reclaw-evolve-corrections.jsonl
-  ```
-
-  Cap at 30 highest-signal events. For each correction (it carries `file`, `ts`, and
-  `backend` from Step 2), retrieve the assistant turn immediately preceding it — that's the
-  behavior that triggered the correction. Walk the session file in order and keep the last
-  assistant text seen before the correction's timestamp:
-
-  ```bash
-  # Usage: prior_assistant <backend> <file> <correction_ts>
-  prior_assistant() {
-    local backend="$1" f="$2" ts="$3"
-    if [ "$backend" = "claude" ]; then
-      jq -rc --arg ts "$ts" '
-        select(.type=="assistant" and .timestamp < $ts)
-        | [.message.content[]? | select(.type=="text") | .text] | join(" ")
-      ' "$f" 2>/dev/null | grep -v '^$' | tail -1
-    else
-      jq -rc --arg ts "$ts" '
-        select(.type=="message" and .message.role=="assistant" and .timestamp < $ts)
-        | [.message.content[]? | select(.type=="text") | .text] | join(" ")
-      ' "$f" 2>/dev/null | grep -v '^$' | tail -1
-    fi
+  ```json
+  {
+    "generatedAt": "2026-12-30T05:00:00.000Z",
+    "windowDays": 7,
+    "byBackend": { "claude": 12, "pi": 4, "agy": 3 },
+    "sessionCount": 19,
+    "userTurnCount": 140,
+    "sampledUserTurnCount": 140,
+    "corrections": [
+      {
+        "ts": "...",
+        "sid": "...",
+        "file": "...",
+        "backend": "claude",
+        "userText": "...",
+        "priorAssistantText": "..."
+      }
+    ],
+    "trigrams": [
+      { "sequence": "bash read edit", "count": 9, "sessionCount": 5 }
+    ],
+    "scanWarnings": []
   }
-  # Example:
-  # prior_assistant "$backend" "$f" "$correction_ts"
   ```
+
+  ## Step 1 — Read the digest
+
+  Read the JSON file at `{{evolveDigestPath}}`. It is the complete result of the host's
+  transcript scan — do not re-scan `~/.claude`, `~/.pi` or `~/.gemini` yourself.
+
+  Note the `byBackend` counts and `scanWarnings` so you know which backends contributed.
+  - If `sessionCount === 0` AND `scanWarnings.length === 0`, respond with exactly ALL_CLEAR — no
+    backticks, no formatting, nothing else — and stop; no signal to mine this week.
+  - If `sessionCount === 0` AND `scanWarnings.length > 0`, do NOT emit ALL_CLEAR and do NOT write
+    a vault note: send a short warning message listing the `scanWarnings` so broken transcript
+    collection is never silenced as an idle week, and stop.
+  - If `scanWarnings.length > 0` alongside real sessions, note the warnings in the proposal note
+    (or in a short warning message if no proposals survive Step 5).
+
+  ## Step 2 — Review the user turns
+
+  The digest already extracted every user turn across all conversational sessions and sampled
+  them down to at most 200 turns, stratified by session (`userTurnCount`,
+  `sampledUserTurnCount`). Use those counts to judge how much of the week was sampled; the
+  correction signals in Step 3 come from those sampled turns.
+
+  ## Step 3 — Review correction signals
+
+  `corrections` contains up to 30 highest-signal events: user turns that corrected the agent,
+  each paired with the assistant text immediately before it (`priorAssistantText`). Use
+  `userText`, `priorAssistantText`, `sid`, `backend` and `ts` as evidence.
 
   For ranking, prefer corrections that:
   - Contain a directive ("instead do X", "always Y") — actionable
@@ -231,40 +97,16 @@ promptTemplate: |
   Drop corrections that are just conversational ("no, the green one" in
   an unrelated context).
 
-  ## Step 4 — Mine repeated tool sequences
+  If `corrections.length === 0`, there is no correction signal this week.
 
-  Look for sequences of tool calls (3+) that recur across sessions and
-  are not already encoded as a skill. These are candidate new skills.
+  ## Step 4 — Review repeated tool sequences
 
-  ```bash
-  # Extract tool names from assistant messages, handling both backends
-  while IFS= read -r entry; do
-    backend="${entry%%:*}"
-    f="${entry#*:}"
-
-    if [ "$backend" = "claude" ]; then
-      # Claude: type=assistant, content[].type=tool_use, .name (capitalized)
-      jq -rc 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | .name' "$f" 2>/dev/null
-    else
-      # Pi: type=message, role=assistant, content[].type=toolCall, .name (lowercase)
-      jq -rc 'select(.type=="message" and .message.role=="assistant") | .message.content[]? | select(.type=="toolCall") | .name' "$f" 2>/dev/null
-    fi
-  done < /tmp/reclaw-evolve-sessions.txt | \
-    tr '[:upper:]' '[:lower:]' | \
-    awk '$0 != last {print} {last=$0}' | \
-    awk 'NR>2 {print prev2, prev1, $0} {prev2=prev1; prev1=$0}' | \
-    sort | uniq -c | sort -rn | head -30 > /tmp/reclaw-evolve-trigrams.txt
-  ```
-
-  The first `awk` collapses runs of the same tool (e.g. `bash bash bash` → `bash`) before
-  forming trigrams — otherwise the top results degenerate into `bash bash bash` noise and hide
-  the real cross-tool workflows.
-
-  A trigram appearing ≥3 times across distinct sessions is a candidate.
-  Discard trigrams already covered by an existing skill (read
-  `skills/*.yaml` and check whether the tool sequence matches the skill's
-  workflow). What remains is "things the user keeps doing manually
-  that could become a one-shot skill".
+  `trigrams` contains up to 30 collapsed tool-call trigrams across all three backends, each
+  with `sequence`, total `count`, and distinct `sessionCount` (runs of the same tool were
+  collapsed before forming trigrams). A trigram appearing at least 3 times across distinct
+  sessions is a candidate. Discard trigrams already covered by an existing skill (read
+  `skills/*.yaml` and check whether the tool sequence matches the skill's workflow). What
+  remains is "things the user keeps doing manually that could become a one-shot skill".
 
   ## Step 5 — Cross-reference prior proposals
 
@@ -280,11 +122,15 @@ promptTemplate: |
 
   ## Step 5.5 — Bail out if nothing survived (do this BEFORE writing anything)
 
-  Count the proposals that survived Step 5. **If zero survived**, respond with exactly
-  ALL_CLEAR — no backticks, no formatting, nothing else — and stop here. Do NOT write a
-  proposal note, do NOT create/append the MOC, do NOT `/remember`, do NOT send a Telegram
-  message. An empty week must leave zero side effects; writing a `status: all-clear` note is a
-  bug, not a record. Only proceed to Step 6 when there is at least one real proposal.
+  If `scanWarnings.length === 0` AND (`sessionCount === 0`, or `corrections.length === 0 &&
+  trigrams.length === 0`, or zero proposals survived Step 5), respond with exactly ALL_CLEAR — no
+  backticks, no formatting, nothing else — and stop here. Do NOT write a proposal note, do NOT
+  create/append the MOC, do NOT `/remember`, do NOT send a Telegram message. An empty healthy week
+  must leave zero side effects; writing a `status: all-clear` note is a bug, not a record.
+  If `scanWarnings.length > 0` and zero proposals survived (or no signals were mined), do NOT emit
+  ALL_CLEAR and do NOT write a vault note or `/remember` — instead reply with a brief warning
+  listing the `scanWarnings` so the operator sees the scan failure.
+  Only proceed to Step 6 when there is at least one real proposal.
 
   ## Step 6 — Write the proposal note
 
@@ -433,10 +279,11 @@ promptTemplate: |
     are proposals on paper.
   - NEVER `/forget` a cortex memory. Suggest forgets in the proposal
     only.
-  - If `find` returns 0 conversational sessions (no Telegram traffic
-    that week), `ALL_CLEAR`.
-  - If correction-grep finds 0 hits AND tool-sequence mining finds 0
-    new candidates, `ALL_CLEAR`.
-  - Cap total runtime: if Step 3 user-turn extraction exceeds 200
-    turns, sample down to 200 by session-stratified random pick before
-    grep. Don't blow timeout.
+  - If the digest reports `sessionCount === 0` AND `scanWarnings.length === 0` (no conversational
+    traffic that week and no scan errors), respond with bare ALL_CLEAR (no backticks or formatting).
+  - If `corrections.length === 0` AND `trigrams.length === 0` AND `scanWarnings.length === 0`,
+    respond with bare ALL_CLEAR (no backticks or formatting).
+  - Never suppress a non-empty `scanWarnings` list with ALL_CLEAR.
+  - Cap total runtime: the digest already samples user turns down to 200
+    (`sampledUserTurnCount`) and caps corrections and trigrams at 30 each.
+    Work from the digest instead of re-mining raw transcripts, and don't blow timeout.

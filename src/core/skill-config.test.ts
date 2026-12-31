@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { parseSkillConfig, parseSkillDirectory } from './skill-config.js';
 
@@ -548,6 +549,80 @@ describe('hostAccess', () => {
       'a value that is not a boolean',
       [PROMPT, 'permissionProfile: scheduled', 'hostAccess: sometimes'],
       'hostAccess',
+    ],
+  ])('is refused for %s', (_, lines, reason) => {
+    expect(parse(...lines)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+  });
+});
+
+describe('hostInputs', () => {
+  const parse = (...lines: string[]) =>
+    parseSkillConfig(['name: Watchdog', ...lines].join('\n'), 'watchdog.yaml');
+  const PROMPT = 'promptTemplate: Check the host';
+
+  it.each(['scheduled', 'chat'])('is carried by a %s skill that sets it', (profile) => {
+    expect(
+      parse(
+        PROMPT,
+        `permissionProfile: ${profile}`,
+        'hostInputs: [merge-desk-list, evolve-digest]',
+      ),
+    ).toMatchObject({
+      ok: true,
+      value: { hostInputs: ['merge-desk-list', 'evolve-digest'] },
+    });
+  });
+
+  it('deduplicates host inputs while preserving order', () => {
+    expect(
+      parse(
+        PROMPT,
+        'permissionProfile: scheduled',
+        'hostInputs: [evolve-digest, merge-desk-list, evolve-digest]',
+      ),
+    ).toMatchObject({ ok: true, value: { hostInputs: ['evolve-digest', 'merge-desk-list'] } });
+  });
+
+  it('keeps the first occurrence of each declared input, in order, for any list', () => {
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom('merge-desk-list', 'evolve-digest')), (declared) => {
+        const yaml = [
+          'name: Watchdog',
+          'promptTemplate: Check the host',
+          'permissionProfile: scheduled',
+          `hostInputs: [${declared.join(', ')}]`,
+        ].join('\n');
+        const skill = parseSkillConfig(yaml, 'watchdog.yaml');
+        const expected = [...new Set(declared)];
+        if (expected.length === 0) {
+          expect(skill.ok && !('hostInputs' in skill.value)).toBe(true);
+        } else {
+          expect(skill).toMatchObject({ ok: true, value: { hostInputs: expected } });
+        }
+      }),
+    );
+  });
+
+  it.each([[[]], [['hostInputs: []']]])('is absent unless it is set: %j', (lines) => {
+    const skill = parse(PROMPT, 'permissionProfile: scheduled', ...lines);
+    expect(skill.ok && !('hostInputs' in skill.value)).toBe(true);
+  });
+
+  it.each([
+    [
+      'a web-reader, which reads what strangers wrote',
+      [PROMPT, 'permissionProfile: web-reader', 'hostInputs: [merge-desk-list]'],
+      'hostInputs: a web-reader skill reads what strangers wrote, and takes no host inputs',
+    ],
+    [
+      'a script, which is on the host already',
+      ['script: job.ts', 'permissionProfile: scheduled', 'hostInputs: [merge-desk-list]'],
+      'a script skill runs in-process, which is on the host already, and takes no hostInputs',
+    ],
+    [
+      'an unknown host input',
+      [PROMPT, 'permissionProfile: scheduled', 'hostInputs: [shell]'],
+      'hostInputs',
     ],
   ])('is refused for %s', (_, lines, reason) => {
     expect(parse(...lines)).toMatchObject({ ok: false, error: expect.stringContaining(reason) });

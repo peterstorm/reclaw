@@ -25,6 +25,10 @@ export type AgentSessionId = string & { readonly __brand: 'AgentSessionId' };
 export const AGENT_BACKEND_NAMES = ['claude', 'pi', 'agy'] as const;
 export type AgentBackendName = (typeof AGENT_BACKEND_NAMES)[number];
 
+/** Every host-collected input a skill can ask for before its run. */
+export const HOST_INPUT_NAMES = ['merge-desk-list', 'evolve-digest'] as const;
+export type HostInputName = (typeof HOST_INPUT_NAMES)[number];
+
 /** Monotonic epoch for one Telegram chat's selected conversation lineage. */
 export type ConversationGeneration = number & { readonly __brand: 'ConversationGeneration' };
 /** Monotonic session-commit revision within one generation. */
@@ -675,31 +679,35 @@ export type SkillPermissions =
        * command sandbox of its own (agy) leaves it off; the others have none.
        */
       readonly hostAccess?: true;
+      /** Host-collected data fetched before the run, interpolated as typed prompt variables. */
+      readonly hostInputs?: readonly HostInputName[];
     }
   | { readonly permissionProfile: 'web-reader'; readonly files: readonly FileGrant[] };
 
 /** Parsed from a YAML file in workspace/skills/. */
-export type SkillConfig = SkillAgent &
-  SkillPermissions & {
-    /**
-     * Where to rerun, in order, when the primary target cannot serve (quota, rate limit,
-     * unreachable, model refused). Never an explicit primary itself — the parser rejects that.
-     */
-    readonly fallback?: FallbackChain;
-    readonly id: SkillId;
-    readonly name: string;
-    readonly schedule: string | null; // cron expression, null = on-demand only
-    readonly validityWindowMinutes: number;
-    readonly timeout?: number; // seconds; omit to inherit SCHEDULED_TIMEOUT_MS (20 min default)
-    /** Service environment values explicitly granted to this trusted scheduled skill. */
-    readonly environment: readonly SkillEnvironmentVariable[];
-    readonly dependsOn: SkillId | null; // skill that must complete before this one runs
-    /**
-     * The body: a `promptTemplate` for an agent-subprocess run, or a `script` —
-     * the file name of an in-process TypeScript module in the skills directory.
-     * Exactly one is present (enforced by the parser); narrow with `'script' in skill`.
-     */
-  } & ({ readonly promptTemplate: string } | { readonly script: string });
+export type SkillConfig = SkillAgent & {
+  /**
+   * Where to rerun, in order, when the primary target cannot serve (quota, rate limit,
+   * unreachable, model refused). Never an explicit primary itself — the parser rejects that.
+   */
+  readonly fallback?: FallbackChain;
+  readonly id: SkillId;
+  readonly name: string;
+  readonly schedule: string | null; // cron expression, null = on-demand only
+  readonly validityWindowMinutes: number;
+  readonly timeout?: number; // seconds; omit to inherit SCHEDULED_TIMEOUT_MS (20 min default)
+  /** Service environment values explicitly granted to this trusted scheduled skill. */
+  readonly environment: readonly SkillEnvironmentVariable[];
+  readonly dependsOn: SkillId | null; // skill that must complete before this one runs
+  /**
+   * The body: a `promptTemplate` for an agent-subprocess run, or a `script` —
+   * the file name of an in-process TypeScript module in the skills directory.
+   * Exactly one is present (enforced by the parser); narrow with `'script' in skill`.
+   */
+} & (
+    | (SkillPermissions & { readonly promptTemplate: string })
+    | { readonly permissionProfile: 'chat' | 'scheduled'; readonly script: string }
+  );
 
 // ─── Skill Registry ────────────────────────────────────────────────────────────
 

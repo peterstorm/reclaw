@@ -236,6 +236,8 @@ async function withLaunch(
       prompt,
       skillDirectories,
       hostAccess,
+      sessionKind: options.sessionKind ?? 'chat',
+      cortexAgyHookScript: options.cortexAgyHookScript ?? null,
     });
   } catch (e) {
     return failed(preparationFailure(backend.name, e));

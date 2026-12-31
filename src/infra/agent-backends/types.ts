@@ -37,6 +37,9 @@ export type SpawnFn = (
 
 // ─── Agent Options & Result ───────────────────────────────────────────────────
 
+/** Whether a run is an interactive chat turn or a scheduled/background job. */
+export type AgentSessionKind = 'chat' | 'scheduled';
+
 export type AgentOptions = {
   readonly prompt: string;
   readonly cwd: string;
@@ -55,6 +58,10 @@ export type AgentOptions = {
   /** Skills for a CLI that finds none itself (a FileBackend); the others ignore it. */
   readonly skillDirectories?: readonly string[];
   readonly backend?: AgentBackendName;
+  /** Chat when omitted; scheduled runs get their own agy agent name. */
+  readonly sessionKind?: AgentSessionKind;
+  /** Resolved host path to cortex's `hooks/scripts/agy-hook.sh`; omit when unavailable. */
+  readonly cortexAgyHookScript?: string;
   /**
    * Where the run's process tree lives and how it is killed. Defaults to
    * `none` (signal the agent process only). Production sets `systemd-scope`,
@@ -180,6 +187,13 @@ export type LaunchOptions = BuildArgsOptions &
     skillDirectories: readonly string[];
     /** Run commands on the host, not in the CLI's own sandbox. */
     hostAccess: boolean;
+    /** Resolved workspace path (lexical). */
+    cwd: string;
+    /** Additional canonical workspace paths (e.g. realpath when cwd traverses a symlink) plus enclosing git dirs. */
+    gitDirectories: readonly string[];
+    sessionKind: AgentSessionKind;
+    /** Resolved host path to cortex's agy hook, or null when unavailable. */
+    cortexAgyHookScript: string | null;
   }>;
 
 export type LaunchPlan = Readonly<{

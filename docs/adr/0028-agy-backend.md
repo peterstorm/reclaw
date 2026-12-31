@@ -40,6 +40,33 @@ assumptions. What follows was measured on agy 1.6.1.
 - **`web-reader` skills do not run on agy.** Reclaw's sandbox (ADR 0017) forbids the nested user namespace agy's needs.
   A skill that names agy, as its backend or a fallback, does not load. One that follows `AGENT_BACKEND` fails there as
   `configuration`, which sends it to its next fallback. `core/agent-sandbox.ts` says which backends can, for both.
+- **The workspace and its git directories are writable inside agy's sandbox.** agy's `write_file(*)` opens
+  non-workspace paths only, so the settings file also carries explicit `write_file(<cwd>)` and
+  `write_file(<gitDir>)` rules for the workspace and its .git directory (including a linked worktree's gitdir and its
+  shared repository). The run directory (`--add-dir`) is deliberately left out: it holds the run's plan files and stays
+  read-only (#57).
+- **Cortex reaches agy through a `PreInvocation` hook.** When the run holds `recall` and
+  `resolveCortexAgyHookScript()` finds cortex's agy hook script, the launch plan writes `hooks.json` into
+  the run's private plugin directory and names it in the agent file's `hooks:` frontmatter. The hook runs
+  `bash <script> pre-invocation`, wiring Cortex live recall and surface injection into the agy run. When the script is
+  absent, the static .claude/cortex-memory.local.md context (`CORTEX_MEMORY_CONTEXT_PATH`) remains as the fallback; the
+  static file is not included alongside the hook (#59).
+- **Chat and scheduled runs have separate agy agents.** `AgentOptions.sessionKind` (`chat` by default, `scheduled` for
+  scheduled skills, research and memory-summary runs) selects `--agent reclaw` or `--agent reclaw-scheduled`, each
+  with its own plugin directory, plugin name and agent file. In `conversation_summaries.db`, `agent_name` then
+  separates interactive conversations from scheduled work, so transcript consumers can tell them apart (#59).
+- **Host-collected skill inputs replace letting a sandboxed run read the host.** `SkillConfig` may declare
+  `hostInputs` from the closed `HostInputName` set (`merge-desk-list`, `evolve-digest`); a web-reader or script skill
+  cannot. Before building a scheduled skill's prompt, the scheduled handler resolves them on the host through
+  `createHostInputResolver()` and interpolates the typed values (`{{mergeDeskList}}`, `{{evolveDigestPath}}`) as
+  prompt variables. `morning-briefing` declares `merge-desk-list` (`execFile('merge-desk', ['list'])`) instead of
+  asking for `hostAccess`; `reclaw-evolve` declares `evolve-digest`, which scans the past seven days of conversational
+  transcripts on Claude, Pi and agy (filtering out scheduled runs, cortex calls and non-reclaw workspaces), builds the
+  digest in the pure core and writes it atomically to `~/.cache/reclaw/reclaw-evolve/digest.json` (mode 0600). Neither
+  skill requests `hostAccess` or reads the host's masked directories from inside the sandbox (#58, #59).
+- **`cortex-usefulness` is an in-process script skill over Claude, Pi and agy transcripts.**
+  `workspace/skills/cortex-usefulness.ts` reads all three backends directly with `listAgyConversations`, with no shell
+  prompt and no `hostAccess` (#58, #59).
 - **The reply is the last message,** put together from the stream. A run without one has failed, whatever agy calls it, and
   the backend names the kind. A refused tool is `configuration`: the same run is refused again here, and another backend
   can serve it. Output that stops before the result, or a run that ends at a tool call, is `protocol`. A run that answered
@@ -49,7 +76,8 @@ assumptions. What follows was measured on agy 1.6.1.
 - **The model is service-wide** (`RECLAW_AGY_MODEL`), as Pi's is. An agy id includes the effort.
 - **A run that may delegate brings its helper.** agy has no subagent of its own, and calls only those the main agent's file
   names. The helper has the same tools and sandbox, and cannot delegate further.
-- **The agent is given what agy does not read:** the workspace's `CLAUDE.md` and the memories cortex keeps ready.
+- **The agent is given what agy does not read:** the workspace's `CLAUDE.md` and, when no Cortex hook is active, the
+  memories cortex keeps ready.
 - **The backend names are one list,** `AGENT_BACKEND_NAMES`, which config, skills, sessions and jobs parse against.
 
 ## Consequences
@@ -66,6 +94,14 @@ assumptions. What follows was measured on agy 1.6.1.
 - `--no-server` is required: a shared agy server would run the commands outside the run's scope (ADR 0013).
 - `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is in the binary and not in the docs. If a later agy drops it, runs fail as
   `provider-authentication` and fall back, and `credential-health` reports the login.
-- **Not seen live: a spent quota.** Its wordings in `DIAGNOSTIC_RULES` come from the binary. A wording that is missing there
-  makes the run a task failure, which does not fall back.
-- `reclaw-evolve` and `cortex-usefulness` do not read agy's transcripts. Cortex does learn from them.
+- **Quota and billing errors are classified from the 1.6.1 binary.** `DIAGNOSTIC_RULES` covers the agy 1.6.1 quota
+  and billing error strings found in the binary (`quota limit`, `quota exhausted`, `exhausted your quota`,
+  `spending limit`, `prepaid balance is insufficient`, alongside the earlier terms). Live verification against an
+  actual depleted quota window remains pending (#61): a wording that is still missing makes the run a task failure,
+  which does not fall back.
+- When cortex's agy hook script is absent, `recall`-holding agy runs still receive the static
+  .claude/cortex-memory.local.md (`CORTEX_MEMORY_CONTEXT_PATH`), but live recall and surface injection do not run in
+  that mode.
+- `cortex-usefulness` (in-process script) and `reclaw-evolve` (via the host `evolve-digest`) both read agy transcripts;
+  Cortex extraction does too. The evolver sees only `reclaw` chat conversations; the usefulness scanner includes
+  `reclaw-scheduled` too.

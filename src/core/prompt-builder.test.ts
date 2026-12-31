@@ -99,6 +99,36 @@ describe('buildPrompt', () => {
     const result = buildPrompt('db at {{cwd}}/.memory/cortex.db', baseContext);
     expect(result).toBe('db at {{cwd}}/.memory/cortex.db');
   });
+
+  it('interpolates {{mergeDeskList}} when provided', () => {
+    const result = buildPrompt('Pull requests:\n{{mergeDeskList}}', {
+      ...baseContext,
+      mergeDeskList: 'loom#463 (7d, not marked as ready)',
+    });
+    expect(result).toBe('Pull requests:\nloom#463 (7d, not marked as ready)');
+  });
+
+  it('interpolates {{evolveDigestPath}} when provided', () => {
+    const result = buildPrompt('Read {{evolveDigestPath}}.', {
+      ...baseContext,
+      evolveDigestPath: '/home/u/.cache/reclaw/reclaw-evolve/digest.json',
+    });
+    expect(result).toBe('Read /home/u/.cache/reclaw/reclaw-evolve/digest.json.');
+  });
+
+  it('leaves host-input variables untouched when absent', () => {
+    expect(buildPrompt('{{mergeDeskList}} {{evolveDigestPath}}', baseContext)).toBe(
+      '{{mergeDeskList}} {{evolveDigestPath}}',
+    );
+  });
+
+  it('does not let a host-input value interpolate more variables', () => {
+    const result = buildPrompt('{{mergeDeskList}} on {{date}}', {
+      ...baseContext,
+      mergeDeskList: 'loom#1 title with {{date}}',
+    });
+    expect(result).toBe('loom#1 title with {{date}} on 2026-02-26');
+  });
 });
 
 // ─── personalityInstructions ─────────────────────────────────────────────────

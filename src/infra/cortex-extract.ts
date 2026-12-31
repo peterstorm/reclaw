@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord } from '../core/is-record.js';
+import { isMissingPath } from './transcript-store.js';
 
 // ─── Pure functions ──────────────────────────────────────────────────────────
 
@@ -56,10 +57,6 @@ export function matchPiTranscriptFilename(
   return { kind: 'ambiguous', filenames: matches };
 }
 
-function isMissingPath(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
-}
-
 /**
  * agy's own record of a conversation. Cortex reads any JSONL whose lines carry a `content`
  * string, which these do.
@@ -103,6 +100,7 @@ export function resolveTranscriptPath(sessionId: string, cwd: string): string | 
 // ─── Script resolution ───────────────────────────────────────────────────────
 
 const EXTRACT_SCRIPT = ['hooks', 'scripts', 'extract-and-generate.sh'] as const;
+const AGY_HOOK_SCRIPT = ['hooks', 'scripts', 'agy-hook.sh'] as const;
 
 /**
  * Pure: the checkout directory of a directory-source marketplace, or null when
@@ -137,6 +135,7 @@ function readJson(path: string): unknown {
   try {
     return JSON.parse(readFileSync(path, 'utf-8'));
   } catch {
+    // unread-failure: an unreadable metadata file is treated as absent.
     return null;
   }
 }
@@ -172,8 +171,24 @@ function resolveLiveCortexRoot(home: string): string | null {
   try {
     return realpathSync(join(dir, source));
   } catch {
+    // unread-failure: a missing live checkout falls back to the cached copy.
     return null;
   }
+}
+
+/**
+ * Resolve a cortex hook script under its live checkout first, then Claude's
+ * frozen cache copy (used when the live checkout is absent or lacks the script).
+ * Returns null if neither root has the script.
+ */
+function resolveCortexScript(segments: readonly string[], home: string): string | null {
+  const roots = [resolveLiveCortexRoot(home), resolveCachedCortexRoot(home)];
+  for (const root of roots) {
+    if (root === null) continue;
+    const scriptPath = join(root, ...segments);
+    if (existsSync(scriptPath)) return scriptPath;
+  }
+  return null;
 }
 
 /**
@@ -183,13 +198,15 @@ function resolveLiveCortexRoot(home: string): string | null {
  * when the live checkout is unavailable. Returns null if neither has the script.
  */
 export function resolveCortexExtractScript(home: string = homedir()): string | null {
-  const roots = [resolveLiveCortexRoot(home), resolveCachedCortexRoot(home)];
-  for (const root of roots) {
-    if (root === null) continue;
-    const scriptPath = join(root, ...EXTRACT_SCRIPT);
-    if (existsSync(scriptPath)) return scriptPath;
-  }
-  return null;
+  return resolveCortexScript(EXTRACT_SCRIPT, home);
+}
+
+/**
+ * Resolve the cortex agy pre-invocation hook script path with the same
+ * live-checkout preference as the extraction script.
+ */
+export function resolveCortexAgyHookScript(home: string = homedir()): string | null {
+  return resolveCortexScript(AGY_HOOK_SCRIPT, home);
 }
 
 // ─── Awaitable extraction (imperative shell) ─────────────────────────────────
@@ -227,7 +244,9 @@ export function createCortexExtractor(
     proc.stdin.end();
 
     // Drain both pipes concurrently with exit to prevent pipe-buffer deadlock.
+    // unread-failure: a failed stdout drain is not the failure; the exit code is.
     const stdoutPromise = new Response(proc.stdout).text().catch(() => '');
+    // unread-failure: a failed stderr drain leaves the exit code as the failure.
     const stderrPromise = new Response(proc.stderr).text().catch(() => '');
     const exitCode = await proc.exited;
     await stdoutPromise;

@@ -10,6 +10,7 @@ vi.mock('node:fs/promises', () => ({
 import fs from 'node:fs/promises';
 import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
 import { parseFileGrants } from '../core/file-grants.js';
+import type { HostInputResolver } from '../core/host-inputs.js';
 import type { ClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import type { ScheduledJob, ScheduledOutcome, SkillConfig, SkillRegistry } from '../core/types.js';
@@ -334,6 +335,83 @@ describe('handleScheduledJob', () => {
     ]);
   });
 
+  it('resolves and interpolates host-collected inputs for skills that declare them', async () => {
+    const resolveHostInputs = vi.fn<HostInputResolver>().mockResolvedValue({
+      mergeDeskList: 'loom#463 (7d, not marked as ready)',
+      evolveDigestPath: '/home/u/.cache/reclaw/reclaw-evolve/digest.json',
+    });
+    const skill = makeSkillConfig({
+      hostInputs: ['merge-desk-list', 'evolve-digest'],
+      promptTemplate: 'Left alone:\n{{mergeDeskList}}\nDigest: {{evolveDigestPath}}',
+    });
+    const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
+
+    await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry([skill]),
+      config: makeConfig({ workspacePath: '/my/workspace' }),
+      resolveHostInputs,
+    });
+
+    expect(resolveHostInputs).toHaveBeenCalledOnce();
+    expect(resolveHostInputs).toHaveBeenCalledWith(['merge-desk-list', 'evolve-digest'], {
+      workspacePath: '/my/workspace',
+      now: expect.any(Date),
+    });
+    expect(runAgent.mock.calls[0]?.[0].prompt).toBe(
+      'Left alone:\nloom#463 (7d, not marked as ready)\nDigest: /home/u/.cache/reclaw/reclaw-evolve/digest.json',
+    );
+  });
+
+  it('does not resolve host inputs when the skill declares none or an empty list', async () => {
+    for (const hostInputs of [undefined, [] as const] as const) {
+      const resolveHostInputs = vi.fn<HostInputResolver>().mockResolvedValue({});
+      const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
+      const skill = makeSkillConfig({
+        ...(hostInputs !== undefined ? { hostInputs } : {}),
+        promptTemplate: '{{mergeDeskList}}',
+      });
+
+      await handleScheduledJob(makeScheduledJob(), {
+        runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+        telegram: makeTelegram(),
+        skillRegistry: makeRegistry([skill]),
+        config: makeConfig(),
+        resolveHostInputs,
+      });
+
+      expect(resolveHostInputs).not.toHaveBeenCalled();
+      expect(runAgent.mock.calls[0]?.[0].prompt).toBe('{{mergeDeskList}}');
+    }
+  });
+
+  it('fails loudly when a skill declares hostInputs but no resolver is wired', async () => {
+    const skill = makeSkillConfig({
+      hostInputs: ['merge-desk-list'],
+      promptTemplate: 'Left alone: {{mergeDeskList}}',
+    });
+    const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
+
+    const outcome = await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry([skill]),
+      config: makeConfig(),
+      completionMode: 'durable',
+    });
+
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(outcome).toEqual({
+      kind: 'failed',
+      cause: {
+        kind: 'orchestration',
+        message:
+          'skill "morning-briefing" requires hostInputs (merge-desk-list) but no host-input resolver is configured',
+      },
+    });
+  });
+
   it('interpolates date and dayOfWeek into the prompt, and sends the personality as the system prompt', async () => {
     // Cortex recall ranks the prompt: a personality in it would steer every
     // scheduled run's recall toward memories about the personality.
@@ -540,6 +618,27 @@ describe('handleScheduledJob', () => {
     for (const r of results) fn.mockResolvedValueOnce(r);
     return fn;
   };
+
+  it('marks every scheduled run as a scheduled session, primary and fallback', async () => {
+    const runAgent = twoRuns(QUOTA, {
+      ok: true,
+      output: 'Done',
+      sessionId: 'pi-sess',
+      durationMs: 1,
+    });
+
+    await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry([sonnetWithPiFallback]),
+      config: makeConfig(),
+    });
+
+    expect(runAgent.mock.calls.map(([options]) => options.sessionKind)).toEqual([
+      'scheduled',
+      'scheduled',
+    ]);
+  });
 
   it('reruns on the fallback when Claude is out of usage, announces it, and records pi for replies', async () => {
     const runAgent = twoRuns(QUOTA, {
@@ -1242,12 +1341,24 @@ describe('handleScheduledJob', () => {
 
   // ─── Script skills (in-process, no agent) ────────────────────────────
 
-  const makeScriptSkillConfig = (overrides: Partial<SkillConfig> = {}): SkillConfig =>
-    makeSkillConfig({
-      promptTemplate: undefined,
-      script: 'watcher.ts',
-      ...overrides,
-    });
+  const makeScriptSkillConfig = (
+    overrides: Partial<{
+      readonly id: SkillConfig['id'];
+      readonly environment: SkillConfig['environment'];
+      readonly script: string;
+    }> = {},
+  ): SkillConfig => ({
+    id: makeSkillId('morning-briefing'),
+    name: 'Morning Briefing',
+    schedule: '0 7 * * *',
+    permissionProfile: 'scheduled',
+    script: 'watcher.ts',
+    validityWindowMinutes: 60,
+    timeout: 300,
+    environment: [],
+    dependsOn: null,
+    ...overrides,
+  });
 
   it('runs a script skill in-process: no agent, no session, durable outcome', async () => {
     const job = makeScheduledJob();
