@@ -1,7 +1,7 @@
 // ─── The grocery watchlist (functional core) ──────────────────────────────────
 //
-// Which products the user follows, in which shops, and what a week of food may cost: a note in the
-// private vault. What a household eats is private, so the note is the only place that names it.
+// Which products the user follows, in which shops, and what a week of food may cost and how many
+// purchases it may take: a note in the private vault. What a household eats is private, so the note is the only place that names it.
 
 import { match } from 'ts-pattern';
 import { ALL_STORES, type ReceiptLine, STORES, type Store } from './groceries.js';
@@ -26,12 +26,17 @@ export type FollowedProduct = {
   readonly boughtAs: readonly ReceiptName[];
 };
 
-export type Watchlist = {
+/** What the user wants a week to stay within. Null: the user has set none. */
+export type WeeklyGoals = {
+  readonly weeklyBudget: number | null;
+  /** Purchases in shops: each one is a chance to buy more than was needed. */
+  readonly weeklyPurchases: number | null;
+};
+
+export type Watchlist = WeeklyGoals & {
   readonly shops: readonly Shop[];
   readonly products: readonly FollowedProduct[];
   readonly notFollowed: readonly ReceiptName[];
-  /** Null: the user has set none. */
-  readonly weeklyBudget: number | null;
 };
 
 const SECTIONS = {
@@ -39,6 +44,7 @@ const SECTIONS = {
   products: 'Products',
   notFollowed: 'Not followed',
   budget: 'Weekly food budget',
+  purchases: 'Weekly purchases in shops',
 } as const;
 type Section = keyof typeof SECTIONS;
 
@@ -113,6 +119,12 @@ const parseBudget = (item: string): number | null => {
   return kroner > 0 ? kroner * 100 : null;
 };
 
+/** `4` or `4 purchases`. */
+const parsePurchases = (item: string): number | null => {
+  const count = Number(/^(\d{1,2})(?:\s+purchases?)?$/i.exec(item)?.[1] ?? 0);
+  return count > 0 ? count : null;
+};
+
 const receiptKey = ({ store, name }: ReceiptName): string => `${store}|${name}`;
 
 /**
@@ -127,6 +139,7 @@ export const parseWatchlist = (markdown: string): Result<Watchlist, WatchlistErr
   /** Who has a receipt name or a price number: one purchase must not count for two products. */
   const taken = new Map<string, string>();
   let weeklyBudget: number | null = null;
+  let weeklyPurchases: number | null = null;
   let section: Section | null = null;
 
   const take = (key: string, by: string, line: number): boolean => {
@@ -169,6 +182,12 @@ export const parseWatchlist = (markdown: string): Result<Watchlist, WatchlistErr
         else if (weeklyBudget !== null) expected(line, 'one amount only');
         else weeklyBudget = budget;
       })
+      .with('purchases', () => {
+        const purchases = parsePurchases(item);
+        if (purchases === null) expected(line, 'a number such as "- 4"');
+        else if (weeklyPurchases !== null) expected(line, 'one number only');
+        else weeklyPurchases = purchases;
+      })
       .exhaustive();
 
   for (const [index, text] of markdown.split(/\r?\n/).entries()) {
@@ -200,6 +219,7 @@ export const parseWatchlist = (markdown: string): Result<Watchlist, WatchlistErr
     products: products.map(({ name, ids, boughtAs }) => ({ name, priceIds: ids, boughtAs })),
     notFollowed,
     weeklyBudget,
+    weeklyPurchases,
   });
 };
 

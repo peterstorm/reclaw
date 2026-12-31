@@ -152,7 +152,8 @@ Code: `src/core/{bank,bank-ports,spending-categories,spending,spending-summary,d
 `src/infra/{enable-banking,bank-ledger,category-note,generated-notes}.ts`, `src/orchestration/{bank-sync,bank-summary,spending-notes}.ts`,
 `scripts/bank.ts`, skills `bank-sync`, `bank-summary`, `daily-spending` and `spending-notes`.
 Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-categories-in-the-vault.md`,
-`docs/adr/0025-daily-spending-message.md`, `docs/adr/0029-spending-history-in-the-vault.md`.
+`docs/adr/0025-daily-spending-message.md`, `docs/adr/0029-spending-history-in-the-vault.md`,
+`docs/adr/0035-weekly-goals-before-the-week-is-over.md`.
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
@@ -166,6 +167,8 @@ Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-
 | **Category** | One of a fixed list, such as groceries in shops. The category note says which payees belong to it. | The bank's own category (Jyske sends none) |
 | **Category note** | The vault note with a heading per category and its payees. The only place that names the user's shops. | A file in this public repository |
 | **Purchase** | One booked payment to a payee. Two on one day are two. | A shopping day: Jyske gives the day of booking, not always the day of the purchase |
+| **Week** | Monday to Sunday by the day of purchase, read as what was booked from its Tuesday to the Monday after it. | The seven days of the Sunday food message, which end on that Sunday |
+| **Weekly goals** | The food budget and the number of purchases in shops that the user wants a week to stay within. Set in the watchlist. | A limit: nothing is blocked |
 | **Put aside** | Money sent to a payee under Savings. It left the linked accounts and is not spent. | Own transfer |
 | **Newly booked** | Money out that the ledger first stored in the 24 hours up to 07:00, whatever day it was booked. | Yesterday's purchases: some are booked days later |
 | **Spending notes** | The history in `<vault>/personal/spending/`: an overview and a note per month, made anew from the ledgers every morning. | The category note and the watchlist, which the user writes |
@@ -242,7 +245,7 @@ skills `grocery-prices` (daily) and `food-week` (Sunday). Decision: `docs/adr/00
 
 | Term | Meaning | Not to be confused with |
 |---|---|---|
-| **Watchlist** | The vault note with the shops the user goes to, the followed products and the weekly food budget. | The category note, which sorts payees |
+| **Watchlist** | The vault note with the shops the user goes to, the followed products and the weekly goals. | The category note, which sorts payees |
 | **Followed product** | One thing the user buys, with its numbers at the price service and its names on receipts. | A receipt line |
 | **Shop** | A chain whose prices are read, such as Rema 1000. | A store, whose account is read. Netto and nemlig.com are both |
 | **Usual price** | The median of the last ten purchases, a piece. For what was never bought: what shops ask without an offer. | The price before an offer that a flyer claims |

@@ -39,7 +39,8 @@ service.
 - A purchase without a receipt, such as one without scanning Netto+, makes a product look low too early.
 - A product of another size counts as it stands in the note: the price is per piece, not per litre.
 - Coop's prices at Prej come from flyers only, so its shops are named less often than they deserve.
-- Seven days end on the Sunday itself. Card purchases are booked on weekdays, so none is missing by then.
+- Seven days of booking end on the Sunday itself. Purchases from Friday on are booked on Monday, so they are in the next
+  message, and those of the weekend before are in this one (corrected with ADR 0035).
 
 ## Rejected alternatives
 

@@ -141,6 +141,7 @@ const setUp = (settings: Partial<FoodPlanSettings> = {}) => {
       products: [],
       notFollowed: [],
       weeklyBudget: null,
+      weeklyPurchases: null,
     }) as Result<Watchlist, WatchlistError>,
   };
   const clock = { now: new Date('2026-12-31T08:00:00Z') };
@@ -289,6 +290,7 @@ describe('what runs low', () => {
       ],
       notFollowed: [],
       weeklyBudget: null,
+      weeklyPurchases: null,
     });
     return all;
   };

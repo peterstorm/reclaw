@@ -86,7 +86,7 @@ describe("the week's food", () => {
       payment(20, 500),
       payment(30, 4000),
     ];
-    const watchlist = list('## Weekly food budget\n- 400 kr');
+    const watchlist = list('## Weekly food budget\n- 400 kr\n## Weekly purchases in shops\n- 3');
     expect(foodWeek(SUNDAY, view({ watchlist }, transactions))).toBe(
       [
         '🍽️ Food booked 25 January to 31 January: 450 kr',
@@ -95,6 +95,7 @@ describe("the week's food", () => {
         // The ledger starts in the fourth week back, so only three can be compared.
         '3 weeks before: 500 kr a week',
         'Budget 400 kr: 50 kr over',
+        'Goal 3 purchases in shops: 2 made, 1 left',
       ].join('\n'),
     );
   });
@@ -106,7 +107,10 @@ describe("the week's food", () => {
 
   it('says what is left of the budget', () => {
     const watchlist = list('## Weekly food budget\n- 200 kr');
-    expect(foodWeek(SUNDAY, view({ watchlist }))).toContain('Budget 200 kr: 0 kr left');
+    const transactions = [payment(3, 200), payment(9, 1)];
+    expect(foodWeek(SUNDAY, view({ watchlist }, transactions))).toContain(
+      'Budget 200 kr: 0 kr left',
+    );
   });
 
   it.each([
@@ -116,8 +120,11 @@ describe("the week's food", () => {
     ['an account was lost this week', SUNDAY, [daysAgo(2)], [payment(9, 1)], true],
     ['the ledger starts this week', SUNDAY, [], [payment(3, 1)], true],
   ])('says when it may be more: %s', (_, readThrough, lost, transactions, incomplete) => {
-    const text = foodWeek(SUNDAY, view({ bank: { transactions, readThrough, lost } }));
+    const watchlist = list('## Weekly food budget\n- 400 kr\n## Weekly purchases in shops\n- 3');
+    const text = foodWeek(SUNDAY, view({ watchlist, bank: { transactions, readThrough, lost } }));
     expect(text.includes('Not complete')).toBe(incomplete);
+    // A payment that was not read must not look like money that is left.
+    expect(/Budget|Goal/.test(text)).toBe(!incomplete);
   });
 
   it('leaves out money moved between own accounts', () => {

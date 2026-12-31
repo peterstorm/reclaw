@@ -74,7 +74,7 @@ const history = (
   balances: [],
   rules: RULES,
   receipts: [],
-  weeklyBudget: 1000_00,
+  goals: { weeklyBudget: 1000_00, weeklyPurchases: null },
   ...fields,
 });
 
@@ -230,20 +230,31 @@ describe('the overview', () => {
     const text = read(history(TWO_MONTHS), 'overview');
     expect(cells(text, '8 February to 14 February')).toEqual([
       '8 February to 14 February, so far',
-      '1,100 kr',
-      '300 kr',
       '800 kr',
       '0 kr',
-      '1',
-      '-100 kr',
+      '800 kr',
+      '0 kr',
+      '0',
+      '200 kr',
     ]);
-    // 1 January is a Friday: the days before it are missing, so nothing can be left of the budget.
+    // Booked on Monday 8 February, so bought in the week before.
+    expect(cells(text, '1 February to 7 February').slice(1)).toEqual([
+      '300 kr',
+      '300 kr',
+      '0 kr',
+      '0 kr',
+      '1',
+      '700 kr',
+    ]);
+    // Booked from Friday 1 January on, so bought from the day before: the rest of the week is missing.
     const first = cells(text, '28 December');
-    expect([first[0], first.at(-1)]).toEqual(['28 December to 3 January, from 1 January', '–']);
+    expect([first[0], first.at(-1)]).toEqual(['28 December to 3 January, from 31 December', '–']);
     expect(cells(text, '4 January').at(-1)).toBe('1,000 kr');
-    expect(read(history(TWO_MONTHS, { weeklyBudget: null }), 'overview')).toContain(
-      'No weekly food budget is set',
-    );
+    expect(text).not.toContain('The goal is');
+    const goals = { weeklyBudget: null, weeklyPurchases: 4 };
+    const other = read(history(TWO_MONTHS, { goals }), 'overview');
+    expect(other).toContain('No weekly food budget is set');
+    expect(other).toContain('The goal is 4 purchases in shops a week.');
   });
 
   it('marks what was not read to its end, and calls no missing purchase money left', () => {
@@ -306,7 +317,7 @@ describe('a month', () => {
     const waiting = paid('Corner Shop', 999, '2027-02-09', { state: 'pending' });
     const view = history([...TWO_MONTHS, waiting]);
     expect(cells(read(view, '2027-02'), '9 February')[1]).toBe('850 kr');
-    expect(cells(read(view, 'overview'), '8 February to')[1]).toBe('1,100 kr');
+    expect(cells(read(view, 'overview'), '8 February to')[1]).toBe('800 kr');
   });
 
   it('names the three largest payees of a day, and how many more there were', () => {

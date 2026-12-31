@@ -52,7 +52,7 @@ export const writeSpendingNotes = async ({
     balances: ledger.balances(),
     rules: rules.value,
     receipts: receipts.receipts(),
-    weeklyBudget: watchlist.value.weeklyBudget,
+    goals: watchlist.value,
   });
   return ok(await save(notes));
 };
