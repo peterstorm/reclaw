@@ -24,7 +24,7 @@ import { requestStore } from './store-request.js';
 /** Nothing of the login's answer is used: the cookie tells whether it worked. */
 const loginAnswerSchema = z.unknown();
 
-const SITE = 'https://www.nemlig.com';
+export const SITE = 'https://www.nemlig.com';
 /**
  * Asked for, not promised. nemlig also rounds the offset down to a whole page, so the list has ended
  * when an answer brings no new order.
@@ -100,12 +100,15 @@ export const logInToNemlig = async (
   return cookies().has(LOGIN_COOKIE) ? ok(formatCookies(cookies())) : err({ kind: 'wrong-login' });
 };
 
-/** The session is the cookies, as a request sends them. */
-export const nemligGateway = (
+/**
+ * A visit with the session of a login, which is the cookies as a request sends them. It stops when the login
+ * has ended, and hands over the cookies each time an answer changes them.
+ */
+export const loggedInVisit = (
   fetch: HttpFetch,
   session: string,
   renewed: (session: string) => void,
-): StoreGateway => {
+) => {
   const visit = openVisit(fetch, parseCookies(session));
   let saved = session;
   const loggedIn = () => visit.cookies().has(LOGIN_COOKIE);
@@ -120,6 +123,15 @@ export const nemligGateway = (
     }
     return answer;
   };
+  return call;
+};
+
+export const nemligGateway = (
+  fetch: HttpFetch,
+  session: string,
+  renewed: (session: string) => void,
+): StoreGateway => {
+  const call = loggedInVisit(fetch, session, renewed);
   return {
     purchases: async () => {
       const orders = new Map<string, ListedPurchase>();

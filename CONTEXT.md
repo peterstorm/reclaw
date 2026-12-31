@@ -234,3 +234,22 @@ skills `grocery-prices` (daily) and `food-week` (Sunday). Decision: `docs/adr/00
 | **Good price** | A fifth and two kroner a piece below the usual price, today, in a shop of the note. | An offer, which may be dearer than usual |
 | **Running low** | Used up within a week at the usual pace, by the receipts. | A stock: nobody counts what is left |
 | **Trip** | The one shop, or two, for what is running low. | A purchase in the bank ledger |
+
+### Food plan (recipes of nemlig.com and four sites → a filled basket)
+
+Code: `src/core/{meals,food-plan,food-plan-note,food-request,food-answer,ingredients,recipe-page,recipe-sites,nemlig-meals,dish-history}.ts`,
+`src/infra/{nemlig-meals,recipe-sites,dish-history,food-plan-note,food-ports}.ts`,
+`src/orchestration/{food-plan,site-recipes,food-desk}.ts`, `scripts/meals.ts`, the bot's `/food`, skill `food-plan` (Thursday). Decision: `docs/adr/0030-food-plan-and-the-nemlig-basket.md`.
+
+| Term | Meaning | Not to be confused with |
+|---|---|---|
+| **Dish** | What can be chosen, by its number at the store or the address of its page. | A recipe, which is a dish with its products for a number of portions |
+| **Rotation** | The order in which dishes are offered: new each week, those had lately last. | — |
+| **Offer** | A dish in a food message with its sign (`1`, `B`), which a reply chooses. | A good price at a shop |
+| **Site** | One of the four recipe sites whose pages are read. | The store, which is nemlig.com |
+| **Needed** | What a line of a page asks for: a name and a measure, before a product is chosen. | An ingredient, which has the products to choose from |
+| **Packs** | How many of a product a recipe needs. | Portions, which is how many dinners it gives |
+| **At home** | Not bought, because it probably is: salt, spices and what the note lists. Always named. | Left out, which the user asked for |
+| **Fill** | Make sure the basket has at least what the dishes need. A repeat adds nothing. | An order, which only the user places |
+| **Yours** | Named and not bought, for the user to decide: optional, or a wine. | At home, which is probably there |
+| **Short** | What the basket has less of than was asked for, after filling. | Unavailable, which the store had none of beforehand |

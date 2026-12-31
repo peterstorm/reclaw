@@ -672,6 +672,11 @@ src/
     bank-ledger.ts            # SQLite file with every booked transaction ever read
     category-note.ts          # reads the user's spending categories from the vault (ADR 0021)
     nemlig.ts                 # the user's own nemlig.com orders, read as the website does (ADR 0022)
+    nemlig-meals.ts           # recipes, delivery times and the basket at nemlig.com; cannot order (ADR 0030)
+    recipe-sites.ts           # reads pages of the four recipe sites, and of no other (ADR 0030)
+    food-ports.ts             # what the food plan reads and writes, opened for one piece of work (ADR 0030)
+    dish-history.ts           # SQLite file with the dishes suggested and bought
+    food-plan-note.ts         # reads the user's food plan settings from the vault (ADR 0030)
     netto.ts                  # the user's own Netto+ receipts, read as the app does (ADR 0023)
     coop.ts                   # the user's own Coop receipts, read as the app does (ADR 0024)
     prej.ts                   # shop prices from a Danish price service (ADR 0026)
@@ -692,6 +697,9 @@ src/
     bank-sync.ts              # link a bank, accept the consent, sync accounts into the ledger
     bank-summary.ts           # the monthly and the daily spending message (ADRs 0021, 0025)
     grocery-sync.ts           # reads new store receipts into the grocery ledger
+    food-plan.ts              # the Thursday suggestion, and filling the basket with it (ADR 0030)
+    food-desk.ts              # /food and choices from the plan, answered without a model (ADR 0030)
+    site-recipes.ts           # a recipe of another site with the products of nemlig.com (ADR 0030)
     food-shopping.ts          # the price alert and the Sunday food message (ADR 0026)
     scheduler.ts              # cron scheduling + dependency resolution
     delivery-handler.ts       # Resumable completion-effect execution

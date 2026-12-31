@@ -94,6 +94,7 @@ const makeDeps = (overrides: Partial<MessageRouterDeps> = {}): MessageRouterDeps
   queues: makeQueues(),
   quotaTracker: makeQuotaTracker(),
   agentBackend: 'pi',
+  askFood: vi.fn().mockResolvedValue('answer'),
   ...overrides,
 });
 
@@ -1015,6 +1016,76 @@ describe('routeMessage', () => {
       expect(deps.sessionStore.advance).not.toHaveBeenCalled();
       expect(deps.queues.enqueueReminder).not.toHaveBeenCalled();
       expect(deps.queues.enqueueResearch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('/food command', () => {
+    const PLAIN = { plain: true, noPreview: true };
+    const replyContext = {
+      kind: 'text',
+      messageId: 9,
+      author: 'assistant',
+      text: '🍲 One dish\n1. Stew: about 100 kr for 8 portions\n   https://mummum.dk/stew/',
+      truncated: false,
+    } as const;
+
+    it('plans, and sends the answer as plain text without previews', async () => {
+      const deps = makeDeps({ askFood: vi.fn().mockResolvedValue('the plan') });
+      await routeMessage(makeMsg({ text: '/food' }), deps);
+      await vi.waitFor(() =>
+        expect(deps.telegram.sendChunkedMessage).toHaveBeenCalledWith(456, ['the plan'], PLAIN),
+      );
+      expect(deps.askFood).toHaveBeenCalledWith({ kind: 'plan' });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('fills the basket on a choice, without an agent', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '1', replyContext }), deps);
+      expect(deps.askFood).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'fill',
+          dishes: [{ id: 'https://mummum.dk/stew/', portions: 8 }],
+        }),
+      );
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['another question', { text: 'is it spicy?', replyContext }],
+      ['a number that answers nothing', { text: '1' }],
+      ['a choice with a photo', { text: '1', replyContext, imagePaths: ['/tmp/a.jpg'] }],
+    ])('leaves %s to chat', async (_, message) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg(message), deps);
+      expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
+      expect(deps.askFood).not.toHaveBeenCalled();
+    });
+
+    it('explains itself and asks nobody when it cannot be read', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/food pizza' }), deps);
+      await routeMessage(makeMsg({ text: '4', replyContext }), deps);
+      expect(vi.mocked(deps.telegram.sendMessage).mock.calls.map(([, text]) => text)).toEqual([
+        expect.stringContaining('/food <link'),
+        expect.stringContaining('offers 1'),
+      ]);
+      expect(deps.askFood).not.toHaveBeenCalled();
+    });
+
+    it('does not hold back other messages, and tells of a failure', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const waiting = makeDeps({ askFood: () => new Promise(() => {}) });
+      await expect(routeMessage(makeMsg({ text: '/food' }), waiting)).resolves.toBeUndefined();
+      const deps = makeDeps({ askFood: () => Promise.reject(new Error('odd')) });
+      await routeMessage(makeMsg({ text: '/food' }), deps);
+      await vi.waitFor(() =>
+        expect(deps.telegram.sendChunkedMessage).toHaveBeenCalledWith(
+          456,
+          [expect.stringContaining('failed unexpectedly')],
+          PLAIN,
+        ),
+      );
     });
   });
 
