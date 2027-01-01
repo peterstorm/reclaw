@@ -6,8 +6,9 @@
  * planned as argv, stdin and files (FileBackend), and the runner writes the files.
  *
  * Commands run in agy's own sandbox. It reaches the user's files, and the web when the run has a web
- * tool, but not ~/.config, sudo, systemd, Docker, localhost or any address given as an IP. An
- * ordinary run goes without it only with `hostAccess`, and then its commands can do all the user can.
+ * tool, but not sudo, systemd, Docker, ~/.config except the grants it names, localhost or any
+ * address given as an IP. An ordinary run goes without it only with `hostAccess`, and then its
+ * commands can do all the user can.
  * A `web-reader` run is instead wrapped in Reclaw's outer sandbox: agy's inner sandbox is off, and
  * its commands run in the outer one (ADR 0017).
  */
@@ -18,6 +19,7 @@ import { AGY_CHAT_AGENT_NAME, AGY_SCHEDULED_AGENT_NAME } from '../../core/transc
 import { assertNever } from '../../core/types.js';
 import { parseJsonLine } from './json-line.js';
 import type {
+  AgentSessionKind,
   ContextFile,
   FileBackend,
   LaunchOptions,
@@ -74,6 +76,8 @@ type Grants = Readonly<{
   isolation: RunIsolation;
   /** Whether the run gets the user's GitHub CLI login inside agy's sandbox. */
   github: boolean;
+  /** Whether this is a scheduled job, whose reply continues as a chat turn. */
+  sessionKind: AgentSessionKind;
   web: boolean;
   /** Whether the run may use the configured skills. */
   skills: boolean;
@@ -97,8 +101,10 @@ function grantsFor({ allowedTools, isolation, sessionKind }: LaunchOptions): Gra
     tools,
     commands,
     isolation,
-    // A chat turn with the web may push and open pull requests; scheduled skills read GitHub through host inputs.
+    // A chat turn with the web may push and open pull requests; a scheduled sandboxed run can only
+    // promise that to the user's reply, which continues in the same sandbox as a chat turn.
     github: commands === 'sandbox' && sessionKind === 'chat' && web,
+    sessionKind,
     web,
     skills: !outerSandbox && names.has('Skill'),
     memory: !outerSandbox && names.has('recall'),
@@ -126,37 +132,48 @@ const PROMPT = 'prompt.md';
 /** agy silently cuts a message off somewhere above 190 KB. A longer one goes to a file. */
 export const MAX_MESSAGE_BYTES = 150_000;
 
-const SANDBOX_REACH = `They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.
+const SANDBOX_REACH = `They reach the web (read a URL with \`curl\`) and the user's files, but not sudo, systemd, Docker, ~/.config except the grants this run names, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.
 
 You can edit, test and commit in the user's repositories.`;
 
 const SANDBOX_NO_GITHUB =
   'You have no GitHub login or SSH key, so you cannot push or open a pull request: leave the work committed on a branch, and tell the user which one to push.';
 
-const SANDBOX_GITHUB = `The GitHub CLI's ~/.config/gh is mounted read-only and \`gh\` is logged in as the user, so you can push and open pull requests. SSH is unreachable in this sandbox: push over HTTPS with \`gh\`'s credential helper, \`git -c credential.helper='!gh auth git-credential' push https://github.com/OWNER/REPO.git BRANCH\`, then run \`gh pr create\`.`;
+const GITHUB_PUSH = `SSH is unreachable in this sandbox: push over HTTPS with \`gh\`'s credential helper, \`git -c credential.helper='!gh auth git-credential' push https://github.com/OWNER/REPO.git BRANCH\`, then run \`gh pr create\`.`;
+
+const SANDBOX_GITHUB = `The GitHub CLI's config is mounted read-only and \`gh\` is logged in as the user, so you can push and open pull requests. ${GITHUB_PUSH}`;
+
+const SANDBOX_REPLY_GITHUB = `Once the user replies to you, they run as a chat turn in the same sandbox with the GitHub CLI's config mounted read-only, so you can push and open pull requests then. ${GITHUB_PUSH}`;
+
+const SANDBOX_REACH_WITH_GITHUB = `${SANDBOX_REACH}\n\n${SANDBOX_GITHUB}`;
+const SANDBOX_REACH_NO_GITHUB = `${SANDBOX_REACH}\n\n${SANDBOX_NO_GITHUB}`;
+const SANDBOX_REACH_SCHEDULED = `${SANDBOX_REACH_NO_GITHUB}\n\n${SANDBOX_REPLY_GITHUB}`;
 
 const OUTER_SANDBOX_REACH = `Your commands run in Reclaw's outer sandbox, with agy's own command sandbox off. They reach the public web and only the files granted to this run, not sudo, systemd, Docker, ~/.config, localhost, private or local-network addresses, or non-web ports. Use \`curl\` for WebFetch: this run has no separate URL-fetch tool. A service you cannot reach from here is not known to be down: say that you cannot check it.`;
 
-const sandboxReach = (github: boolean): string =>
-  `${SANDBOX_REACH}\n\n${github ? SANDBOX_GITHUB : SANDBOX_NO_GITHUB}`;
+function sandboxReach(grants: Grants): string {
+  if (grants.github) return SANDBOX_REACH_WITH_GITHUB;
+  return grants.sessionKind === 'scheduled' ? SANDBOX_REACH_SCHEDULED : SANDBOX_REACH_NO_GITHUB;
+}
 
 /**
  * What the agent is told about its commands. agy keeps the system prompt a conversation started
  * with, and a reply to a host run is in the sandbox: that run is told now, or the reply reports
- * every service it cannot reach as down.
+ * every service it cannot reach as down. A scheduled sandboxed run is told that the user's reply,
+ * which continues as a chat turn, gets the GitHub login.
  */
 function commandNotes(grants: Grants): readonly string[] {
   switch (grants.commands) {
     case 'none':
       return [];
     case 'sandbox':
-      return [`# Commands\n\nYour commands run in a sandbox. ${sandboxReach(grants.github)}`];
+      return [`# Commands\n\nYour commands run in a sandbox. ${sandboxReach(grants)}`];
     case 'outer-sandbox':
       return [`# Commands\n\n${OUTER_SANDBOX_REACH}`];
     case 'host':
       // The reply to a host run is a chat turn, which has the GitHub login in its sandbox.
       return [
-        `# Commands\n\nIn your first task your commands run on the host, with all the user can do. Once the user replies to you, they run in a sandbox instead, and from then on this holds:\n\n${sandboxReach(true)}`,
+        `# Commands\n\nIn your first task your commands run on the host, with all the user can do. Once the user replies to you, they run in a sandbox instead, and from then on this holds:\n\n${SANDBOX_REACH_WITH_GITHUB}`,
       ];
     default:
       return assertNever(grants.commands);
@@ -272,7 +289,7 @@ function settingsFile(
   promptPath: string | null,
   cwd: string,
   gitDirectories: readonly string[],
-  home: string,
+  configHome: string,
 ): string {
   const { tools, commands, web, isolation } = grants;
   // `write_file(*)` opens non-workspace paths only; agy treats both `cwd` and `--add-dir` as
@@ -292,7 +309,8 @@ function settingsFile(
         ...(promptPath !== null ? [`read_file(${promptPath})`] : []),
         // agy's own sandbox mounts what may be read; without the store no program in it starts on NixOS.
         ...(commands === 'sandbox' ? ['read_file(/nix/store)'] : []),
-        ...(grants.github ? [`read_file(${join(home, '.config', 'gh')})`] : []),
+        // A chat turn with the web gets the login read-only; scheduled runs do not.
+        ...(grants.github ? [`read_file(${join(configHome, 'gh')})`] : []),
         // Without agy's own sandbox a headless run refuses every command that no rule allows.
         ...(commands === 'host' || commands === 'outer-sandbox' ? ['command(*)'] : []),
         ...(tools.has('write_file') || tools.has('edit_file')
@@ -379,7 +397,7 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
           }
         : {}),
       ...(hook !== null ? { [hook.file]: hook.contents } : {}),
-      [SETTINGS]: settingsFile(grants, promptPath, cwd, gitDirectories, opts.home),
+      [SETTINGS]: settingsFile(grants, promptPath, cwd, gitDirectories, opts.configHome),
       ...(promptPath !== null ? { [PROMPT]: prompt } : {}),
     },
   };
