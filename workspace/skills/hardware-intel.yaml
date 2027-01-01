@@ -4,8 +4,10 @@ permissionProfile: web-reader  # reads the open web: sandboxed, see docs/adr/001
 files:
   write:
     - ~/dev/notes/remotevault/research/hardware-market/
-# Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
-fallback: [{ backend: claude, model: sonnet }, pi]
+# web-reader cannot run on agy (nested userns blocked by bwrap, ADR 0028); pin Claude Sonnet and fall back to Pi.
+backend: claude
+model: sonnet
+fallback: pi
 validityWindowMinutes: 240
 timeout: 600
 promptTemplate: |

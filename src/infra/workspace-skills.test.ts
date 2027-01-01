@@ -25,9 +25,12 @@ const scheduledPromptSkills = promptSkills.filter(
   ({ skill }) => skill.schedule !== null || skill.dependsOn !== null,
 );
 
+const webReaderPromptSkills = promptSkills.filter(
+  ({ skill }) => skill.permissionProfile === 'web-reader',
+);
+
 /** Skills that reach the network but not the open web, or that need the host to do their job. */
 const HOST_SKILLS: ReadonlySet<string> = new Set([
-  'credential-health.yaml', // probes the host's own logins
   'homelab-watchdog.yaml', // checks and repairs the host's services
   'roadmap-mapping.yaml', // says "do not use the web"
 ]);
@@ -44,6 +47,44 @@ describe('the workspace skills', () => {
       )
       .map(({ file }) => file);
     expect(outside).toEqual([]);
+  });
+
+  it('pins every web-reader skill to an explicit backend and a fallback on another backend', () => {
+    expect(webReaderPromptSkills.map(({ file }) => file)).toContain('hardware-intel.yaml');
+    for (const { file, skill } of webReaderPromptSkills) {
+      expect(skill.backend, file).toBeDefined();
+      const fallback = skill.fallback ?? [];
+      expect(fallback.length, file).toBeGreaterThan(0);
+      expect(
+        fallback.some((target) => target.backend !== skill.backend),
+        file,
+      ).toBe(true);
+    }
+  });
+
+  it('keeps skills that need the host GitHub login off agy', () => {
+    const hostGithub = promptSkills.filter(
+      ({ prompt, skill }) =>
+        !('hostAccess' in skill) &&
+        /SHARED_GIT_QUERIES|\bgh\s+(?:api|auth|issue|pr|release|repo|run|search|workflow)\b/.test(
+          prompt,
+        ),
+    );
+    expect(hostGithub.map(({ file }) => file).sort()).toEqual([
+      'evening-journal.yaml',
+      'insights-engine.yaml',
+      'monthly-review.yaml',
+      'weekly-review.yaml',
+    ]);
+    for (const { file, skill } of hostGithub) {
+      for (const serviceBackend of AGENT_BACKEND_NAMES) {
+        expect(primaryTarget(skill, serviceBackend).backend, file).not.toBe('agy');
+      }
+      expect(
+        (skill.fallback ?? []).map((target) => target.backend),
+        file,
+      ).not.toContain('agy');
+    }
   });
 
   it('gives the host to the skills that check it, and to no other', () => {
