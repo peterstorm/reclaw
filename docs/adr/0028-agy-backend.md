@@ -33,16 +33,17 @@ assumptions. What follows was measured on agy 1.6.1.
   sandbox mounts only what may be read, and without the loader no program starts. There is no `command(…)` permission rule,
   because agy's docs let a command that matches one leave the sandbox. Measured, the rule alone did not take one out.
 - **`hostAccess` turns the sandbox off for one skill's run.** The watchdog and the quality monitor check systemd, Redis and
-  Kubernetes, which no rule opens; `credential-health` probes the host's own logins, including `agy usage`, which fails on
-  the sandbox's read-only `~/.gemini/antigravity-cli`. Their runs get `enableTerminalSandbox: false` and `command(*)`, because a headless run
+  Kubernetes, which no rule opens. Their runs get `enableTerminalSandbox: false` and `command(*)`, because a headless run
   refuses each command no rule allows. That is what these skills can do on Claude and Pi. A list of allowed commands was
   rejected: the checks are shell scripts, and a critical finding is investigated freely. The setting says what the skill
-  needs, not what agy should do, and a `web-reader` cannot have it.
+  needs, not what agy should do, and a `web-reader` cannot have it. `credential-health` is an in-process script skill: it
+  spawns `scripts/credential-health.ts` on the host, so `agy usage` works without an unsandboxed LLM run.
 - **`web-reader` skills do not run on agy.** Reclaw's sandbox (ADR 0017) forbids the nested user namespace agy's needs.
-  A skill that names agy, as its backend or a fallback, does not load. One that follows `AGENT_BACKEND` fails there as
-  `configuration`, which sends it to its next fallback. Every workspace `web-reader` skill therefore explicitly pins a
-  sandboxable primary and fallback, enforced by `src/infra/workspace-skills.test.ts`. `core/agent-sandbox.ts` says which
-  backends can, for both.
+  `parseSkillConfig` refuses any named `backend` or `fallback` that cannot run sandboxed, so a skill that names agy, as its
+  backend or a fallback, does not load. One that follows `AGENT_BACKEND` fails there as `configuration`, which sends it to
+  its next fallback. Every workspace `web-reader` skill therefore pins an explicit `backend` and a `fallback` on another
+  backend, enforced by `src/infra/workspace-skills.test.ts` (paused skills included). `core/agent-sandbox.ts` says which
+  backends can.
 - **The workspace and its git directories are writable inside agy's sandbox.** agy's `write_file(*)` opens
   non-workspace paths only, so the settings file also carries explicit `write_file(<cwd>)` and
   `write_file(<gitDir>)` rules for the workspace and its .git directory (including a linked worktree's gitdir and its
