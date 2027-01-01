@@ -468,8 +468,7 @@ describe('openRunDirectory', () => {
         prompt: 'the prompt',
         allowedTools: [],
         skillDirectories: [],
-        hostAccess: false,
-        sandboxed: false,
+        isolation: 'cli-sandbox',
         sessionKind: 'scheduled',
         cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
       });
@@ -479,7 +478,7 @@ describe('openRunDirectory', () => {
       expect(seen[0]).toMatchObject({
         prompt: 'the prompt',
         cwd: repo,
-        sandboxed: false,
+        isolation: 'cli-sandbox',
         sessionKind: 'scheduled',
         cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
         context: [],
@@ -516,8 +515,7 @@ describe('openRunDirectory', () => {
         prompt: 'hi',
         allowedTools: ['Write'],
         skillDirectories: [],
-        hostAccess: false,
-        sandboxed: false,
+        isolation: 'cli-sandbox',
         sessionKind: 'chat',
         cortexAgyHookScript: null,
       });
@@ -554,8 +552,7 @@ describe('openRunDirectory', () => {
         prompt: 'hi',
         allowedTools: [],
         skillDirectories: [],
-        hostAccess: false,
-        sandboxed: true,
+        isolation: 'outer-sandbox',
         sessionKind: 'chat',
         cortexAgyHookScript: null,
       });
@@ -563,7 +560,7 @@ describe('openRunDirectory', () => {
       await opened.remove();
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
-        sandboxed: true,
+        isolation: 'outer-sandbox',
         cwd: homedir(),
         context: [],
         gitDirectories: [],

@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { type Result, err, ok } from './types.js';
 
 /**
- * Both CLIs renew a token in its last minutes. One that close to its end is renewed on the host
+ * Each CLI renews a token in its last minutes. One that close to its end is renewed on the host
  * first; one with more life left cannot be renewed early and is used as it is.
  */
 export const RENEWAL_WINDOW_MS = 5 * 60 * 1000;
@@ -77,8 +77,8 @@ function parseRfc3339(raw: string): number | null {
   const hour = Number(hourRaw);
   const minute = Number(minuteRaw);
   const second = Number(secondRaw);
-  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return null;
-  // setUTCFullYear handles years below 100 that Date.UTC would turn into 19xx.
+  // setUTCFullYear handles years below 100 that Date.UTC would turn into 19xx. Out-of-range
+  // fields roll over in Date and fail the round-trip check below.
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
   date.setUTCHours(hour, minute, second, Number(fraction.slice(0, 3).padEnd(3, '0')));
@@ -125,8 +125,6 @@ export function agyAuthFile(
   const expiresAt = parseRfc3339(parsed.data.token.expiry);
   if (expiresAt === null) return unusable(`agy login in ${AGY_LOGIN_PATH} has an invalid expiry`);
   if (expiresAt - now <= RENEWAL_WINDOW_MS) return err({ kind: 'expiring' });
-  const token = Object.fromEntries(
-    Object.entries(parsed.data.token).filter(([key]) => key !== 'refresh_token'),
-  );
+  const { refresh_token: _refreshToken, ...token } = parsed.data.token;
   return ok({ ...parsed.data, token });
 }

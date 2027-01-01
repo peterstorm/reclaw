@@ -1,6 +1,7 @@
 /**
  * The files one agent run needs beside its flags (FileBackend): read its context, write what the
- * backend planned into a private directory, and remove that when the run is over.
+ * backend planned into a private directory, and remove that when the run is over. A run in Reclaw's
+ * outer sandbox reads no host context, memory or git paths.
  */
 
 import type { Stats } from 'node:fs';
@@ -163,7 +164,9 @@ export async function openRunDirectory(
   options: Omit<LaunchOptions, 'runDirectory' | 'context' | 'cwd' | 'gitDirectories'>,
 ): Promise<OpenRunDirectory> {
   const resolvedCwd = resolve(cwd);
-  const host = options.sandboxed
+  const sandboxed = options.isolation === 'outer-sandbox';
+  // A sandboxed run gets no host context, memory or git paths, and its cwd is the sandbox home.
+  const host = sandboxed
     ? { contextFiles: [], gitDirectories: [], canonicalCwd: null }
     : await readHostContext(backend, cwd, resolvedCwd);
   const writableExtras = [
@@ -183,7 +186,7 @@ export async function openRunDirectory(
       ...options,
       runDirectory,
       context,
-      cwd: options.sandboxed ? homedir() : resolvedCwd,
+      cwd: sandboxed ? homedir() : resolvedCwd,
       gitDirectories: writableExtras,
     });
     await writePlanFiles(runDirectory, plan.files);

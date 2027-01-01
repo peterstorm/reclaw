@@ -15,8 +15,7 @@ const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
     runDirectory: '/run-dir',
     context: [],
     skillDirectories: [],
-    hostAccess: false,
-    sandboxed: false,
+    isolation: 'cli-sandbox',
     cwd: '/workspace',
     gitDirectories: [],
     sessionKind: 'chat',
@@ -177,7 +176,7 @@ describe('agyBackend.planLaunch', () => {
     fc.assert(
       fc.property(fc.array(tool), (allowedTools) => {
         const sandboxed = plan({ allowedTools });
-        const launch = plan({ allowedTools, hostAccess: true });
+        const launch = plan({ allowedTools, isolation: 'host' });
         if (!frontmatter(sandboxed).tools?.includes('"run_command"')) {
           expect(launch).toEqual(sandboxed);
           return;
@@ -204,26 +203,27 @@ describe('agyBackend.planLaunch', () => {
       allowedTools.some((name) => name === 'Bash' || name === 'Bash(*)');
     fc.assert(
       fc.property(fc.array(tool), (allowedTools) => {
-        const launch = plan({ allowedTools, sandboxed: true });
+        const launch = plan({ allowedTools, isolation: 'outer-sandbox' });
         const { enableTerminalSandbox, agentMode, toolPermission, permissions } = settings(launch);
         expect(frontmatter(launch).commandExecutionPolicy).toBe('off');
         expect(enableTerminalSandbox).toBe(false);
         expect(agentMode).toBe('');
         expect(toolPermission).toBe('request-review');
         expect(permissions.allow.includes('command(*)')).toBe(bash(allowedTools));
+        expect(permissions.allow).not.toContain('read_file(/nix/store)');
       }),
     );
   });
 
-  it('lets the outer sandbox win over hostAccess and tells the run how to fetch URLs', () => {
+  it('tells an outer-sandboxed run how to fetch URLs and what the outer sandbox blocks', () => {
     const allowedTools = ['Read', 'Bash', 'WebFetch', 'Task'];
-    const sandboxed = plan({ allowedTools, sandboxed: true });
-    const withHost = plan({ allowedTools, sandboxed: true, hostAccess: true });
-    expect(withHost).toEqual(sandboxed);
+    const launch = plan({ allowedTools, isolation: 'outer-sandbox' });
     for (const path of [AGENT_FILE, HELPER_FILE]) {
-      const file = agentFile(withHost, path);
+      const file = agentFile(launch, path);
       expect(file).toContain("Your commands run in Reclaw's outer sandbox");
       expect(file).toContain('Use `curl` for WebFetch');
+      expect(file).toContain('private or local-network addresses, or non-web ports');
+      expect(file).not.toContain('any address given as an IP');
       expect(file).not.toContain('your commands run on the host');
       expect(file).not.toContain('Once the user replies to you, they run in a sandbox');
     }
@@ -231,7 +231,7 @@ describe('agyBackend.planLaunch', () => {
 
   it('suppresses host skills, hooks and memory while sandboxed', () => {
     const launch = plan({
-      sandboxed: true,
+      isolation: 'outer-sandbox',
       allowedTools: ['Read', 'Skill', 'recall', 'Task'],
       skillDirectories: ['/skills/vault'],
       cortexAgyHookScript: CORTEX_HOOK,
@@ -254,7 +254,7 @@ describe('agyBackend.planLaunch', () => {
   });
 
   it('tells a run on the host, and its helper, that a reply will be in the sandbox', () => {
-    const launch = plan({ allowedTools: ['Bash', 'Task'], hostAccess: true });
+    const launch = plan({ allowedTools: ['Bash', 'Task'], isolation: 'host' });
     for (const path of [AGENT_FILE, HELPER_FILE]) {
       expect(agentFile(launch, path)).toContain('your commands run on the host');
       expect(agentFile(launch, path)).toContain(

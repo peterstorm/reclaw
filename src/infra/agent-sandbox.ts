@@ -6,7 +6,7 @@
 
 import { mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { AgentFailure } from '../core/agent-failure.js';
 import {
   type LoginError,
@@ -153,6 +153,9 @@ async function resolveGrant(grant: FileGrant, home: string): Promise<SandboxMoun
 }
 
 async function resolveReadOnlyPath(path: string): Promise<SandboxMount> {
+  if (resolve(path) !== path) {
+    throw new Error(`read-only mount must be an absolute canonical path: ${path}`);
+  }
   return { source: await realpath(path), target: path, access: 'read' };
 }
 

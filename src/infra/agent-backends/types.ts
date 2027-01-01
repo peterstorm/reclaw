@@ -177,6 +177,9 @@ export interface ArgvBackend extends AgentCli {
 /** A file of the run's working directory, as its text. */
 export type ContextFile = Readonly<{ path: string; text: string }>;
 
+/** Where the run's commands execute: the CLI's own sandbox, the host, or Reclaw's outer sandbox. */
+export type RunIsolation = 'cli-sandbox' | 'host' | 'outer-sandbox';
+
 export type LaunchOptions = BuildArgsOptions &
   Readonly<{
     prompt: string;
@@ -185,13 +188,13 @@ export type LaunchOptions = BuildArgsOptions &
     /** Those of the backend's contextFiles that exist. */
     context: readonly ContextFile[];
     skillDirectories: readonly string[];
-    /** Run commands on the host, not in the CLI's own sandbox. */
-    hostAccess: boolean;
-    /** Reclaw's outer bubblewrap sandbox wraps the whole run (web-reader). */
-    sandboxed: boolean;
-    /** Resolved workspace path (lexical). */
+    isolation: RunIsolation;
+    /**
+     * For `outer-sandbox`, the sandbox home (the only workspace root); otherwise the resolved
+     * workspace path (lexical).
+     */
     cwd: string;
-    /** Additional canonical workspace paths (e.g. realpath when cwd traverses a symlink) plus enclosing git dirs. */
+    /** For `outer-sandbox`, empty; otherwise canonical workspace paths plus enclosing git dirs. */
     gitDirectories: readonly string[];
     sessionKind: AgentSessionKind;
     /** Resolved host path to cortex's agy hook, or null when unavailable. */

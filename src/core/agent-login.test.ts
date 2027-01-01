@@ -99,6 +99,21 @@ describe('agyAuthFile', () => {
     expect(agyAuthFile(agyAuth('refresh', OFFSET_LATER), NOW)).toMatchObject({ ok: true });
   });
 
+  it('truncates nanoseconds and applies the offset sign at the renewal boundary', () => {
+    for (const expiry of [
+      '2026-12-22T13:05:00.000999999+01:00',
+      '2026-12-22T11:05:00.000999999-01:00',
+    ]) {
+      expect(agyAuthFile(agyAuth('refresh', expiry), NOW)).toEqual({
+        ok: false,
+        error: { kind: 'expiring' },
+      });
+    }
+    expect(
+      agyAuthFile(agyAuth('refresh', '2026-12-22T11:05:00.001999999-01:00'), NOW),
+    ).toMatchObject({ ok: true });
+  });
+
   it('asks for a renewal in the last minutes of a token', () => {
     const soon = new Date(SOON).toISOString();
     expect(agyAuthFile(agyAuth('refresh', soon), NOW)).toEqual({

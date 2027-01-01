@@ -185,7 +185,7 @@ describe('openSandbox', () => {
       await put('.gemini/antigravity-cli/settings.json', 'SETTINGS-SECRET');
       const output = await inside(
         `cat ~/.gemini/antigravity-cli/antigravity-oauth-token-unified; echo
-         cat ~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session; echo
+         [ -f ~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session ] && [ ! -s ~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session ] && echo SESSION-FLAG-OK
          env
          cat ~/.gemini/antigravity-cli/brain/secret.md 2>/dev/null
          cat ~/.gemini/antigravity-cli/conversation_summaries.db 2>/dev/null
@@ -193,6 +193,7 @@ describe('openSandbox', () => {
         { backend: 'agy' },
       );
       expect(output).toContain('agy-access-token');
+      expect(output).toContain('SESSION-FLAG-OK');
       expect(output).not.toContain('agy-refresh-token');
       expect(output).not.toContain('BRAIN-SECRET');
       expect(output).not.toContain('DB-SECRET');
@@ -306,6 +307,18 @@ describe('openSandbox', () => {
       ok: false,
       error: { kind: 'provider-authentication', detail: expect.stringContaining(detail) },
     });
+  });
+
+  it('refuses a relative or non-canonical read-only path before mounting it', async () => {
+    for (const path of ['relative/path', '/tmp/../etc/passwd']) {
+      expect(await attempt({ backend: 'claude', readOnlyPaths: [path] })).toMatchObject({
+        ok: false,
+        error: {
+          kind: 'configuration',
+          detail: expect.stringContaining('read-only mount must be an absolute canonical path'),
+        },
+      });
+    }
   });
 
   it('refuses to write through a symbolic link, which could lead anywhere', async () => {

@@ -227,6 +227,8 @@ async function withLaunch(
 ): Promise<AgentResult> {
   const env = runEnvironment(backend, options);
   const { prompt, cwd, skillDirectories = [], hostAccess = false } = options;
+  const isolation =
+    options.sandbox !== undefined ? 'outer-sandbox' : hostAccess ? 'host' : 'cli-sandbox';
   if (backend.startsFrom === 'argv') {
     return execute({
       argv: backend.buildArgs(buildArgsOptions(options)),
@@ -242,8 +244,7 @@ async function withLaunch(
       ...buildArgsOptions(options),
       prompt,
       skillDirectories,
-      hostAccess,
-      sandboxed: options.sandbox !== undefined,
+      isolation,
       sessionKind: options.sessionKind ?? 'chat',
       cortexAgyHookScript: options.cortexAgyHookScript ?? null,
     });
@@ -433,9 +434,7 @@ async function renewLogin(backend: AgentBackend, options: AgentOptions): Promise
     ...(containment ? { containment } : {}),
     ...(_spawn ? { _spawn } : {}),
   };
-  const renewal = await withLaunch(backend, renewalOptions, (launch) =>
-    collectLaunch(backend, renewalOptions, launch, null),
-  );
+  const renewal = await runAgent(backend, renewalOptions);
   if (!renewal.ok)
     console.warn(`[runner] login renewal failed: ${formatAgentFailure(renewal.failure)}`);
 }

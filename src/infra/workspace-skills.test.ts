@@ -91,7 +91,6 @@ describe('the workspace skills', () => {
       for (const serviceBackend of AGENT_BACKEND_NAMES) {
         expect(primaryTarget(skill, serviceBackend).backend, file).toBe(serviceBackend);
       }
-      expect(primaryTarget(skill, 'agy').backend, file).toBe('agy');
     }
   });
 
