@@ -5,10 +5,8 @@ files:
   write:
     - ~/.cache/reclaw/workstation-procurement.json
     - ~/dev/notes/remotevault/research/workstation-procurement/
-# web-reader cannot run on agy (nested userns blocked by bwrap, ADR 0028); pin Claude Sonnet and fall back to Pi.
-backend: claude
-model: sonnet
-fallback: pi
+# Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
+fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 240
 timeout: 1800
 promptTemplate: |

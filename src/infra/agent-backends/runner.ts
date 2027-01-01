@@ -205,6 +205,8 @@ type Launch = Readonly<{
   argv: readonly string[];
   stdin: string;
   env: Record<string, string | undefined>;
+  /** The private files directory of a FileBackend, which a sandbox mounts read-only. */
+  runDirectory: string | null;
 }>;
 
 function buildArgsOptions(options: AgentOptions): BuildArgsOptions {
@@ -225,8 +227,15 @@ async function withLaunch(
 ): Promise<AgentResult> {
   const env = runEnvironment(backend, options);
   const { prompt, cwd, skillDirectories = [], hostAccess = false } = options;
+  const isolation =
+    options.sandbox !== undefined ? 'outer-sandbox' : hostAccess ? 'host' : 'cli-sandbox';
   if (backend.startsFrom === 'argv') {
-    return execute({ argv: backend.buildArgs(buildArgsOptions(options)), stdin: prompt, env });
+    return execute({
+      argv: backend.buildArgs(buildArgsOptions(options)),
+      stdin: prompt,
+      env,
+      runDirectory: null,
+    });
   }
 
   let directory: Awaited<ReturnType<typeof openRunDirectory>>;
@@ -235,7 +244,7 @@ async function withLaunch(
       ...buildArgsOptions(options),
       prompt,
       skillDirectories,
-      hostAccess,
+      isolation,
       sessionKind: options.sessionKind ?? 'chat',
       cortexAgyHookScript: options.cortexAgyHookScript ?? null,
     });
@@ -248,6 +257,7 @@ async function withLaunch(
       argv,
       stdin,
       env: { ...env, ...(env.PATH ? { PATH: await resolveStorePath(env.PATH) } : {}) },
+      runDirectory: directory.runDirectory,
     });
   } finally {
     await directory.remove();
@@ -415,19 +425,16 @@ const RENEWAL_TIMEOUT_MS = 90_000;
 /** The smallest run there is, on the host: the CLI renews an expiring login when it uses it. */
 async function renewLogin(backend: AgentBackend, options: AgentOptions): Promise<void> {
   const { modelSelection, containment, _spawn } = options;
-  const renewal = await collectRun(
-    backend,
-    {
-      prompt: 'Reply with OK.',
-      cwd: tmpdir(),
-      allowedTools: [],
-      timeoutMs: RENEWAL_TIMEOUT_MS,
-      ...(modelSelection ? { modelSelection } : {}),
-      ...(containment ? { containment } : {}),
-      ...(_spawn ? { _spawn } : {}),
-    },
-    null,
-  );
+  const renewalOptions: AgentOptions = {
+    prompt: 'Reply with OK.',
+    cwd: tmpdir(),
+    allowedTools: [],
+    timeoutMs: RENEWAL_TIMEOUT_MS,
+    ...(modelSelection ? { modelSelection } : {}),
+    ...(containment ? { containment } : {}),
+    ...(_spawn ? { _spawn } : {}),
+  };
+  const renewal = await runAgent(backend, renewalOptions);
   if (!renewal.ok)
     console.warn(`[runner] login renewal failed: ${formatAgentFailure(renewal.failure)}`);
 }
@@ -436,6 +443,7 @@ async function renewLogin(backend: AgentBackend, options: AgentOptions): Promise
 async function withSandbox(
   backend: AgentBackend,
   options: AgentOptions,
+  launch: Launch,
   execute: (sandbox: OpenSandbox | null) => Promise<AgentResult>,
 ): Promise<AgentResult> {
   if (options.sandbox === undefined) return execute(null);
@@ -443,7 +451,8 @@ async function withSandbox(
     backend: backend.name,
     provider: options.modelSelection?.provider,
     grants: options.sandbox,
-    env: runEnvironment(backend, options),
+    env: launch.env,
+    ...(launch.runDirectory !== null ? { readOnlyPaths: [launch.runDirectory] } : {}),
     renewLogin: () => renewLogin(backend, options),
   });
   if (!opened.ok) return failed(opened.error);
@@ -467,15 +476,11 @@ async function withSandbox(
  * FR-113: Prompt delivered via stdin.
  */
 export async function runAgent(backend: AgentBackend, options: AgentOptions): Promise<AgentResult> {
-  return withSandbox(backend, options, (sandbox) => collectRun(backend, options, sandbox));
-}
-
-async function collectRun(
-  backend: AgentBackend,
-  options: AgentOptions,
-  sandbox: OpenSandbox | null,
-): Promise<AgentResult> {
-  return withLaunch(backend, options, (launch) => collectLaunch(backend, options, launch, sandbox));
+  return withLaunch(backend, options, (launch) =>
+    withSandbox(backend, options, launch, (sandbox) =>
+      collectLaunch(backend, options, launch, sandbox),
+    ),
+  );
 }
 
 async function collectLaunch(
@@ -708,8 +713,8 @@ export async function runAgentStreaming(
   options: AgentOptions,
   onChunk: OnStreamChunk,
 ): Promise<AgentResult> {
-  return withSandbox(backend, options, (sandbox) =>
-    withLaunch(backend, options, (launch) =>
+  return withLaunch(backend, options, (launch) =>
+    withSandbox(backend, options, launch, (sandbox) =>
       streamLaunch(backend, options, onChunk, launch, sandbox),
     ),
   );

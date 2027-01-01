@@ -6,9 +6,14 @@
 
 import { mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { AgentFailure } from '../core/agent-failure.js';
-import { type LoginError, claudeAccessToken, piAuthFile } from '../core/agent-login.js';
+import {
+  type LoginError,
+  agyAuthFile,
+  claudeAccessToken,
+  piAuthFile,
+} from '../core/agent-login.js';
 import { type SandboxMount, runsSandboxed, sandboxArgv } from '../core/agent-sandbox.js';
 import { errorMessage } from '../core/error-message.js';
 import type { FileGrant } from '../core/file-grants.js';
@@ -20,6 +25,8 @@ const APP_ROOT = join(import.meta.dirname, '../..');
 const APP_PATHS = ['scripts', 'src', 'node_modules', 'package.json', 'tsconfig.json'] as const;
 
 const PI_WEB_SEARCH = '.pi/agent/skills/web-search';
+const AGY_TOKEN_PATH = '.gemini/antigravity-cli/antigravity-oauth-token-unified';
+const AGY_SESSION_PATH = '.gemini/antigravity-cli/antigravity-oauth-token-unified-session';
 
 export type SandboxRequest = {
   /** One that cannot run in this sandbox is refused. */
@@ -31,6 +38,8 @@ export type SandboxRequest = {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** Make the host's CLI renew its login, by using it. */
   readonly renewLogin: () => Promise<void>;
+  /** Host paths mounted read-only at the same path, such as a FileBackend's run directory. */
+  readonly readOnlyPaths?: readonly string[];
 };
 
 export type OpenSandbox = {
@@ -87,8 +96,20 @@ async function readLogin(
         ? ok({ env: {}, files: { '.pi/agent/auth.json': JSON.stringify(auth.value) } })
         : auth;
     }
-    case 'agy':
-      return err({ kind: 'unusable', detail: 'agy has no login for a sandbox it cannot run in' });
+    case 'agy': {
+      const raw = await readJson(join(host.home, AGY_TOKEN_PATH));
+      const auth = agyAuthFile(raw, host.now());
+      return auth.ok
+        ? ok({
+            // The empty session flag is what makes agy read the unified token file.
+            env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+            files: {
+              [AGY_TOKEN_PATH]: JSON.stringify(auth.value),
+              [AGY_SESSION_PATH]: '',
+            },
+          })
+        : auth;
+    }
     default:
       return assertNever(request.backend);
   }
@@ -131,6 +152,13 @@ async function resolveGrant(grant: FileGrant, home: string): Promise<SandboxMoun
   return { source, target, access: grant.access };
 }
 
+async function resolveReadOnlyPath(path: string): Promise<SandboxMount> {
+  if (resolve(path) !== path) {
+    throw new Error(`read-only mount must be an absolute canonical path: ${path}`);
+  }
+  return { source: await realpath(path), target: path, access: 'read' };
+}
+
 async function resolveMounts(request: SandboxRequest, home: string): Promise<SandboxMount[]> {
   const app = await Promise.all(
     APP_PATHS.map(async (name): Promise<SandboxMount> => {
@@ -144,7 +172,10 @@ async function resolveMounts(request: SandboxRequest, home: string): Promise<San
       ? [{ source: await realpath(search), target: search, access: 'read' }]
       : [];
   const granted = await Promise.all(request.grants.map((grant) => resolveGrant(grant, home)));
-  return [...app, ...skills, ...granted];
+  const readOnly = await Promise.all(
+    (request.readOnlyPaths ?? []).map((path) => resolveReadOnlyPath(path)),
+  );
+  return [...app, ...skills, ...readOnly, ...granted];
 }
 
 /** PATH entries that resolve into the Nix store; the sandbox has no others. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sandboxArgv, sandboxInstructions } from './agent-sandbox.js';
+import { runsSandboxed, sandboxArgv, sandboxInstructions } from './agent-sandbox.js';
 import { parseFileGrants } from './file-grants.js';
 
 const LAYOUT = {
@@ -13,6 +13,12 @@ const LAYOUT = {
     { source: '/home/u/notes/log', target: '/home/u/notes/log', access: 'write' },
   ],
 } as const;
+
+describe('runsSandboxed', () => {
+  it.each(['claude', 'pi', 'agy'] as const)('%s runs inside the outer sandbox', (backend) => {
+    expect(runsSandboxed(backend)).toBe(true);
+  });
+});
 
 describe('sandboxArgv', () => {
   const argv = sandboxArgv(LAYOUT, ['claude', '-p']);
@@ -34,6 +40,10 @@ describe('sandboxArgv', () => {
   it('drops the variables that lead to the host systemd manager', () => {
     expect(argv.join(' ')).toContain('--unsetenv XDG_RUNTIME_DIR');
     expect(argv.join(' ')).toContain('--unsetenv DBUS_SESSION_BUS_ADDRESS');
+  });
+
+  it('mounts /etc/hosts, which agy needs to bind its embedded server to localhost', () => {
+    expect(argv.join(' ')).toContain('--ro-bind-try /etc/hosts /etc/hosts');
   });
 });
 
