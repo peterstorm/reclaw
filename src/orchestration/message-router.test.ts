@@ -91,6 +91,7 @@ const makeDeps = (overrides: Partial<MessageRouterDeps> = {}): MessageRouterDeps
   askFood: vi.fn().mockResolvedValue('answer'),
   showTmux: vi.fn().mockResolvedValue(undefined),
   handlePower: vi.fn().mockResolvedValue(undefined),
+  handlePrs: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -1067,6 +1068,46 @@ describe('routeMessage', () => {
         456,
         expect.stringContaining(
           '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
+        ),
+      );
+    });
+  });
+
+  describe('/prs command', () => {
+    it.each(['/prs', '/PRS', '  /prs  '])(
+      'routes %j to merge desk, without an agent',
+      async (text) => {
+        const deps = makeDeps();
+        await routeMessage(makeMsg({ text }), deps);
+        expect(deps.handlePrs).toHaveBeenCalledWith(456, { ok: true, value: { kind: 'list' } });
+        expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+      },
+    );
+
+    it('routes /prs with unexpected args as a typed rejection', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/prs extra' }), deps);
+      expect(deps.handlePrs).toHaveBeenCalledWith(456, {
+        ok: false,
+        error: { kind: 'unexpected-args' },
+      });
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it.each(['/prss', '/prstatus'])('leaves %j to chat', async (text) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.handlePrs).not.toHaveBeenCalled();
+      expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
+    });
+
+    it('lists /prs in /help', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/help' }), deps);
+      expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
+        456,
+        expect.stringContaining(
+          '/prs — List open pull requests in Merge Desk and what each waits for',
         ),
       );
     });

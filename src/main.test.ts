@@ -409,6 +409,10 @@ describe('bootstrap', () => {
         .fn()
         .mockReturnValue({ tracker: mockQuotaTracker, disconnect: mockQuotaDisconnect }),
       createWorkstationPowerPortFn: () => fakePower.port,
+      runMergeDeskListFn: vi.fn().mockResolvedValue({
+        ok: true,
+        stdout: 'reclaw#65 (0d) feat(prs): waits for your answer\n',
+      }),
     };
   }
 
@@ -995,6 +999,45 @@ describe('bootstrap', () => {
         }
       },
     );
+  });
+
+  describe('merge-desk /prs wiring', () => {
+    it('routes /prs in an authorized private chat, without an agent', async () => {
+      await bootstrap(makeDeps());
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: AUTHORIZED_USER_ID,
+        text: '/prs',
+      });
+
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          AUTHORIZED_USER_ID,
+          '1 open pull request:\n\nreclaw#65 (0d) feat(prs): waits for your answer',
+          { plain: true, noPreview: true },
+        ),
+      );
+      expect(mockQueues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it('refuses /prs in a chat that is not an authorized user chat', async () => {
+      const runMergeDeskListFn = vi.fn();
+      await bootstrap({ ...makeDeps(), runMergeDeskListFn });
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: 99988877,
+        text: '/prs',
+      });
+
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          99988877,
+          'Pull requests are listed only in your own chat with me.',
+          { plain: true, noPreview: true },
+        ),
+      );
+      expect(runMergeDeskListFn).not.toHaveBeenCalled();
+    });
   });
 
   describe('power wiring', () => {

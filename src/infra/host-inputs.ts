@@ -48,7 +48,26 @@ export type HostInputResolverOptions = Readonly<{
 const MERGE_DESK_TIMEOUT_MS = 15_000;
 const MERGE_DESK_MAX_BUFFER = 4 * 1024 * 1024;
 
+<<<<<<< HEAD
 const defaultRunMergeDeskList = (): Promise<MergeDeskListOutcome> =>
+=======
+const mergeDeskFailureDetail = (
+  problem: { readonly message: string },
+  stdout: string,
+  stderr: string,
+): string => {
+  const parts = [stderr, stdout, problem.message]
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+  // Drop a later part whenever it already contains an earlier part (preferring raw stderr/stdout).
+  const distinct = parts.filter(
+    (part, index) => !parts.slice(0, index).some((earlier) => part.includes(earlier)),
+  );
+  return distinct.length > 0 ? distinct.join(' — ') : 'no diagnostic output';
+};
+
+export const runMergeDeskList = (): Promise<MergeDeskListOutcome> =>
+>>>>>>> e62d372 (feat(prs): native /prs Telegram command for Merge Desk)
   new Promise((resolve) => {
     try {
       execFile(
@@ -200,7 +219,7 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
   const agyRoot = options.agyRoot ?? join(homeDir, '.gemini', 'antigravity-cli');
   const evolveCacheDir =
     options.evolveCacheDir ?? join(homeDir, '.cache', 'reclaw', 'reclaw-evolve');
-  const runMergeDeskList = options.runMergeDeskList ?? defaultRunMergeDeskList;
+  const listMergeDesk = options.runMergeDeskList ?? runMergeDeskList;
   const gitActivityOptions: GitActivityOptions = options.gitActivity ?? {};
 
   return async (inputs, context) => {
@@ -210,7 +229,7 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
         .with(
           'merge-desk-list',
           async (): Promise<HostInputValues> => ({
-            mergeDeskList: formatMergeDeskOutcome(await runMergeDeskList()),
+            mergeDeskList: formatMergeDeskOutcome(await listMergeDesk()),
           }),
         )
         .with(

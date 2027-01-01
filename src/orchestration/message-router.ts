@@ -11,6 +11,12 @@ import { isContactsReply } from '../core/dotslash-contacts.js';
 import { errorMessage } from '../core/error-message.js';
 import { type FoodRequest, foodChoice, parseFoodCommand } from '../core/food-request.js';
 import { isMailReply, mailHeader, parseMailQuestion } from '../core/mail-search.js';
+import {
+  type PrsCommand,
+  type PrsCommandError,
+  isPrsCommand,
+  parsePrsCommand,
+} from '../core/merge-desk.js';
 import { splitMessage } from '../core/message-splitter.js';
 import {
   audioFormatToCode,
@@ -77,6 +83,7 @@ import type {
 import { runDlqCommand } from './dlq-command.js';
 import type { FoodDesk } from './food-desk.js';
 import type { MailSearch } from './mail-handler.js';
+import type { MergeDesk } from './merge-desk.js';
 import type { PowerDesk } from './power-desk.js';
 import type { TmuxDesk } from './tmux-desk.js';
 
@@ -104,6 +111,8 @@ export type MessageRouterDeps = {
   readonly showTmux: TmuxDesk['overview'];
   /** Answers /power in the chat. */
   readonly handlePower: PowerDesk['handle'];
+  /** Answers /prs in the chat. */
+  readonly handlePrs: MergeDesk['handle'];
 };
 
 // ─── Command Discriminated Union ─────────────────────────────────────────────
@@ -123,6 +132,7 @@ type Command =
   | { readonly kind: 'dlq' }
   | { readonly kind: 'tmux' }
   | { readonly kind: 'power'; readonly request: Result<PowerCommand, PowerCommandError> }
+  | { readonly kind: 'prs'; readonly request: Result<PrsCommand, PrsCommandError> }
   | { readonly kind: 'help' }
   | { readonly kind: 'chat' };
 
@@ -144,6 +154,9 @@ function parseCommandKind(text: string): Command {
   if (isTmuxCommand(trimmed)) return { kind: 'tmux' };
   if (isPowerCommand(trimmed)) {
     return { kind: 'power', request: parsePowerCommand(trimmed) };
+  }
+  if (isPrsCommand(trimmed)) {
+    return { kind: 'prs', request: parsePrsCommand(trimmed) };
   }
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
@@ -207,6 +220,7 @@ export async function routeMessage(
     .with({ kind: 'dlq' }, () => complete(routeDlqCommand(msg, deps)))
     .with({ kind: 'tmux' }, () => complete(deps.showTmux(msg.chatId)))
     .with({ kind: 'power' }, ({ request }) => complete(deps.handlePower(msg.chatId, request)))
+    .with({ kind: 'prs' }, ({ request }) => complete(deps.handlePrs(msg.chatId, request)))
     .with({ kind: 'chat' }, () => routeChatMessage(msg, deps, userIdResult.value))
     .exhaustive();
 }
@@ -487,6 +501,7 @@ const HELP_TEXT = [
   '/dlq clear — Remove stale/unreadable failed jobs',
   '/tmux — What runs in tmux on this machine. Press a number to look, reply to write to an agent',
   '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
+  '/prs — List open pull requests in Merge Desk and what each waits for',
   '',
   '/remind <duration|time> <message> — Set a one-shot reminder',
   '/remind every <interval|day> [at <time>] <message> — Recurring reminder',

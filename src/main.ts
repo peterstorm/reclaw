@@ -6,7 +6,7 @@ import { formatAgentFailure } from './core/agent-failure.js';
 import { createAsyncMutex } from './core/async-mutex.js';
 import { describeChatFallback, skillsWithInertFallback } from './core/backend-fallback.js';
 import type { FugueAccess, ShownReviews } from './core/fugue-review.js';
-import type { HostInputResolver } from './core/host-inputs.js';
+import type { HostInputResolver, MergeDeskListOutcome } from './core/host-inputs.js';
 import {
   type ServiceModelSelections,
   resolveModelSelection,
@@ -42,6 +42,7 @@ import type { handleChatJob } from './orchestration/chat-handler.js';
 import type { FoodDesk } from './orchestration/food-desk.js';
 import type { FugueReviews } from './orchestration/fugue-reviews.js';
 import type { MailSearch } from './orchestration/mail-handler.js';
+import type { MergeDesk } from './orchestration/merge-desk.js';
 import { routeMessage } from './orchestration/message-router.js';
 import type { handlePodcastJob } from './orchestration/podcast-handler.js';
 import { type Polling, startPolling } from './orchestration/polling.js';
@@ -97,6 +98,7 @@ export type BootstrapDeps = {
   readonly createShownReviewsFn?: () => ShownReviews;
   readonly createTmuxFn?: typeof createTmux;
   readonly createWorkstationPowerPortFn?: () => WorkstationPowerPort;
+  readonly runMergeDeskListFn?: () => Promise<MergeDeskListOutcome>;
 };
 
 // ─── Wiring types ─────────────────────────────────────────────────────────────
@@ -168,6 +170,7 @@ type Components = {
   readonly askFood: FoodDesk;
   /** Undefined when no Fugue host is configured. */
   readonly fugueReviews: FugueReviews | undefined;
+  readonly mergeDesk: MergeDesk;
   readonly power: PowerDesk;
   readonly tmux: TmuxDesk;
   readonly telegram: TelegramAdapter;
@@ -491,6 +494,7 @@ type InjectedComponents = Pick<
   | 'createNotebookLMAdapterFn'
   | 'createTmuxFn'
   | 'createWorkstationPowerPortFn'
+  | 'runMergeDeskListFn'
 >;
 
 async function buildComponents(
@@ -517,6 +521,7 @@ async function buildComponents(
   const scripts = createScriptModules(config.skillsDir, factories.importScriptModuleFn);
   reconcileOnRegistryChange(skillWatcher, scripts, scheduler, config.agentBackend);
   const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
+  const mergeDesk = await mergeDeskFor(telegram, config, injected.runMergeDeskListFn);
   const power = await powerDeskFor(telegram, config, injected.createWorkstationPowerPortFn);
   const fugueReviews = await fugueReviewsIn(telegram, redisStores.fugue, config);
   // tmux first: it needs no Redis to know which messages are its own.
@@ -538,6 +543,7 @@ async function buildComponents(
     searchMail: await mailSearch(config),
     askFood: await foodRequests(),
     fugueReviews,
+    mergeDesk,
     power,
     tmux,
   };
@@ -573,6 +579,23 @@ async function tmuxDeskFor(
     chatIds: config.authorizedUserIds,
     pause: (ms) => pause(ms),
     now: Date.now,
+  });
+}
+
+/** Open pull requests in Merge Desk, listed on demand in authorized users' private chats. */
+async function mergeDeskFor(
+  telegram: TelegramAdapter,
+  config: Pick<AppConfig, 'authorizedUserIds'>,
+  runMergeDeskListFn: BootstrapDeps['runMergeDeskListFn'],
+): Promise<MergeDesk> {
+  const [{ runMergeDeskList }, { createMergeDesk }] = await Promise.all([
+    import('./infra/host-inputs.js'),
+    import('./orchestration/merge-desk.js'),
+  ]);
+  return createMergeDesk({
+    runList: runMergeDeskListFn ?? runMergeDeskList,
+    telegram,
+    chatIds: config.authorizedUserIds,
   });
 }
 
@@ -972,12 +995,13 @@ function routeTelegramMessages(
     | 'notebookLM'
     | 'searchMail'
     | 'askFood'
+    | 'mergeDesk'
     | 'power'
     | 'tmux'
   >,
 ): void {
   const { telegram, sessionStore, queues, quotaTracker, skillWatcher, notebookLM } = components;
-  const { searchMail, askFood, power, tmux } = components;
+  const { searchMail, askFood, mergeDesk, power, tmux } = components;
   telegram.onMessage((msg) =>
     routeMessage(msg, {
       telegram,
@@ -992,6 +1016,7 @@ function routeTelegramMessages(
       askFood,
       showTmux: tmux.overview,
       handlePower: power.handle,
+      handlePrs: mergeDesk.handle,
     }),
   );
 }
