@@ -1,9 +1,10 @@
 // ─── Host-collected skill inputs ─────────────────────────────────────────────
 //
 // Scheduled skills cannot always reach what they need from inside their
-// sandbox: merge-desk and the transcript directories (Claude, Pi, agy) live on
-// the host. This adapter collects those inputs before the run and hands them to
-// the prompt builder as typed variables.
+// sandbox: merge-desk, the transcript directories (Claude, Pi, agy), and the
+// host's GitHub login for `gh api` live on the host. This adapter collects
+// those inputs before the run and hands them to the prompt builder as typed
+// variables.
 
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -22,7 +23,7 @@ import {
 } from '../core/host-inputs.js';
 import { AGY_CHAT_AGENT_NAME } from '../core/transcript-records.js';
 import { listAgyConversations } from './agy-conversations.js';
-import { type GhRunner, type GitActivityOptions, collectGitActivity } from './git-activity.js';
+import { type GitActivityOptions, collectGitActivity } from './git-activity.js';
 import {
   findRecentJsonlFiles,
   resolveTranscriptDirectories,
@@ -30,15 +31,12 @@ import {
 } from './transcript-store.js';
 
 export type { HostInputContext, HostInputResolver, HostInputValues, MergeDeskListOutcome };
-export type { GhRunner };
+export type { GhRunner } from './git-activity.js';
 export { formatMergeDeskOutcome };
 
 export type HostInputResolverOptions = Readonly<{
   readonly runMergeDeskList?: () => Promise<MergeDeskListOutcome>;
-  readonly runGh?: GhRunner;
-  readonly gitActivityPerCallTimeoutMs?: number;
-  readonly gitActivityOverallTimeoutMs?: number;
-  readonly gitActivityBranchConcurrency?: number;
+  readonly gitActivity?: GitActivityOptions | undefined;
   readonly homeDir?: string;
   readonly piSessionDir?: string;
   readonly agyRoot?: string;
@@ -203,18 +201,7 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
   const evolveCacheDir =
     options.evolveCacheDir ?? join(homeDir, '.cache', 'reclaw', 'reclaw-evolve');
   const runMergeDeskList = options.runMergeDeskList ?? defaultRunMergeDeskList;
-  const gitActivityOptions: GitActivityOptions = {
-    ...(options.runGh !== undefined ? { runGh: options.runGh } : {}),
-    ...(options.gitActivityPerCallTimeoutMs !== undefined
-      ? { perCallTimeoutMs: options.gitActivityPerCallTimeoutMs }
-      : {}),
-    ...(options.gitActivityOverallTimeoutMs !== undefined
-      ? { overallTimeoutMs: options.gitActivityOverallTimeoutMs }
-      : {}),
-    ...(options.gitActivityBranchConcurrency !== undefined
-      ? { branchConcurrency: options.gitActivityBranchConcurrency }
-      : {}),
-  };
+  const gitActivityOptions: GitActivityOptions = options.gitActivity ?? {};
 
   return async (inputs, context) => {
     const values: { -readonly [K in keyof HostInputValues]: HostInputValues[K] } = {};

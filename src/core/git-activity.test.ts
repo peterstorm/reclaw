@@ -25,7 +25,10 @@ import {
 
 const CPH = 'Europe/Copenhagen';
 
-const activeRepo = (fullName: string, pushedAt = '2026-06-13T10:00:00Z'): ActiveRepo => ({
+const activeRepo = (
+  fullName: string,
+  pushedAt: string | null = '2026-06-13T10:00:00Z',
+): ActiveRepo => ({
   fullName,
   pushedAt,
 });
@@ -49,25 +52,21 @@ describe('git-activity profiles', () => {
       'weekly-review',
     ]);
     expect(gitActivityProfile('evening-journal')).toEqual({
-      skillId: 'evening-journal',
       window: { kind: 'local-day-start' },
       perPage: 20,
       format: 'messages',
     });
     expect(gitActivityProfile('weekly-review')).toEqual({
-      skillId: 'weekly-review',
       window: { kind: 'days-ago', days: 7 },
       perPage: 50,
       format: 'messages',
     });
     expect(gitActivityProfile('monthly-review')).toEqual({
-      skillId: 'monthly-review',
       window: { kind: 'previous-month-start' },
       perPage: 100,
       format: 'messages',
     });
     expect(gitActivityProfile('insights-engine')).toEqual({
-      skillId: 'insights-engine',
       window: { kind: 'days-ago', days: 14 },
       perPage: 100,
       format: 'counts',
@@ -200,7 +199,7 @@ describe('gh argv builders', () => {
   it('builds the paginated branch query', () => {
     expect(buildBranchesArgs('peterstorm/loom')).toEqual([
       'api',
-      'repos/peterstorm/loom/branches',
+      'repos/peterstorm/loom/branches?per_page=100',
       '--paginate',
       '--jq',
       '.[] | {name}',
@@ -222,7 +221,7 @@ describe('gh argv builders', () => {
       '-f',
       'per_page=50',
       '--jq',
-      '.[] | {sha, title: (.commit.message | split("\\n")[0])}',
+      '.[] | {sha, title: ((.commit.message // "") | split("\\n")[0] // "")}',
     ]);
   });
 
@@ -253,7 +252,7 @@ describe('gh argv builders', () => {
     for (const repo of ['peterstorm/loom', 'owner/repo.js', 'a-b/c_d.e']) {
       const args = buildBranchesArgs(repo);
       expect(args.filter((arg) => arg.includes(repo))).toHaveLength(1);
-      expect(args[1]).toBe(`repos/${repo}/branches`);
+      expect(args[1]).toBe(`repos/${repo}/branches?per_page=100`);
     }
     const hostile = 'owner/repo; rm -rf / $(x)';
     const commits = buildCommitsArgs(hostile, 'main', '2026-01-01T00:00:00Z', 20);
@@ -281,6 +280,24 @@ describe('parseActiveRepos', () => {
     expect(parseActiveRepos('\n  \n')).toEqual({ ok: true, value: [] });
   });
 
+  it('accepts valid names starting with punctuation and null pushed_at for empty repositories', () => {
+    const raw = [
+      JSON.stringify({ full_name: 'peterstorm/.github', pushed_at: '2026-06-13T10:00:00Z' }),
+      JSON.stringify({ full_name: 'peterstorm/_repo', pushed_at: '2026-06-13T10:00:00Z' }),
+      JSON.stringify({ full_name: 'peterstorm/-repo', pushed_at: '2026-06-13T10:00:00Z' }),
+      JSON.stringify({ full_name: 'peterstorm/empty', pushed_at: null }),
+    ].join('\n');
+    expect(parseActiveRepos(raw)).toEqual({
+      ok: true,
+      value: [
+        { fullName: 'peterstorm/.github', pushedAt: '2026-06-13T10:00:00Z' },
+        { fullName: 'peterstorm/_repo', pushedAt: '2026-06-13T10:00:00Z' },
+        { fullName: 'peterstorm/-repo', pushedAt: '2026-06-13T10:00:00Z' },
+        { fullName: 'peterstorm/empty', pushedAt: null },
+      ],
+    });
+  });
+
   it.each([
     ['malformed JSON', '{not json'],
     ['a JSON array', '[]'],
@@ -303,6 +320,18 @@ describe('parseActiveRepos', () => {
       'a parent segment',
       JSON.stringify({ full_name: '../loom', pushed_at: '2026-06-13T10:00:00Z' }),
     ],
+    [
+      'a dot repository',
+      JSON.stringify({ full_name: 'peterstorm/.', pushed_at: '2026-06-13T10:00:00Z' }),
+    ],
+    [
+      'an embedded double dot in the repository',
+      JSON.stringify({ full_name: 'peterstorm/repo..evil', pushed_at: '2026-06-13T10:00:00Z' }),
+    ],
+    [
+      'an embedded double dot in the owner',
+      JSON.stringify({ full_name: 'a..b/loom', pushed_at: '2026-06-13T10:00:00Z' }),
+    ],
     ['empty owner', JSON.stringify({ full_name: '/loom', pushed_at: '2026-06-13T10:00:00Z' })],
   ])('rejects %s', (_label, raw) => {
     const parsed = parseActiveRepos(raw);
@@ -322,12 +351,13 @@ describe('parseActiveRepos', () => {
 describe('activeReposSince', () => {
   const repos: readonly ActiveRepo[] = [
     activeRepo('peterstorm/old', '2026-06-05T23:59:59Z'),
+    activeRepo('peterstorm/empty', null),
     activeRepo('peterstorm/edge', '2026-06-06T12:34:56Z'),
     activeRepo('peterstorm/new', '2026-06-13T10:00:00Z'),
     activeRepo('peterstorm/new', '2026-06-13T11:00:00Z'),
   ];
 
-  it('keeps repos pushed at or after the cutoff, in order, deduplicated', () => {
+  it('keeps repos pushed at or after the cutoff, in order, deduplicated and skips empty repos', () => {
     expect(activeReposSince(repos, '2026-06-06T12:34:56Z')).toEqual([
       'peterstorm/edge',
       'peterstorm/new',
@@ -360,6 +390,7 @@ describe('parseCommits', () => {
       JSON.stringify({ sha: 'abcdef1234567890', title: 'Fix the thing\n\nBody line' }),
       JSON.stringify({ sha: 'ABCDEF1', title: '  Trim me  \r\nsecond line' }),
       JSON.stringify({ sha: '1234567', title: 'Line one\u2028line two' }),
+      JSON.stringify({ sha: '7654321', title: '' }),
     ].join('\n');
     expect(parseCommits(raw)).toEqual({
       ok: true,
@@ -367,6 +398,7 @@ describe('parseCommits', () => {
         { sha: 'abcdef1234567890', title: 'Fix the thing' },
         { sha: 'abcdef1', title: 'Trim me' },
         { sha: '1234567', title: 'Line one' },
+        { sha: '7654321', title: '' },
       ],
     });
     expect(parseCommits('')).toEqual({ ok: true, value: [] });
@@ -569,6 +601,29 @@ describe('formatGitActivity', () => {
     expect(noRepos).not.toBe('ALL_CLEAR');
   });
 
+  it('renders zero-commit repositories and blank titles with placeholders in messages format', () => {
+    const result = formatGitActivity(
+      {
+        kind: 'complete',
+        snapshot: {
+          cutoff: '2026-06-06T12:34:56Z',
+          repos: [
+            { repo: 'peterstorm/empty', commits: [], pullRequests: [] },
+            {
+              repo: 'peterstorm/loom',
+              commits: [{ branch: 'main', sha: 'aaaaaaa', title: '   ' }],
+              pullRequests: [pr(1, 'main', ' ')],
+            },
+          ],
+        },
+      },
+      'messages',
+    );
+    expect(result).toContain('peterstorm/empty\n(no commits in this window)');
+    expect(result).toContain('main aaaaaaa (no message)');
+    expect(result).toContain('peterstorm/loom #1 [main] (no message)');
+  });
+
   it('formats failure and partial blocks with capped, single-line details', () => {
     expect(formatGitActivity({ kind: 'failed', detail: '  auth broken  ' }, 'messages')).toBe(
       '(git-activity failed: auth broken)',
@@ -646,6 +701,26 @@ describe('classifyGhFailure', () => {
     expect(classifyGhFailure({ message: 'ETIMEDOUT', code: 'ETIMEDOUT' })).toBe('timeout');
     expect(classifyGhFailure({ message: 'execFile timed out' })).toBe('timeout');
     expect(classifyGhFailure({ message: 'HTTP 500: Internal Server Error' })).toBe('other');
+  });
+
+  it('calls a killed process a timeout before reading its stderr', () => {
+    expect(
+      classifyGhFailure({
+        message: 'Command failed',
+        stderr: 'API rate limit exceeded',
+        killed: true,
+      }),
+    ).toBe('timeout');
+  });
+
+  it('does not mistake paginated JSON on stdout for a fatal error', () => {
+    expect(
+      classifyGhFailure({
+        message: 'Command failed: gh api repos/o/r/pulls',
+        stderr: '',
+        stdout: JSON.stringify({ title: 'fix auth unauthorized rate limit' }),
+      }),
+    ).toBe('other');
   });
 
   it('treats only missing-gh, auth and rate-limit as fatal', () => {

@@ -54,12 +54,12 @@ const wallTimeAsUtc = (instant: number, formatter: Intl.DateTimeFormat): number 
  *
  * Converts the wall-clock time with the Intl offset at the naive instant and
  * then at the first guess (the two passes handle DST). If local midnight does
- * not exist — some zones spring forward at `00:00`, as Chile does — the first
- * instant whose local date is `date` is returned instead, found by bisection.
+ * not exist — some zones spring forward at `00:00`, as Chile does, or skip a
+ * calendar date — the first instant whose local date is `date` or later is
+ * returned instead, found by bisection.
  */
-export function localMidnightUtc(date: string, timeZone: string): Date {
+export function localMidnightUtc(date: IsoDate, timeZone: string): Date {
   const naive = Date.parse(`${date}T00:00:00Z`);
-  if (Number.isNaN(naive)) throw new RangeError(`Invalid local date: ${date}`);
 
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -77,9 +77,10 @@ export function localMidnightUtc(date: string, timeZone: string): Date {
   const candidate = new Date(secondGuess);
   if (localDate(candidate, timeZone) === date) return candidate;
 
-  // The local midnight fell in a DST gap or fold: find the first instant whose
-  // local calendar date is `date`. Local dates only move forward over time, so
-  // the predicate is monotone and can be bisected to the second.
+  // The local midnight fell in a DST gap or fold, or the calendar date was
+  // skipped. Find the first instant whose local calendar date is `date` or
+  // later. Local dates only move forward over time, so the predicate is
+  // monotone and can be bisected to the second.
   let lowSeconds = Math.floor((naive - 18 * MS_PER_HOUR) / 1000);
   let highSeconds = Math.ceil((naive + 18 * MS_PER_HOUR) / 1000);
   while (lowSeconds < highSeconds) {
@@ -90,6 +91,5 @@ export function localMidnightUtc(date: string, timeZone: string): Date {
       highSeconds = midSeconds;
     }
   }
-  const found = new Date(lowSeconds * 1000);
-  return localDate(found, timeZone) === date ? found : candidate;
+  return new Date(lowSeconds * 1000);
 }

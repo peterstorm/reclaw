@@ -128,8 +128,9 @@ branches found in Step B with what's already in review.
 
 ## Notes / gotchas
 
-- The `peterstorm/REPO` org/owner is hardcoded — all reclaw skills run
-  against this account.
+- The shell recipe above hardcodes the `peterstorm` owner; the host
+  `git-activity` adapter instead queries `user/repos` and uses each result's
+  `full_name`, so it is not limited to that hardcoded string.
 - The branch list call (`repos/.../branches`) doesn't expose deleted
   branches. Recently deleted feature branches won't appear even if their
   commits are in the cutoff window.

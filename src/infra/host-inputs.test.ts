@@ -444,7 +444,7 @@ describe('createHostInputResolver', () => {
           stdout: jsonl([{ full_name: 'peterstorm/loom', pushed_at: '2026-12-31T05:30:00Z' }]),
         };
       }
-      if (args.some((arg) => arg.startsWith('repos/') && arg.endsWith('/branches'))) {
+      if (args.some((arg) => arg.startsWith('repos/') && arg.includes('/branches'))) {
         return { ok: true, stdout: jsonl([{ name: 'main' }]) };
       }
       if (args.some((arg) => arg.startsWith('repos/') && arg.endsWith('/commits'))) {
@@ -456,7 +456,7 @@ describe('createHostInputResolver', () => {
       throw new Error(`unexpected gh args: ${args.join(' ')}`);
     };
 
-    const result = await resolver({ runGh })(['git-activity'], {
+    const result = await resolver({ gitActivity: { runGh } })(['git-activity'], {
       ...context(),
       skillId: 'evening-journal' as HostInputContext['skillId'],
     });

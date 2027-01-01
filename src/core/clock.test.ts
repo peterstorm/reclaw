@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { localDate, localDayOfWeek, localMidnightUtc } from './clock.js';
+import { isoDateSchema } from './iso-date.js';
 
 const CPH = 'Europe/Copenhagen';
 
@@ -27,7 +28,7 @@ describe('localDate', () => {
 
 describe('localMidnightUtc', () => {
   const midnight = (date: string, timeZone = CPH): string =>
-    localMidnightUtc(date, timeZone).toISOString();
+    localMidnightUtc(isoDateSchema.parse(date), timeZone).toISOString();
 
   it('converts local midnight in winter (CET) to UTC', () => {
     expect(midnight('2026-01-15')).toBe('2026-01-14T23:00:00.000Z');
@@ -54,24 +55,32 @@ describe('localMidnightUtc', () => {
     expect(midnight('2024-09-08', 'America/Santiago')).toBe('2024-09-08T04:00:00.000Z');
   });
 
+  it('returns the first instant after a calendar date that was skipped', () => {
+    // Samoa skipped 2011-12-30 entirely, jumping from the 29th to the 31st.
+    expect(midnight('2011-12-30', 'Pacific/Apia')).toBe('2011-12-30T10:00:00.000Z');
+  });
+
   it('handles a non-European zone and UTC', () => {
     expect(midnight('2026-02-01', 'America/New_York')).toBe('2026-02-01T05:00:00.000Z');
     expect(midnight('2026-02-01', 'UTC')).toBe('2026-02-01T00:00:00.000Z');
   });
 
-  it('returns an instant on the requested local date for every day and zone', () => {
+  it('returns the first instant on the requested local date for every day and zone', () => {
     const day = fc
       .integer({ min: 0, max: 3650 })
       .map((offset) =>
-        new Date(Date.UTC(2020, 0, 1) + offset * 86_400_000).toISOString().slice(0, 10),
+        isoDateSchema.parse(
+          new Date(Date.UTC(2020, 0, 1) + offset * 86_400_000).toISOString().slice(0, 10),
+        ),
       );
     fc.assert(
       fc.property(
         day,
-        fc.constantFrom(CPH, 'America/New_York', 'UTC', 'Asia/Tokyo'),
+        fc.constantFrom(CPH, 'America/New_York', 'America/Santiago', 'UTC', 'Asia/Tokyo'),
         (date, tz) => {
           const result = localMidnightUtc(date, tz);
           expect(localDate(result, tz)).toBe(date);
+          expect(localDate(new Date(result.getTime() - 1000), tz)).not.toBe(date);
         },
       ),
     );

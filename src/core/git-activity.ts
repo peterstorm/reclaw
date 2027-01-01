@@ -28,7 +28,6 @@ export type GitActivityWindow =
   | Readonly<{ readonly kind: 'previous-month-start' }>;
 
 export type GitActivityProfile = Readonly<{
-  readonly skillId: GitActivitySkillId;
   readonly window: GitActivityWindow;
   /** Page size for the per-branch commit query. */
   readonly perPage: number;
@@ -37,25 +36,21 @@ export type GitActivityProfile = Readonly<{
 
 export const GIT_ACTIVITY_PROFILES: Readonly<Record<GitActivitySkillId, GitActivityProfile>> = {
   'evening-journal': {
-    skillId: 'evening-journal',
     window: { kind: 'local-day-start' },
     perPage: 20,
     format: 'messages',
   },
   'weekly-review': {
-    skillId: 'weekly-review',
     window: { kind: 'days-ago', days: 7 },
     perPage: 50,
     format: 'messages',
   },
   'monthly-review': {
-    skillId: 'monthly-review',
     window: { kind: 'previous-month-start' },
     perPage: 100,
     format: 'messages',
   },
   'insights-engine': {
-    skillId: 'insights-engine',
     window: { kind: 'days-ago', days: 14 },
     perPage: 100,
     format: 'counts',
@@ -116,7 +111,7 @@ export function buildActiveReposArgs(): readonly string[] {
 }
 
 export function buildBranchesArgs(fullName: string): readonly string[] {
-  return ['api', `repos/${fullName}/branches`, '--paginate', '--jq', '.[] | {name}'];
+  return ['api', `repos/${fullName}/branches?per_page=100`, '--paginate', '--jq', '.[] | {name}'];
 }
 
 export function buildCommitsArgs(
@@ -138,7 +133,7 @@ export function buildCommitsArgs(
     '-f',
     `per_page=${perPage}`,
     '--jq',
-    '.[] | {sha, title: (.commit.message | split("\\n")[0])}',
+    '.[] | {sha, title: ((.commit.message // "") | split("\\n")[0] // "")}',
   ];
 }
 
@@ -153,7 +148,7 @@ export function buildOpenPullRequestsArgs(fullName: string): readonly string[] {
 
 // ─── Strict JSONL parsers ─────────────────────────────────────────────────────
 
-const FULL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const FULL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 const SHA_RE = /^[0-9a-fA-F]{7,64}$/;
 const LINE_BREAK_RE = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
 
@@ -165,7 +160,11 @@ const hasControlChar = (raw: string): boolean => {
   return false;
 };
 
-const isValidFullName = (raw: string): boolean => FULL_NAME_RE.test(raw) && !raw.includes('..');
+const isValidFullName = (raw: string): boolean => {
+  if (!FULL_NAME_RE.test(raw) || raw.includes('..')) return false;
+  const [owner, repo] = raw.split('/');
+  return owner !== undefined && repo !== undefined && owner !== '.' && repo !== '.';
+};
 
 const isValidBranchName = (raw: string): boolean => raw.length > 0 && !hasControlChar(raw);
 
@@ -196,16 +195,18 @@ const parseJsonl = <T>(
 
 export type ActiveRepo = Readonly<{
   readonly fullName: string;
-  readonly pushedAt: string;
+  /** Null for an empty repository GitHub has never recorded a push for. */
+  readonly pushedAt: string | null;
 }>;
 
 export function parseActiveRepos(raw: string): Result<readonly ActiveRepo[], string> {
-  return parseJsonl(raw, (record) => {
+  return parseJsonl<ActiveRepo>(raw, (record) => {
     const fullName = record.full_name;
     if (typeof fullName !== 'string') return err('full_name must be a string');
     if (!isValidFullName(fullName)) return err(`invalid repository full_name: ${fullName}`);
     const pushedAt = record.pushed_at;
-    if (typeof pushedAt !== 'string') return err('pushed_at must be a string');
+    if (pushedAt === null) return ok({ fullName, pushedAt: null });
+    if (typeof pushedAt !== 'string') return err('pushed_at must be a string or null');
     if (Number.isNaN(Date.parse(pushedAt))) return err('pushed_at must be an ISO timestamp');
     return ok({ fullName, pushedAt });
   });
@@ -218,7 +219,8 @@ export function activeReposSince(repos: readonly ActiveRepo[], since: string): r
   const seen = new Set<string>();
   const names: string[] = [];
   for (const repo of repos) {
-    if (Date.parse(repo.pushedAt) < sinceMs || seen.has(repo.fullName)) continue;
+    if (repo.pushedAt === null || Date.parse(repo.pushedAt) < sinceMs) continue;
+    if (seen.has(repo.fullName)) continue;
     seen.add(repo.fullName);
     names.push(repo.fullName);
   }
@@ -441,9 +443,10 @@ export const GIT_ACTIVITY_PER_CALL_TIMEOUT_MS = 60_000;
 export const GIT_ACTIVITY_OVERALL_TIMEOUT_MS = 300_000;
 export const GIT_ACTIVITY_BRANCH_CONCURRENCY = 8;
 
-export type GhFailureKind = 'missing-gh' | 'auth' | 'rate-limit' | 'timeout' | 'other';
+export type FatalGhFailureKind = 'missing-gh' | 'auth' | 'rate-limit';
+export type GhFailureKind = FatalGhFailureKind | 'timeout' | 'other';
 
-export function isFatalGhFailure(kind: GhFailureKind): boolean {
+export function isFatalGhFailure(kind: GhFailureKind): kind is FatalGhFailureKind {
   return kind === 'missing-gh' || kind === 'auth' || kind === 'rate-limit';
 }
 
@@ -455,11 +458,19 @@ export type GhDiagnostic = Readonly<{
   readonly killed?: boolean | undefined;
 }>;
 
-/** Classify a failed `gh` invocation: missing binary, auth, rate limit, timeout, or other. */
+/**
+ * Classify a failed `gh` invocation: missing binary, auth, rate limit, timeout, or other.
+ *
+ * Stdout is paginated JSON data and may contain commit titles that read like errors, so it is
+ * inspected only when stderr and the process message carry no text. A killed process is a
+ * timeout before any stderr pattern: it stopped mid-call, not because GitHub refused it.
+ */
 export function classifyGhFailure(diagnostic: GhDiagnostic): GhFailureKind {
-  const text = [diagnostic.stderr ?? '', diagnostic.stdout ?? '', diagnostic.message]
-    .join('\n')
-    .toLowerCase();
+  const stderr = (diagnostic.stderr ?? '').trim();
+  const message = diagnostic.message.trim();
+  const text = (
+    stderr !== '' ? `${stderr}\n${message}` : message !== '' ? message : (diagnostic.stdout ?? '')
+  ).toLowerCase();
 
   if (
     diagnostic.code === 'ENOENT' ||
@@ -468,6 +479,9 @@ export function classifyGhFailure(diagnostic: GhDiagnostic): GhFailureKind {
     /\bspawn gh\b.*\bfailed\b/.test(text)
   ) {
     return 'missing-gh';
+  }
+  if (diagnostic.killed === true || diagnostic.code === 'ETIMEDOUT') {
+    return 'timeout';
   }
   if (/rate limit|secondary rate|abuse detection|http 429|too many requests/.test(text)) {
     return 'rate-limit';
@@ -479,11 +493,7 @@ export function classifyGhFailure(diagnostic: GhDiagnostic): GhFailureKind {
   ) {
     return 'auth';
   }
-  if (
-    diagnostic.killed === true ||
-    diagnostic.code === 'ETIMEDOUT' ||
-    /\btimed? ?out\b|\btimeout\b/.test(text)
-  ) {
+  if (/\btimed? ?out\b|\btimeout\b/.test(text)) {
     return 'timeout';
   }
   return 'other';

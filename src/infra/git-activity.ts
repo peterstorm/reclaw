@@ -17,7 +17,6 @@ import {
   type GhRunner,
   type GitActivityCollection,
   type GitActivityProfile,
-  type PullRequest,
   type RepoActivity,
   activeReposSince,
   buildActiveReposArgs,
@@ -37,8 +36,9 @@ import {
 } from '../core/git-activity.js';
 import { failureDetail } from '../core/host-inputs.js';
 import type { HostInputContext } from '../core/host-inputs.js';
+import type { Result } from '../core/types.js';
 
-export type { GhCallOptions, GhFailure, GhResult, GhRunner } from '../core/git-activity.js';
+export type { GhRunner } from '../core/git-activity.js';
 
 const GIT_ACTIVITY_MAX_BUFFER = 16 * 1024 * 1024;
 
@@ -97,21 +97,29 @@ const positiveOr = (value: number | undefined, fallback: number): number =>
 const positiveIntOr = (value: number | undefined, fallback: number): number =>
   value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
 
-/** Resolve after `ms` with null when `promise` has not settled; clears its timer on settlement. */
+/** Resolve after `ms` with null when `promise` has not settled; clears its timer on either outcome. */
 const raceWithTimeout = <T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       resolve(null);
     }, timeoutMs);
-    promise.then((value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
   });
 
 const failedCollection = (detail: string, format: GitActivityProfile['format']): string =>
@@ -138,7 +146,12 @@ export async function collectGitActivity(
     GIT_ACTIVITY_BRANCH_CONCURRENCY,
   );
   const deadlineAt = Date.now() + overallTimeoutMs;
-  const cutoff = computeGitActivityCutoff(profile, context.now, context.timezone);
+  let cutoff: string;
+  try {
+    cutoff = computeGitActivityCutoff(profile, context.now, context.timezone);
+  } catch (error) {
+    return failedCollection(`invalid cutoff: ${errorMessage(error)}`, profile.format);
+  }
 
   const problems: string[] = [];
   let fatal: GhFailure | undefined;
@@ -167,9 +180,8 @@ export async function collectGitActivity(
         }),
       timeoutMs,
     );
-    if (result === null && hitsDeadline) deadlineHit = true;
-    if (Date.now() >= deadlineAt) deadlineHit = true;
     if (result === null) {
+      if (hitsDeadline) deadlineHit = true;
       return {
         ok: false,
         failure: { kind: 'timeout', detail: `gh call timed out after ${timeoutMs}ms` },
@@ -204,29 +216,20 @@ export async function collectGitActivity(
   ): Promise<readonly BranchCommits[]> => {
     const branchResults: BranchCommits[] = [];
     const failures: string[] = [];
-    let aborted = false;
     let nextIndex = 0;
     const workers = Math.min(branchConcurrency, branchNames.length);
     const worker = async (): Promise<void> => {
-      while (!aborted) {
-        if (fatal !== undefined || deadlineHit) {
-          aborted = true;
-          return;
-        }
+      while (fatal === undefined && !deadlineHit) {
         const index = nextIndex;
         nextIndex += 1;
         if (index >= branchNames.length) return;
         const branch = branchNames[index];
         if (branch === undefined) return;
         const result = await callGh(buildCommitsArgs(repo, branch, cutoff, profile.perPage));
-        if (deadlineHit) {
-          aborted = true;
-          return;
-        }
+        if (deadlineHit) return;
         if (!result.ok) {
           if (isFatalGhFailure(result.failure.kind)) {
             if (fatal === undefined) fatal = result.failure;
-            aborted = true;
             return;
           }
           failures.push(`${branch}: ${result.failure.detail}`);
@@ -247,56 +250,47 @@ export async function collectGitActivity(
     return branchResults;
   };
 
-  const collectRepo = async (repo: string): Promise<RepoActivity> => {
-    let branchNames: readonly string[] = [];
-    const branchesResult = await callGh(buildBranchesArgs(repo));
-    if (!deadlineHit) {
-      if (!branchesResult.ok) {
-        if (isFatalGhFailure(branchesResult.failure.kind)) {
-          if (fatal === undefined) fatal = branchesResult.failure;
-        } else {
-          problems.push(`${repo}: branches query failed: ${branchesResult.failure.detail}`);
-        }
+  const runQuery = async <T>(
+    repo: string,
+    label: string,
+    args: readonly string[],
+    parse: (raw: string) => Result<T, string>,
+  ): Promise<T | null> => {
+    const result = await callGh(args);
+    if (deadlineHit) return null;
+    if (!result.ok) {
+      if (isFatalGhFailure(result.failure.kind)) {
+        if (fatal === undefined) fatal = result.failure;
       } else {
-        const parsed = parseBranches(branchesResult.stdout);
-        if (!parsed.ok) {
-          problems.push(`${repo}: invalid branches output: ${parsed.error}`);
-        } else {
-          branchNames = parsed.value;
-        }
+        problems.push(`${repo}: ${label} query failed: ${result.failure.detail}`);
       }
+      return null;
     }
+    const parsed = parse(result.stdout);
+    if (!parsed.ok) {
+      problems.push(`${repo}: invalid ${label} output: ${parsed.error}`);
+      return null;
+    }
+    return parsed.value;
+  };
 
+  const collectRepo = async (repo: string): Promise<RepoActivity | null> => {
+    const branchNames = await runQuery(repo, 'branches', buildBranchesArgs(repo), parseBranches);
     const branchResults =
-      fatal === undefined && !deadlineHit && branchNames.length > 0
+      branchNames !== null && fatal === undefined && !deadlineHit && branchNames.length > 0
         ? await runBranchQueries(repo, branchNames)
         : [];
 
-    let pullRequests: readonly PullRequest[] = [];
-    if (fatal === undefined && !deadlineHit) {
-      const prResult = await callGh(buildOpenPullRequestsArgs(repo));
-      if (!deadlineHit) {
-        if (!prResult.ok) {
-          if (isFatalGhFailure(prResult.failure.kind)) {
-            if (fatal === undefined) fatal = prResult.failure;
-          } else {
-            problems.push(`${repo}: open PR query failed: ${prResult.failure.detail}`);
-          }
-        } else {
-          const parsed = parsePullRequests(prResult.stdout);
-          if (!parsed.ok) {
-            problems.push(`${repo}: invalid open PR output: ${parsed.error}`);
-          } else {
-            pullRequests = parsed.value;
-          }
-        }
-      }
-    }
+    const pullRequests =
+      fatal === undefined && !deadlineHit
+        ? await runQuery(repo, 'open PR', buildOpenPullRequestsArgs(repo), parsePullRequests)
+        : null;
 
+    if (branchNames === null && pullRequests === null) return null;
     return {
       repo,
       commits: dedupeCommitsBySha(branchResults),
-      pullRequests,
+      pullRequests: pullRequests ?? [],
     };
   };
 
@@ -304,12 +298,15 @@ export async function collectGitActivity(
   const repoActivities: RepoActivity[] = [];
   for (const repo of activeRepos) {
     if (fatal !== undefined || deadlineHit) break;
-    repoActivities.push(await collectRepo(repo));
+    const activity = await collectRepo(repo);
+    if (activity !== null) repoActivities.push(activity);
   }
 
-  const details = [...problems];
-  if (deadlineHit) details.push(`overall deadline of ${overallTimeoutMs}ms exceeded`);
-  if (fatal !== undefined) details.push(`fatal ${fatal.kind} error: ${fatal.detail}`);
+  const details = [
+    ...(deadlineHit ? [`overall deadline of ${overallTimeoutMs}ms exceeded`] : []),
+    ...(fatal !== undefined ? [`fatal ${fatal.kind} error: ${fatal.detail}`] : []),
+    ...problems,
+  ];
 
   if (details.length === 0) {
     return formatGitActivity(
@@ -319,6 +316,7 @@ export async function collectGitActivity(
   }
 
   const detail = details.join('; ');
+  console.warn(`[git-activity] ${detail}`);
   if (repoActivities.length === 0) {
     return failedCollection(detail, profile.format);
   }
