@@ -48,7 +48,7 @@ export type HostInputResolverOptions = Readonly<{
 const MERGE_DESK_TIMEOUT_MS = 15_000;
 const MERGE_DESK_MAX_BUFFER = 4 * 1024 * 1024;
 
-const defaultRunMergeDeskList = (): Promise<MergeDeskListOutcome> =>
+export const runMergeDeskList = (): Promise<MergeDeskListOutcome> =>
   new Promise((resolve) => {
     try {
       execFile(
@@ -200,7 +200,7 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
   const agyRoot = options.agyRoot ?? join(homeDir, '.gemini', 'antigravity-cli');
   const evolveCacheDir =
     options.evolveCacheDir ?? join(homeDir, '.cache', 'reclaw', 'reclaw-evolve');
-  const runMergeDeskList = options.runMergeDeskList ?? defaultRunMergeDeskList;
+  const listMergeDesk = options.runMergeDeskList ?? runMergeDeskList;
   const gitActivityOptions: GitActivityOptions = options.gitActivity ?? {};
 
   return async (inputs, context) => {
@@ -210,7 +210,7 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
         .with(
           'merge-desk-list',
           async (): Promise<HostInputValues> => ({
-            mergeDeskList: formatMergeDeskOutcome(await runMergeDeskList()),
+            mergeDeskList: formatMergeDeskOutcome(await listMergeDesk()),
           }),
         )
         .with(

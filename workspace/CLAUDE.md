@@ -76,6 +76,9 @@ What was bought, product by product, from nemlig.com, Netto+ and Coop's app (Kvi
 - **"We are 5" / "no mushrooms" / "we have rice":** edit the vault note `personal/recipes/food-plan` (its text says how), then run `plan` to check that it parses. That only looks: it does not change what Thursday suggests.
 - Never order, pay or choose a delivery time, and call no other addresses of the stores than these commands do. The repo is public: no real purchases in it.
 
+## Merge Desk
+`/prs` (or `/pr`) runs `merge-desk list` natively in the host process and replies in plain text with each of the user's open pull requests and what it waits for. It works only in the private chat of an authorized user.
+
 ## Workstation Power
 `/power [status | on | off | off --force]` controls the AI workstation through its Shelly Plug M Gen3. The bot handles it natively in the host process: `status` reads the plug and pings the machine; `on` closes the relay, or cycles AC first when the PSU is in standby; `off` shuts the machine down over SSH and opens the relay once the draw falls, asking first on high draw or, with `--force` on a running machine, before a hard cut. It works only in the private chat of an authorized user. `scripts/workstation-power.ts` does the same from a shell, without the chat's confirmation prompts or one-change-at-a-time lock, and also offers a `power` subcommand printing just the draw; it cannot run inside `agy`'s sandbox because it needs LAN IPs, `sops` and SSH.
 

@@ -409,6 +409,10 @@ describe('bootstrap', () => {
         .fn()
         .mockReturnValue({ tracker: mockQuotaTracker, disconnect: mockQuotaDisconnect }),
       createWorkstationPowerPortFn: () => fakePower.port,
+      runMergeDeskListFn: vi.fn().mockResolvedValue({
+        ok: true,
+        stdout: 'reclaw#65 (0d) feat(prs): waits for your answer\n',
+      }),
     };
   }
 
@@ -997,6 +1001,72 @@ describe('bootstrap', () => {
     );
   });
 
+  describe('merge-desk /prs wiring', () => {
+    it.each(['/prs', '/pr'])(
+      'routes %s in an authorized private chat, without an agent',
+      async (text) => {
+        await bootstrap(makeDeps());
+        await mockTelegram._triggerMessage({
+          userId: AUTHORIZED_USER_ID,
+          chatId: AUTHORIZED_USER_ID,
+          text,
+        });
+
+        await vi.waitFor(() =>
+          expect(mockTelegram.sendChunkedMessage).toHaveBeenCalledWith(
+            AUTHORIZED_USER_ID,
+            ['1 open pull request:\n\nreclaw#65 (0d) feat(prs): waits for your answer'],
+            { plain: true, noPreview: true },
+          ),
+        );
+        expect(mockQueues.enqueueChat).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses /prs in a chat that is not an authorized user chat', async () => {
+      const runMergeDeskListFn = vi.fn();
+      await bootstrap({ ...makeDeps(), runMergeDeskListFn });
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: 99988877,
+        text: '/prs',
+      });
+
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          99988877,
+          'Pull requests are listed only in your own chat with me.',
+          { plain: true, noPreview: true },
+        ),
+      );
+      expect(runMergeDeskListFn).not.toHaveBeenCalled();
+    });
+
+    it('forwards the injected merge-desk reader to scheduled host inputs', async () => {
+      const runMergeDeskListFn = vi
+        .fn()
+        .mockResolvedValue({ ok: true, stdout: 'reclaw#65 (0d) waits\n' });
+      await bootstrap({ ...makeDeps(), runMergeDeskListFn });
+      await capturedWorkerDeps().scheduledHandler(SCHEDULED_JOB);
+      const handlerDeps = handleScheduledJobMock.mock.calls[0]?.[1] as Parameters<
+        typeof handleScheduledJob
+      >[1];
+      if (handlerDeps.resolveHostInputs === undefined) {
+        throw new Error('bootstrap wired no resolveHostInputs');
+      }
+
+      const result = await handlerDeps.resolveHostInputs(['merge-desk-list'], {
+        workspacePath: '/workspace',
+        now: new Date('2027-01-01T00:00:00.000Z'),
+        skillId: 'morning-briefing' as SkillId,
+        timezone: 'Europe/Copenhagen',
+      });
+
+      expect(result).toEqual({ mergeDeskList: 'reclaw#65 (0d) waits' });
+      expect(runMergeDeskListFn).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('power wiring', () => {
     it('routes /power in an authorized private chat, without an agent', async () => {
       await bootstrap(makeDeps());
@@ -1349,6 +1419,41 @@ describe('bootstrap', () => {
       await runScheduledAgent(config, { backend: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[0]).toMatchObject({ name: 'claude' });
       expect(runAgentMock.mock.calls[0]?.[1]).not.toHaveProperty('modelSelection');
+    });
+
+    it('logs whether the cortex agy hook was found at startup', async () => {
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const hookScript = '/opt/cortex/hooks/scripts/agy-hook.sh';
+        await bootstrap({
+          ...makeDepsWithConfig({ ...mockConfig, agentBackend: 'agy' }),
+          resolveCortexAgyHookScriptFn: () => hookScript,
+        });
+        expect(info).toHaveBeenCalledWith('[main] Agent backend: agy');
+        expect(info).toHaveBeenCalledWith(
+          `[main] Cortex agy PreInvocation hook enabled: ${hookScript}`,
+        );
+        expect(info).toHaveBeenCalledWith(
+          '[main] Agent containment: none — a timed-out run only signals the agent process',
+        );
+        expect(info).toHaveBeenCalledWith('[main] Chat fallback: none');
+        expect(warn.mock.calls.flat().join()).not.toContain('PreInvocation hook not found');
+
+        info.mockClear();
+        warn.mockClear();
+        await bootstrap({
+          ...makeDepsWithConfig({ ...mockConfig, agentBackend: 'agy' }),
+          resolveCortexAgyHookScriptFn: () => null,
+        });
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Cortex agy PreInvocation hook not found'),
+        );
+        expect(info.mock.calls.flat().join()).not.toContain('PreInvocation hook enabled');
+      } finally {
+        info.mockRestore();
+        warn.mockRestore();
+      }
     });
 
     it('resolves the cortex agy hook script per agy launch, and never passes it to other backends', async () => {
