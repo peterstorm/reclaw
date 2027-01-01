@@ -27,7 +27,7 @@ import {
 
 // ─── Zod Schema ───────────────────────────────────────────────────────────────
 
-// `pi` or `{ backend: claude, model: sonnet }`
+// `pi` or `{ backend: claude, model: sonnet }`; a Pi model may carry `provider/<model>`.
 const FallbackTargetSchema = z.union([
   z.enum(AGENT_BACKEND_NAMES).transform((backend) => ({ backend, model: undefined })),
   z.object({ backend: z.enum(AGENT_BACKEND_NAMES), model: z.string().optional() }).strict(),
@@ -107,8 +107,8 @@ const SkillConfigSchema = z
 
 // ─── Parsers (pure) ───────────────────────────────────────────────────────────
 
-const MODEL_NEEDS_CLAUDE =
-  'requires "backend: claude" — the other backends have one service-wide model (RECLAW_PI_MODEL, RECLAW_AGY_MODEL), and a model without an explicit backend would follow whatever AGENT_BACKEND is';
+const MODEL_NEEDS_EXPLICIT_BACKEND =
+  'requires "backend: claude" or "backend: pi" — agy has one service-wide model (RECLAW_AGY_MODEL), and a model without an explicit backend would follow whatever AGENT_BACKEND is';
 
 function parseAgentTarget(
   backend: AgentBackendName,
@@ -117,7 +117,7 @@ function parseAgentTarget(
   const target = makeAgentTarget(backend, model);
   if (target.ok) return target;
   return err(
-    `model: ${target.error.kind === 'model-needs-claude' ? MODEL_NEEDS_CLAUDE : target.error.detail}`,
+    `model: ${target.error.kind === 'model-needs-claude-or-pi' ? MODEL_NEEDS_EXPLICIT_BACKEND : target.error.detail}`,
   );
 }
 
@@ -126,7 +126,7 @@ function parseSkillAgent(
   model: string | undefined,
 ): Result<SkillAgent, string> {
   if (backend !== undefined) return parseAgentTarget(backend, model);
-  return model === undefined ? ok({}) : err(`model: ${MODEL_NEEDS_CLAUDE}`);
+  return model === undefined ? ok({}) : err(`model: ${MODEL_NEEDS_EXPLICIT_BACKEND}`);
 }
 
 /** `named` is every target the skill names: its own, if any, and its fallbacks. */

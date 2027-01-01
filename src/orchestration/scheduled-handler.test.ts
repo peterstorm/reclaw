@@ -8,7 +8,7 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import fs from 'node:fs/promises';
-import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
+import { fallbackChain, piTarget } from '../core/__fixtures__/fallback-chain.js';
 import { parseFileGrants } from '../core/file-grants.js';
 import type { HostInputResolver } from '../core/host-inputs.js';
 import type { ClaudeModel } from '../core/model-selection.js';
@@ -229,6 +229,59 @@ describe('handleScheduledJob', () => {
       expect(result.error).toBe('skill not found');
     }
     expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  it('returns a durable orchestration failure when the skill is not found', async () => {
+    const job = makeScheduledJob({ skillId: makeSkillId('nonexistent-skill') });
+    const result = await handleScheduledJob(job, {
+      runAgent: makeRunAgent({
+        ok: true,
+        output: 'Should not run',
+        sessionId: null,
+        durationMs: 0,
+      }) as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry(),
+      config: makeConfig(),
+      completionMode: 'durable',
+    });
+
+    expect(result).toEqual({
+      kind: 'failed',
+      cause: { kind: 'orchestration', message: 'skill not found' },
+    });
+  });
+
+  it('uses the service Pi provider to skip a fallback on the provider that failed', async () => {
+    const copilot = piTarget('github-copilot/claude-sonnet-5.5:medium');
+    const local = piTarget('desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
+    const runAgent = makeRunAgent({
+      ok: true,
+      output: 'Local answer',
+      sessionId: 'pi-local-1',
+      durationMs: 1,
+    });
+    runAgent.mockResolvedValueOnce({
+      ok: false,
+      failure: { kind: 'provider-quota-exhausted', backend: 'pi', detail: 'quota' },
+    });
+
+    const result = await handleScheduledJob(makeScheduledJob(), {
+      runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
+      telegram: makeTelegram(),
+      skillRegistry: makeRegistry([
+        makeSkillConfig({ backend: 'pi', fallback: fallbackChain(copilot, local) }),
+      ]),
+      config: makeConfig({ agentBackend: 'pi', piProvider: 'github-copilot' }),
+    });
+
+    expect(
+      runAgent.mock.calls.map(([options]) => [options.backend, options.modelSelection]),
+    ).toEqual([
+      ['pi', undefined],
+      ['pi', { provider: 'desktop-vllm', model: 'deepseek-v4.1-flash-1214-duo-tp2:max' }],
+    ]);
+    expect(result.kind).toBe('completed');
   });
 
   it('runs with only the run marker as system prompt when the personality file is unreadable (FR-009)', async () => {

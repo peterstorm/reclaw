@@ -1,11 +1,17 @@
 import { type AgentFailure, formatAgentFailure } from '../core/agent-failure.js';
-import { type FailedAttempt, planFallback } from '../core/backend-fallback.js';
+import {
+  type FailedAttempt,
+  type FallbackDefaults,
+  planFallback,
+} from '../core/backend-fallback.js';
 import { type AgentTarget, type FallbackChain, describeTarget } from '../core/model-selection.js';
 import type { AgentResult } from '../infra/agent-backends/index.js';
 
 export type FallbackRunPlan = {
   readonly primary: AgentTarget;
   readonly chain: FallbackChain;
+  /** Service-wide facts that resolve failure domains, such as Pi's default provider. */
+  readonly defaults: FallbackDefaults;
   readonly run: (target: AgentTarget) => Promise<AgentResult>;
   /** Names the run in the log line of each hop, e.g. `[scheduled] tech-digest`. */
   readonly label: string;
@@ -31,7 +37,7 @@ export async function runWithFallback(plan: FallbackRunPlan): Promise<FallbackRu
     if (result.ok || plan.cancelled?.()) return answer;
 
     failed.push({ target, failure: result.failure });
-    const next = planFallback(failed, plan.chain);
+    const next = planFallback(failed, plan.chain, plan.defaults);
     if (next === null) return answer;
     console.warn(
       `${plan.label}: ${formatAgentFailure(result.failure)} — falling back to ${describeTarget(next)}`,

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
+import { fallbackChain, piTarget } from '../core/__fixtures__/fallback-chain.js';
 import type { AgentFailure } from '../core/agent-failure.js';
+import type { FallbackDefaults } from '../core/backend-fallback.js';
 import type { AgentTarget, ClaudeModel } from '../core/model-selection.js';
 import type { AgentResult } from '../infra/agent-backends/index.js';
 import { runWithFallback } from './fallback-run.js';
@@ -8,6 +9,8 @@ import { runWithFallback } from './fallback-run.js';
 const CLAUDE: AgentTarget = { backend: 'claude' };
 const SONNET: AgentTarget = { backend: 'claude', model: 'sonnet' as ClaudeModel };
 const PI: AgentTarget = { backend: 'pi' };
+const PI_COPILOT = piTarget('github-copilot/claude-sonnet-5.5:medium');
+const PI_LOCAL = piTarget('desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
 
 const quota: AgentFailure = { kind: 'provider-quota-exhausted', backend: 'claude', detail: 'q' };
 const badModel: AgentFailure = { kind: 'model-unavailable', backend: 'claude', detail: 'm' };
@@ -19,16 +22,23 @@ const answered: AgentResult = { ok: true, output: 'hi', sessionId: 's', duration
 /** Run with `results` in order; also returns the targets tried. */
 async function runWith(
   results: readonly AgentResult[],
-  options: { readonly cancelled?: () => boolean } = {},
+  options: {
+    readonly cancelled?: () => boolean;
+    readonly defaults?: FallbackDefaults;
+    readonly primary?: AgentTarget;
+    readonly chain?: ReturnType<typeof fallbackChain>;
+  } = {},
 ) {
   const run = vi.fn<(target: AgentTarget) => Promise<AgentResult>>();
   for (const result of results) run.mockResolvedValueOnce(result);
+  const { cancelled, defaults = {}, primary = CLAUDE, chain = fallbackChain(SONNET, PI) } = options;
   const outcome = await runWithFallback({
-    primary: CLAUDE,
-    chain: fallbackChain(SONNET, PI),
+    primary,
+    chain,
+    defaults,
     run,
     label: '[test]',
-    ...options,
+    ...(cancelled !== undefined ? { cancelled } : {}),
   });
   return { outcome, tried: run.mock.calls.map(([target]) => target) };
 }
@@ -68,6 +78,41 @@ describe('runWithFallback', () => {
       target: PI,
       primaryFailure: badModel,
     });
+  });
+
+  it('continues from one Pi provider out of quota to the next Pi provider', async () => {
+    const quotaOnPi: AgentFailure = {
+      kind: 'provider-quota-exhausted',
+      backend: 'pi',
+      detail: 'quota',
+    };
+    const run = vi.fn<(target: AgentTarget) => Promise<AgentResult>>();
+    run.mockResolvedValueOnce(failedWith(quotaOnPi));
+    run.mockResolvedValueOnce(answered);
+    const outcome = await runWithFallback({
+      primary: PI_COPILOT,
+      chain: fallbackChain(PI_LOCAL),
+      defaults: {},
+      run,
+      label: '[test]',
+    });
+    expect(run.mock.calls.map(([target]) => target)).toEqual([PI_COPILOT, PI_LOCAL]);
+    expect(outcome).toEqual({ result: answered, target: PI_LOCAL, primaryFailure: quotaOnPi });
+  });
+
+  it('uses the service Pi provider to skip the provider that failed', async () => {
+    const quotaOnPi: AgentFailure = {
+      kind: 'provider-quota-exhausted',
+      backend: 'pi',
+      detail: 'quota',
+    };
+    const { outcome, tried } = await runWith([failedWith(quotaOnPi), answered], {
+      primary: PI,
+      chain: fallbackChain(PI_COPILOT, PI_LOCAL),
+      defaults: { piProvider: 'github-copilot' },
+    });
+    expect(tried).toEqual([PI, PI_LOCAL]);
+    expect(outcome).toEqual({ result: answered, target: PI_LOCAL, primaryFailure: quotaOnPi });
   });
 
   it('starts nothing further once cancelled', async () => {

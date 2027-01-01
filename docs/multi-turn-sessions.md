@@ -70,10 +70,10 @@ Fresh fallback uses the same captured generation/backend. Its successful session
 
 ## Chat fallback (backend cannot serve)
 
-With `RECLAW_CHAT_FALLBACK` set, a turn whose target *cannot serve* reruns on the next target in the list. `failureScope` in `src/core/backend-fallback.ts` decides how much a failure rules out: a refused model rules out that model, and an outage, limit, auth, billing or binary failure rules out the whole backend. Task failures (timeouts, agent errors) never fall back. If every target fails, the last failure goes to BullMQ.
+With `RECLAW_CHAT_FALLBACK` set, a turn whose target *cannot serve* reruns on the next target in the list. `failureReach` in `src/core/backend-fallback.ts` decides how much a failure rules out: a refused model rules out that model; an outage, limit, auth or billing failure rules out the whole backend, except that for Pi it rules out only its effective provider — a pin, or `RECLAW_PI_PROVIDER` for a bare `pi` target — so a Copilot quota does not skip a local desktop Pi target. A missing or broken Pi binary rules out every Pi target. Task failures (timeouts, agent errors) never fall back. If every target fails, the last failure goes to BullMQ.
 
 - The answer starts with `⚠️ Fallback: ran on <target> — <reason>`.
-- **Same backend, other model:** the turn resumes the conversation's session, and nothing is lost.
+- **Same backend, other model or provider:** the turn resumes the conversation's session, and nothing is lost.
 - **Other backend:** the turn starts fresh, because a session cannot be resumed on another backend. A turn that was resuming says that the earlier conversation did not carry over.
 - The commit is guarded by the lineage the turn executed against (generation, revision, **expected backend**) and writes the fallback's session and backend. After a move to another backend the conversation **stays there** for the rest of the generation, so the next turns resume that session instead of paying the primary's failure again. `/new` returns to `AGENT_BACKEND`.
 - Replying to a message from before the fallback still resumes its original session on its original backend, once that backend serves again.

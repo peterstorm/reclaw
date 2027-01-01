@@ -2,9 +2,12 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   type AgentTarget,
+  bareTarget,
+  describeTarget,
   makeAgentTarget,
   makeClaudeModel,
   makeFallbackChain,
+  requestedModel,
   resolveModelSelection,
   scheduledModelSelections,
 } from './model-selection.js';
@@ -62,6 +65,16 @@ describe('resolveModelSelection', () => {
     });
   });
 
+  it('lets a requested Pi provider and model replace both service defaults', () => {
+    expect(
+      resolveModelSelection(
+        'pi',
+        { provider: 'github-copilot', model: 'claude-sonnet-5.5:medium' },
+        PI_DEFAULTS,
+      ),
+    ).toEqual({ provider: 'github-copilot', model: 'claude-sonnet-5.5:medium' });
+  });
+
   it('returns undefined (backend default) when nothing is configured or requested', () => {
     expect(resolveModelSelection('pi', undefined, {})).toBeUndefined();
     expect(resolveModelSelection('claude', undefined, {})).toBeUndefined();
@@ -84,11 +97,44 @@ describe('makeAgentTarget', () => {
     });
   });
 
-  it.each(['pi', 'agy'] as const)('refuses a model on %s: its model is service-wide', (backend) => {
-    expect(makeAgentTarget(backend, 'glm')).toEqual({
-      ok: false,
-      error: { kind: 'model-needs-claude' },
+  it('pins a Pi model, with an optional provider prefix', () => {
+    expect(makeAgentTarget('pi', 'claude-sonnet-5.5:medium')).toEqual({
+      ok: true,
+      value: { backend: 'pi', model: 'claude-sonnet-5.5:medium' },
     });
+    expect(makeAgentTarget('pi', 'desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max')).toEqual({
+      ok: true,
+      value: {
+        backend: 'pi',
+        provider: 'desktop-vllm',
+        model: 'deepseek-v4.1-flash-1214-duo-tp2:max',
+      },
+    });
+  });
+
+  it('refuses a model on agy: its model is service-wide', () => {
+    expect(makeAgentTarget('agy', 'glm')).toEqual({
+      ok: false,
+      error: { kind: 'model-needs-claude-or-pi' },
+    });
+  });
+
+  it.each([
+    '',
+    '--x',
+    'desktop-vllm/',
+    '/deepseek-v4.1-flash',
+    'desktop vllm/model',
+    'desktop-vllm/model extra',
+    'desktop-vllm/a/b',
+    'glm:',
+    'a::b',
+    'desktop-vllm/deepseek:heartbeat:high',
+    'desktop-vllm/deepseek:2high',
+  ])('refuses an invalid Pi target %j', (model) => {
+    const target = makeAgentTarget('pi', model);
+    expect(target.ok).toBe(false);
+    if (!target.ok) expect(target.error.kind).toBe('invalid-pi-model');
   });
 
   it('refuses a Claude model the CLI could read as a flag', () => {
@@ -97,13 +143,58 @@ describe('makeAgentTarget', () => {
     if (!target.ok) expect(target.error.kind).toBe('invalid-claude-model');
   });
 
-  it('accepts exactly the models makeClaudeModel accepts, and only on Claude', () => {
+  it('accepts Claude models only through makeClaudeModel, and never one on agy', () => {
     fc.assert(
-      fc.property(fc.constantFrom(...AGENT_BACKEND_NAMES), fc.string(), (b, model) => {
-        const target = makeAgentTarget(b, model);
-        expect(target.ok).toBe(b === 'claude' && makeClaudeModel(model).ok);
+      fc.property(fc.constantFrom(...AGENT_BACKEND_NAMES), fc.string(), (backend, model) => {
+        const target = makeAgentTarget(backend, model);
+        if (backend === 'claude') expect(target.ok).toBe(makeClaudeModel(model).ok);
+        else if (backend === 'agy') expect(target.ok).toBe(false);
+        else if (target.ok) {
+          expect(target.value.backend).toBe('pi');
+          expect(model.length).toBeGreaterThan(0);
+          expect(model.startsWith('-')).toBe(false);
+          expect(/\s/.test(model)).toBe(false);
+        }
       }),
     );
+  });
+});
+
+describe('bareTarget', () => {
+  it('returns the bare target of each backend', () => {
+    expect(bareTarget('claude')).toEqual({ backend: 'claude' });
+    expect(bareTarget('pi')).toEqual({ backend: 'pi' });
+    expect(bareTarget('agy')).toEqual({ backend: 'agy' });
+  });
+
+  it('rejects an unknown backend at runtime', () => {
+    expect(() => bareTarget('openai' as never)).toThrow('unreachable');
+  });
+});
+
+describe('describeTarget', () => {
+  it('rejects an unknown backend at runtime instead of rendering undefined', () => {
+    expect(() => describeTarget({ backend: 'openai' } as never)).toThrow('unreachable');
+  });
+
+  it('names agy', () => {
+    expect(describeTarget({ backend: 'agy' })).toBe('agy');
+  });
+
+  it('rejects an unknown backend in requestedModel at runtime', () => {
+    expect(() => requestedModel({ backend: 'openai' } as never)).toThrow('unreachable');
+  });
+
+  it('names a pinned Pi target with its provider and model', () => {
+    const local = makeAgentTarget('pi', 'desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
+    if (!local.ok) throw new Error(local.error.kind);
+    expect(describeTarget(local.value)).toBe(
+      'pi (desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max)',
+    );
+    const modelOnly = makeAgentTarget('pi', 'claude-sonnet-5.5:medium');
+    if (!modelOnly.ok) throw new Error(modelOnly.error.kind);
+    expect(describeTarget(modelOnly.value)).toBe('pi (claude-sonnet-5.5:medium)');
+    expect(describeTarget({ backend: 'pi' })).toBe('pi');
   });
 });
 
@@ -111,16 +202,36 @@ describe('makeFallbackChain', () => {
   const claude: AgentTarget = { backend: 'claude' };
   const sonnet = makeAgentTarget('claude', 'sonnet');
   if (!sonnet.ok) throw new Error(sonnet.error.kind);
+  const piLocal = makeAgentTarget('pi', 'desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
+  if (!piLocal.ok) throw new Error(piLocal.error.kind);
 
   it('keeps order, and tells two models on one backend apart', () => {
-    const chain = makeFallbackChain([sonnet.value, claude, { backend: 'pi' }]);
-    expect(chain).toEqual({ ok: true, value: [sonnet.value, claude, { backend: 'pi' }] });
+    const chain = makeFallbackChain([sonnet.value, claude, { backend: 'pi' }, piLocal.value]);
+    expect(chain).toEqual({
+      ok: true,
+      value: [sonnet.value, claude, { backend: 'pi' }, piLocal.value],
+    });
+  });
+
+  it('tells two Pi providers apart even when they share a model', () => {
+    const copilotSonnet = makeAgentTarget('pi', 'github-copilot/claude-sonnet-5.5:medium');
+    if (!copilotSonnet.ok) throw new Error(copilotSonnet.error.kind);
+    const localSonnet = makeAgentTarget('pi', 'desktop-vllm/claude-sonnet-5.5:medium');
+    if (!localSonnet.ok) throw new Error(localSonnet.error.kind);
+    expect(makeFallbackChain([copilotSonnet.value, localSonnet.value])).toEqual({
+      ok: true,
+      value: [copilotSonnet.value, localSonnet.value],
+    });
   });
 
   it('rejects a repeated target by name', () => {
     expect(makeFallbackChain([sonnet.value, { backend: 'pi' }, sonnet.value])).toEqual({
       ok: false,
       error: 'names claude (sonnet) more than once',
+    });
+    expect(makeFallbackChain([piLocal.value, piLocal.value])).toEqual({
+      ok: false,
+      error: 'names pi (desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max) more than once',
     });
   });
 });
