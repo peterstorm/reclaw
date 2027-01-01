@@ -588,6 +588,10 @@ describe('openRunDirectory', () => {
       const relative = await openRunDirectory(backend, cwd, options);
       await relative.remove();
       expect(seen[1]?.configHome).toBe(join(homedir(), '.config'));
+      vi.stubEnv('XDG_CONFIG_HOME', undefined);
+      const unset = await openRunDirectory(backend, cwd, options);
+      await unset.remove();
+      expect(seen[2]?.configHome).toBe(join(homedir(), '.config'));
     } finally {
       vi.unstubAllEnvs();
     }
