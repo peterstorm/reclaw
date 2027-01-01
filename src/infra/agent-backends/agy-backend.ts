@@ -7,7 +7,9 @@
  *
  * Commands run in agy's own sandbox. It reaches the user's files, and the web when the run has a web
  * tool, but not ~/.config, sudo, systemd, Docker, localhost or any address given as an IP. Only a run
- * with `hostAccess` goes without it, and then its commands can do all the user can.
+ * with `hostAccess` goes without it, and then its commands can do all the user can. A `web-reader`
+ * run is instead wrapped in Reclaw's outer sandbox: agy's inner sandbox is off, and its commands run
+ * in the outer one (ADR 0017).
  */
 
 import { join } from 'node:path';
@@ -63,11 +65,13 @@ const wholeToolName = (tool: string): string | null =>
   tool.endsWith('(*)') ? tool.slice(0, -'(*)'.length) : tool.includes('(') ? null : tool;
 
 /** Where a run's commands run, if it may run any. */
-type Commands = 'none' | 'sandbox' | 'host';
+type Commands = 'none' | 'sandbox' | 'outer-sandbox' | 'host';
 
 type Grants = Readonly<{
   tools: ReadonlySet<AgyTool>;
   commands: Commands;
+  /** Reclaw's outer sandbox wraps this run: no agy inner sandbox, skills, hooks or memory. */
+  outerSandbox: boolean;
   web: boolean;
   /** Whether the run may use the configured skills. */
   skills: boolean;
@@ -75,15 +79,22 @@ type Grants = Readonly<{
   memory: boolean;
 }>;
 
-function grantsFor({ allowedTools, hostAccess }: LaunchOptions): Grants {
+function grantsFor({ allowedTools, hostAccess, sandboxed }: LaunchOptions): Grants {
   const names = new Set(allowedTools.map(wholeToolName).filter((name) => name !== null));
   const tools = new Set([...names].flatMap((name) => AGY_TOOLS.get(name) ?? []));
   return {
     tools,
-    commands: !tools.has('run_command') ? 'none' : hostAccess ? 'host' : 'sandbox',
+    commands: !tools.has('run_command')
+      ? 'none'
+      : sandboxed
+        ? 'outer-sandbox'
+        : hostAccess
+          ? 'host'
+          : 'sandbox',
+    outerSandbox: sandboxed,
     web: names.has('WebSearch') || names.has('WebFetch'),
-    skills: names.has('Skill'),
-    memory: names.has('recall'),
+    skills: !sandboxed && names.has('Skill'),
+    memory: !sandboxed && names.has('recall'),
   };
 }
 
@@ -112,6 +123,8 @@ const SANDBOX_REACH = `They reach the web (read a URL with \`curl\`) and the use
 
 You can edit, test and commit in the user's repositories. You have no GitHub login or SSH key, so you cannot push or open a pull request: leave the work committed on a branch, and tell the user which one to push.`;
 
+const OUTER_SANDBOX_REACH = `Your commands run in Reclaw's outer sandbox, with agy's own command sandbox off. They reach the public web and only the files granted to this run, not sudo, systemd, Docker, ~/.config, localhost or any address given as an IP. Use \`curl\` for WebFetch: this run has no separate URL-fetch tool. A service you cannot reach from here is not known to be down: say that you cannot check it.`;
+
 /**
  * What the agent is told about its commands. agy keeps the system prompt a conversation started
  * with, and a reply to a host run is in the sandbox: that run is told now, or the reply reports
@@ -120,6 +133,7 @@ You can edit, test and commit in the user's repositories. You have no GitHub log
 const COMMAND_NOTES: Readonly<Record<Commands, readonly string[]>> = {
   none: [],
   sandbox: [`# Commands\n\nYour commands run in a sandbox. ${SANDBOX_REACH}`],
+  'outer-sandbox': [`# Commands\n\n${OUTER_SANDBOX_REACH}`],
   host: [
     `# Commands\n\nIn your first task your commands run on the host, with all the user can do. Once the user replies to you, they run in a sandbox instead, and from then on this holds:\n\n${SANDBOX_REACH}`,
   ],
@@ -137,6 +151,7 @@ function contextForInstructions(
   grants: Grants,
   cortexAgyHookScript: string | null,
 ): readonly ContextFile[] {
+  if (grants.outerSandbox) return [];
   const keepMemory = grants.memory && cortexAgyHookScript === null;
   return keepMemory ? context : context.filter(({ path }) => path !== CORTEX_MEMORY_CONTEXT_PATH);
 }
@@ -233,26 +248,27 @@ function settingsFile(
   cwd: string,
   gitDirectories: readonly string[],
 ): string {
-  const { tools, commands, web } = grants;
+  const { tools, commands, web, outerSandbox } = grants;
   // `write_file(*)` opens non-workspace paths only; agy treats both `cwd` and `--add-dir` as
   // workspace roots (mounted read-only unless explicitly listed), so listing `cwd` and its git
   // directories unlocks them while leaving the `--add-dir` run directory read-only.
   const writablePaths = [...new Set([cwd, ...gitDirectories].filter((path) => path !== ''))];
+  const inSandbox = commands === 'sandbox' || commands === 'outer-sandbox';
   return JSON.stringify({
     // Empty on purpose. Without this key a headless run is in auto mode, where another model
     // approves leaving the sandbox.
     agentMode: '',
     toolPermission: commands === 'sandbox' ? 'proceed-in-sandbox' : 'request-review',
-    enableTerminalSandbox: commands !== 'host',
+    enableTerminalSandbox: !outerSandbox && commands !== 'host',
     allowNonWorkspaceAccess: tools.has('read_file') || tools.has('write_file'),
     permissions: {
       allow: [
         ...(tools.has('read_file') ? ['read_file(*)'] : []),
         ...(promptPath !== null ? [`read_file(${promptPath})`] : []),
         // The sandbox mounts what may be read. Without the store no program in it starts on NixOS.
-        ...(commands === 'sandbox' ? ['read_file(/nix/store)'] : []),
-        // Without the sandbox a headless run refuses every command that no rule allows.
-        ...(commands === 'host' ? ['command(*)'] : []),
+        ...(inSandbox ? ['read_file(/nix/store)'] : []),
+        // Without agy's own sandbox a headless run refuses every command that no rule allows.
+        ...(commands === 'host' || commands === 'outer-sandbox' ? ['command(*)'] : []),
         ...(tools.has('write_file') || tools.has('edit_file')
           ? ['write_file(*)', ...writablePaths.map((path) => `write_file(${path})`)]
           : []),

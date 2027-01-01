@@ -14,6 +14,7 @@ import { type OpenSandbox, type SandboxRequest, openSandbox } from './agent-sand
 const canSandbox = ['bwrap', 'socat'].every(
   (tool) => spawnSync(tool, ['--version']).error === undefined,
 );
+const canSandboxAgy = canSandbox && spawnSync('agy', ['--version']).error === undefined;
 
 /**
  * Whether this checkout holds its packages itself. Loom's Change Gate tests in a copy whose packages
@@ -24,19 +25,6 @@ const ownsPackages = realpathSync(join(NODE_MODULES, 'zod')).startsWith(realpath
 
 const NOW = Date.parse('2026-12-22T12:00:00Z');
 const HOUR = 3_600_000;
-
-describe('openSandbox for agy', () => {
-  it('refuses: the run goes to its next fallback', async () => {
-    const opened = await openSandbox({
-      backend: 'agy',
-      provider: undefined,
-      grants: [],
-      env: {},
-      renewLogin: async () => {},
-    });
-    expect(opened).toMatchObject({ ok: false, error: { kind: 'configuration', backend: 'agy' } });
-  });
-});
 
 describe('openSandbox', () => {
   let home: string;
@@ -50,6 +38,25 @@ describe('openSandbox', () => {
     put(
       '.claude/.credentials.json',
       JSON.stringify({ claudeAiOauth: { accessToken, refreshToken: 'refresh-token', expiresAt } }),
+    );
+  const agyLogin = (
+    expiresAt: number,
+    accessToken = 'agy-access-token',
+    refreshToken = 'agy-refresh-token',
+  ) =>
+    put(
+      '.gemini/antigravity-cli/antigravity-oauth-token-unified',
+      JSON.stringify({
+        token: {
+          access_token: accessToken,
+          token_type: 'Bearer',
+          refresh_token: refreshToken,
+          expiry: new Date(expiresAt).toISOString().replace(/Z$/, '123456789Z'),
+        },
+        auth_method: 'consumer',
+        unified: true,
+        id_token_email: 'user@example.test',
+      }),
     );
 
   const request = (over: Partial<SandboxRequest> = {}): SandboxRequest => ({
@@ -92,6 +99,7 @@ describe('openSandbox', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     home = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-home-')));
     await claudeLogin(NOW + HOUR);
+    await agyLogin(NOW + HOUR);
   });
 
   afterEach(async () => {
@@ -148,23 +156,82 @@ describe('openSandbox', () => {
       expect(Number(/PROCESSES (\d+)/.exec(output)?.[1])).toBeLessThan(12);
     });
 
-    it('reaches no service of this host, directly or through the proxy', async () => {
-      const server = createServer((socket) => socket.end('HTTP/1.1 200 OK\r\n\r\nINTERNAL'));
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const address = server.address();
-      const port = typeof address === 'object' ? address?.port : undefined;
+    it.each(['claude', 'agy'] as const)(
+      'reaches no service of this host for %s, directly or through the proxy',
+      async (backend) => {
+        const server = createServer((socket) => socket.end('HTTP/1.1 200 OK\r\n\r\nINTERNAL'));
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        const port = typeof address === 'object' ? address?.port : undefined;
+        const output = await inside(
+          `curl -s --noproxy '*' -m 3 http://127.0.0.1:${port}/ || echo no-direct
+           curl -s -m 3 http://127.0.0.1:${port}/
+           curl -s -m 3 http://127.0.0.1/
+           curl -s -m 3 http://localhost/`,
+          { backend },
+        );
+        await new Promise((resolve) => server.close(resolve));
+        expect(output).not.toContain('INTERNAL');
+        expect(output).toContain('no-direct');
+        expect(output).toContain('is not a web port');
+        expect(output).toContain('127.0.0.1 is not a public address');
+        expect(output).toContain('localhost is not a public address');
+      },
+    );
+
+    it('gives an agy run a sanitized login and hides the host brain, history and settings', async () => {
+      await put('.gemini/antigravity-cli/brain/secret.md', 'BRAIN-SECRET');
+      await put('.gemini/antigravity-cli/conversation_summaries.db', 'DB-SECRET');
+      await put('.gemini/antigravity-cli/settings.json', 'SETTINGS-SECRET');
       const output = await inside(
-        `curl -s --noproxy '*' -m 3 http://127.0.0.1:${port}/ || echo no-direct
-         curl -s -m 3 http://127.0.0.1:${port}/
-         curl -s -m 3 http://127.0.0.1/
-         curl -s -m 3 http://localhost/`,
+        `cat ~/.gemini/antigravity-cli/antigravity-oauth-token-unified; echo
+         cat ~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session; echo
+         env
+         cat ~/.gemini/antigravity-cli/brain/secret.md 2>/dev/null
+         cat ~/.gemini/antigravity-cli/conversation_summaries.db 2>/dev/null
+         cat ~/.gemini/antigravity-cli/settings.json 2>/dev/null`,
+        { backend: 'agy' },
       );
-      await new Promise((resolve) => server.close(resolve));
-      expect(output).not.toContain('INTERNAL');
-      expect(output).toContain('no-direct');
-      expect(output).toContain('is not a web port');
-      expect(output).toContain('127.0.0.1 is not a public address');
-      expect(output).toContain('localhost is not a public address');
+      expect(output).toContain('agy-access-token');
+      expect(output).not.toContain('agy-refresh-token');
+      expect(output).not.toContain('BRAIN-SECRET');
+      expect(output).not.toContain('DB-SECRET');
+      expect(output).not.toContain('SETTINGS-SECRET');
+      expect(output).toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1');
+      expect(output).toContain('consumer');
+      expect(output).toContain('user@example.test');
+    });
+
+    it('mounts a requested read-only path at the same path and refuses writes to it', async () => {
+      const readOnly = await mkdtemp(join(tmpdir(), 'reclaw-sandbox-ro-'));
+      try {
+        await writeFile(join(readOnly, 'settings.json'), '{"ok":true}');
+        const output = await inside(
+          `cat ${readOnly}/settings.json; echo
+           echo tampered > ${readOnly}/settings.json
+           touch ${readOnly}/new`,
+          { backend: 'agy', readOnlyPaths: [readOnly] },
+        );
+        expect(output).toContain('{"ok":true}');
+        expect(output).toContain('Read-only file system');
+        expect(await readFile(join(readOnly, 'settings.json'), 'utf8')).toBe('{"ok":true}');
+        await expect(readFile(join(readOnly, 'new'))).rejects.toThrow('ENOENT');
+      } finally {
+        await rm(readOnly, { recursive: true, force: true });
+      }
+    });
+
+    it('renews an expiring agy login into the sandbox only without its refresh token', async () => {
+      await agyLogin(NOW + 1000, 'old-access', 'old-refresh');
+      const renewLogin = vi.fn(() => agyLogin(NOW + HOUR, 'new-access', 'new-refresh'));
+      const output = await inside('cat ~/.gemini/antigravity-cli/antigravity-oauth-token-unified', {
+        backend: 'agy',
+        renewLogin,
+      });
+      expect(output).toContain('new-access');
+      expect(output).not.toContain('new-refresh');
+      expect(output).not.toContain('old-access');
+      expect(renewLogin).toHaveBeenCalledOnce();
     });
 
     it('holds an access token and no refresh token', async () => {
@@ -207,6 +274,28 @@ describe('openSandbox', () => {
     expect(renewLogin).toHaveBeenCalledOnce();
   });
 
+  it('renews an expiring agy login on the host and reports the agy login environment', async () => {
+    await agyLogin(NOW + 1000, 'old-access', 'old-refresh');
+    const renewLogin = vi.fn(() => agyLogin(NOW + HOUR, 'new-access', 'new-refresh'));
+    const opened = await attempt({ backend: 'agy', renewLogin });
+    expect(opened).toMatchObject({
+      ok: true,
+      value: { env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } },
+    });
+    expect(renewLogin).toHaveBeenCalledOnce();
+  });
+
+  it('fails an agy run with no usable login', async () => {
+    await rm(join(home, '.gemini/antigravity-cli/antigravity-oauth-token-unified'));
+    expect(await attempt({ backend: 'agy' })).toMatchObject({
+      ok: false,
+      error: {
+        kind: 'provider-authentication',
+        detail: expect.stringContaining('no usable agy login'),
+      },
+    });
+  });
+
   it.each([
     ['a login that does not renew', { backend: 'claude' }, 'did not renew'],
     ['Pi without a named provider', { backend: 'pi' }, 'RECLAW_PI_PROVIDER'],
@@ -233,6 +322,13 @@ describe('openSandbox', () => {
     expect(await attempt({ grants: grants({ read: ['~/dev/absent.md'] }) })).toMatchObject({
       ok: false,
       error: { kind: 'configuration' },
+    });
+  });
+
+  describe.runIf(canSandboxAgy)('agy inside the real sandbox', () => {
+    it('runs agy --version and --help', async () => {
+      expect((await inside('agy --version', { backend: 'agy' })).trim()).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(await inside('agy --help', { backend: 'agy' })).toContain('Usage of agy:');
     });
   });
 });

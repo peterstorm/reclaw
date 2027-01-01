@@ -35,10 +35,8 @@ files:
   write:
     - ~/dev/notes/remotevault/learning/curriculum/
     - ~/dev/notes/remotevault/changelog.md
-# web-reader cannot run on agy (nested userns blocked by bwrap, ADR 0028); pin Claude Sonnet and fall back to Pi.
-backend: claude
-model: sonnet
-fallback: pi
+# Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
+fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 300
 timeout: 3600
 promptTemplate: |

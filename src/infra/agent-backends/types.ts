@@ -187,6 +187,8 @@ export type LaunchOptions = BuildArgsOptions &
     skillDirectories: readonly string[];
     /** Run commands on the host, not in the CLI's own sandbox. */
     hostAccess: boolean;
+    /** Reclaw's outer bubblewrap sandbox wraps the whole run (web-reader). */
+    sandboxed: boolean;
     /** Resolved workspace path (lexical). */
     cwd: string;
     /** Additional canonical workspace paths (e.g. realpath when cwd traverses a symlink) plus enclosing git dirs. */

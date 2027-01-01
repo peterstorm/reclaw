@@ -16,6 +16,7 @@ const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
     context: [],
     skillDirectories: [],
     hostAccess: false,
+    sandboxed: false,
     cwd: '/workspace',
     gitDirectories: [],
     sessionKind: 'chat',
@@ -196,6 +197,60 @@ describe('agyBackend.planLaunch', () => {
         ]);
       }),
     );
+  });
+
+  it("turns agy's own command sandbox off inside Reclaw's outer sandbox", () => {
+    const bash = (allowedTools: readonly string[]) =>
+      allowedTools.some((name) => name === 'Bash' || name === 'Bash(*)');
+    fc.assert(
+      fc.property(fc.array(tool), (allowedTools) => {
+        const launch = plan({ allowedTools, sandboxed: true });
+        const { enableTerminalSandbox, agentMode, toolPermission, permissions } = settings(launch);
+        expect(frontmatter(launch).commandExecutionPolicy).toBe('off');
+        expect(enableTerminalSandbox).toBe(false);
+        expect(agentMode).toBe('');
+        expect(toolPermission).toBe('request-review');
+        expect(permissions.allow.includes('command(*)')).toBe(bash(allowedTools));
+      }),
+    );
+  });
+
+  it('lets the outer sandbox win over hostAccess and tells the run how to fetch URLs', () => {
+    const allowedTools = ['Read', 'Bash', 'WebFetch', 'Task'];
+    const sandboxed = plan({ allowedTools, sandboxed: true });
+    const withHost = plan({ allowedTools, sandboxed: true, hostAccess: true });
+    expect(withHost).toEqual(sandboxed);
+    for (const path of [AGENT_FILE, HELPER_FILE]) {
+      const file = agentFile(withHost, path);
+      expect(file).toContain("Your commands run in Reclaw's outer sandbox");
+      expect(file).toContain('Use `curl` for WebFetch');
+      expect(file).not.toContain('your commands run on the host');
+      expect(file).not.toContain('Once the user replies to you, they run in a sandbox');
+    }
+  });
+
+  it('suppresses host skills, hooks and memory while sandboxed', () => {
+    const launch = plan({
+      sandboxed: true,
+      allowedTools: ['Read', 'Skill', 'recall', 'Task'],
+      skillDirectories: ['/skills/vault'],
+      cortexAgyHookScript: CORTEX_HOOK,
+      context: [
+        { path: 'CLAUDE.md', text: 'HOST CLAUDE RULES' },
+        { path: CORTEX_MEMORY_CONTEXT_PATH, text: 'HOST MEMORY SURFACE' },
+      ],
+    });
+    for (const path of [AGENT_FILE, HELPER_FILE]) {
+      expect(frontmatter(launch, path).skills).toBeUndefined();
+      expect(frontmatter(launch, path).excludeDefaultComponents).toBe('true');
+      expect(frontmatter(launch, path).hooks).toBeUndefined();
+    }
+    expect(launch.files['.agents/plugins/reclaw/hooks.json']).toBeUndefined();
+    for (const path of [AGENT_FILE, HELPER_FILE]) {
+      expect(agentFile(launch, path)).not.toContain('HOST CLAUDE RULES');
+      expect(agentFile(launch, path)).not.toContain('HOST MEMORY SURFACE');
+      expect(agentFile(launch, path)).not.toContain(CORTEX_HOOK);
+    }
   });
 
   it('tells a run on the host, and its helper, that a reply will be in the sandbox', () => {

@@ -19,10 +19,8 @@ files:
     - ~/dev/notes/remotevault/reclaw/architecture/event-knowledge-graph-build-plan-clipper-reference.md
     - ~/dev/notes/remotevault/homelab/ai-workstation/sources/inference-sources-index.md
     - ~/dev/notes/remotevault/learning/curriculum/.state/study-log.jsonl
-# web-reader cannot run on agy (nested userns blocked by bwrap, ADR 0028); pin Claude Sonnet and fall back to Pi.
-backend: claude
-model: sonnet
-fallback: pi
+# Backend or model cannot serve (quota, outage, auth) → rerun on the next one listed; the message says so.
+fallback: [{ backend: claude, model: sonnet }, pi]
 validityWindowMinutes: 240
 timeout: 3600
 promptTemplate: |

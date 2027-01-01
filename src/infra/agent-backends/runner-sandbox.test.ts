@@ -1,7 +1,9 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentContainmentSchema } from '../../core/agent-containment.js';
 import { err, ok } from '../../core/types.js';
 import type { OpenSandbox } from '../agent-sandbox.js';
+import { agyBackend } from './agy-backend.js';
 import { claudeBackend } from './claude-backend.js';
 import { runAgent, runAgentStreaming } from './runner.js';
 import type { AgentOptions, SpawnFn } from './types.js';
@@ -115,5 +117,114 @@ describe('runAgent', () => {
   it('keeps the session of a run that was not sandboxed', async () => {
     const { sandbox: _sandbox, ...options } = setup().options;
     expect(await runAgent(claudeBackend, options)).toMatchObject({ sessionId: 's' });
+  });
+});
+
+const AGY_OUTPUT = [
+  JSON.stringify({ event: 'init', conversation_id: 'c-1' }),
+  JSON.stringify({
+    event: 'step_update',
+    step_update: { step_index: 1, step_type: 'agent_response', state: 'DONE', text_delta: 'hi' },
+  }),
+  JSON.stringify({ event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS' } }),
+].join('\n');
+
+type AgySpawn = {
+  readonly argv: string[];
+  readonly env: Record<string, string | undefined>;
+  readonly settings: unknown;
+};
+
+function setupAgy() {
+  const spawned: AgySpawn[] = [];
+  const spawn: SpawnFn = (argv, { env }) => {
+    const settingsPath = argv[argv.indexOf('--settings') + 1];
+    const settings: unknown =
+      settingsPath === undefined ? undefined : JSON.parse(readFileSync(settingsPath, 'utf8'));
+    spawned.push({ argv, env, settings });
+    return {
+      stdin: { write: () => 0, end: () => {}, flush: () => {} },
+      stdout: stream(AGY_OUTPUT),
+      stderr: stream(''),
+      exited: Promise.resolve(0),
+      kill: () => {},
+    };
+  };
+  const sandbox: OpenSandbox = {
+    wrap: (argv) => ['bwrap', '--', ...argv],
+    env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+    close: vi.fn(async () => {}),
+  };
+  const requests: Parameters<NonNullable<AgentOptions['_openSandbox']>>[0][] = [];
+  const openSandbox = vi.fn<NonNullable<AgentOptions['_openSandbox']>>(async (request) => {
+    requests.push(request);
+    return ok(sandbox);
+  });
+  const options: AgentOptions = {
+    prompt: 'p',
+    cwd: '/tmp',
+    allowedTools: ['Bash'],
+    timeoutMs: 1000,
+    sandbox: [],
+    _spawn: spawn,
+    _openSandbox: openSandbox,
+  };
+  return { spawned, sandbox, openSandbox, requests, options };
+}
+
+describe.each(RUNNERS)('%s with a sandboxed agy run', (_, run) => {
+  it('mounts its run directory read-only, runs agy inside the sandbox, and forgets the session', async () => {
+    const { spawned, requests, sandbox, options } = setupAgy();
+    const result = await run(agyBackend, options);
+    expect(result).toMatchObject({ ok: true, output: 'hi', sessionId: null });
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.argv.slice(0, 3)).toEqual(['bwrap', '--', 'agy']);
+    expect(spawned[0]?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');
+    const request = requests[0];
+    const runDirectory = request?.readOnlyPaths?.[0] ?? '';
+    expect(runDirectory).not.toBe('');
+    expect(spawned[0]?.argv).toContain(runDirectory);
+    expect(request?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');
+    expect(spawned[0]?.settings).toMatchObject({
+      agentMode: '',
+      toolPermission: 'request-review',
+      enableTerminalSandbox: false,
+    });
+    expect(existsSync(runDirectory)).toBe(false);
+    expect(sandbox.close).toHaveBeenCalledOnce();
+  });
+
+  it('removes the run directory when the sandbox cannot be opened', async () => {
+    const { spawned, openSandbox, options } = setupAgy();
+    let runDirectory = '';
+    openSandbox.mockImplementation(async (request) => {
+      runDirectory = request.readOnlyPaths?.[0] ?? '';
+      expect(existsSync(runDirectory)).toBe(true);
+      return err({ kind: 'configuration', backend: 'agy', detail: 'no' });
+    });
+    expect(await run(agyBackend, options)).toMatchObject({
+      ok: false,
+      failure: { kind: 'configuration' },
+    });
+    expect(runDirectory).not.toBe('');
+    expect(existsSync(runDirectory)).toBe(false);
+    expect(spawned).toEqual([]);
+  });
+
+  it('renews an agy login on the host, outside the sandbox and with no tools', async () => {
+    const { spawned, sandbox, openSandbox, options } = setupAgy();
+    openSandbox.mockImplementation(async ({ renewLogin }) => {
+      await renewLogin();
+      return ok(sandbox);
+    });
+    await run(agyBackend, options);
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]?.argv[0]).toBe('agy');
+    expect(spawned[0]?.settings).toMatchObject({
+      agentMode: '',
+      toolPermission: 'request-review',
+      permissions: { allow: [] },
+    });
+    expect(spawned[1]?.argv[0]).toBe('bwrap');
   });
 });

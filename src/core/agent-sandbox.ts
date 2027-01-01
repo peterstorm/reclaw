@@ -16,13 +16,13 @@ import type { FileGrant } from './file-grants.js';
 import type { AgentBackendName } from './types.js';
 
 /**
- * Whether a web-reader run can use the backend. agy cannot: it starts a sandbox of its own for
- * commands, and this one forbids nested user namespaces. A new backend must say.
+ * Whether a web-reader run can use the backend. All three can: agy runs with its own command
+ * sandbox off inside this one (ADR 0017, ADR 0028). A new backend must say.
  */
 const RUNS_SANDBOXED: Readonly<Record<AgentBackendName, boolean>> = {
   claude: true,
   pi: true,
-  agy: false,
+  agy: true,
 };
 
 export const runsSandboxed = (backend: AgentBackendName): boolean => RUNS_SANDBOXED[backend];
@@ -64,6 +64,8 @@ const SYSTEM_PATHS = [
   '/etc/nsswitch.conf',
   '/etc/localtime',
   '/etc/zoneinfo',
+  // agy's embedded language server listens on localhost, which Go resolves through /etc/hosts.
+  '/etc/hosts',
 ] as const;
 
 /** The user's systemd manager, which starts unsandboxed processes, and temp paths that do not exist inside. */

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -469,6 +469,7 @@ describe('openRunDirectory', () => {
         allowedTools: [],
         skillDirectories: [],
         hostAccess: false,
+        sandboxed: false,
         sessionKind: 'scheduled',
         cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
       });
@@ -478,6 +479,7 @@ describe('openRunDirectory', () => {
       expect(seen[0]).toMatchObject({
         prompt: 'the prompt',
         cwd: repo,
+        sandboxed: false,
         sessionKind: 'scheduled',
         cortexAgyHookScript: '/opt/cortex/hooks/scripts/agy-hook.sh',
         context: [],
@@ -515,6 +517,7 @@ describe('openRunDirectory', () => {
         allowedTools: ['Write'],
         skillDirectories: [],
         hostAccess: false,
+        sandboxed: false,
         sessionKind: 'chat',
         cortexAgyHookScript: null,
       });
@@ -523,6 +526,52 @@ describe('openRunDirectory', () => {
       expect(seen[0]?.gitDirectories).toContain(await realpath(target));
     } finally {
       await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a sandboxed run no host context or git dirs, the sandbox home, and its run directory', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'reclaw-open-sandboxed-'));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      await writeFile(join(repo, 'CLAUDE.md'), 'HOST RULES');
+      await mkdir(join(repo, '.claude'), { recursive: true });
+      await writeFile(join(repo, '.claude/cortex-memory.local.md'), 'HOST MEMORY');
+      const seen: LaunchOptions[] = [];
+      const backend: FileBackend = {
+        name: 'agy',
+        startsFrom: 'files',
+        contextFiles: ['CLAUDE.md', '.claude/cortex-memory.local.md'],
+        cleanEnv: (env) => env,
+        parseResult: () => ({ text: null, sessionId: null }),
+        extractStreamDelta: () => null,
+        extractSessionId: () => null,
+        planLaunch: (opts) => {
+          seen.push(opts);
+          return { argv: ['agy'], stdin: '', files: { 'plan.txt': 'private' } };
+        },
+      };
+      const opened = await openRunDirectory(backend, repo, {
+        prompt: 'hi',
+        allowedTools: [],
+        skillDirectories: [],
+        hostAccess: false,
+        sandboxed: true,
+        sessionKind: 'chat',
+        cortexAgyHookScript: null,
+      });
+      expect(existsSync(join(opened.runDirectory, 'plan.txt'))).toBe(true);
+      await opened.remove();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        sandboxed: true,
+        cwd: homedir(),
+        context: [],
+        gitDirectories: [],
+        runDirectory: opened.runDirectory,
+      });
+      expect(existsSync(opened.runDirectory)).toBe(false);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
     }
   });
 });

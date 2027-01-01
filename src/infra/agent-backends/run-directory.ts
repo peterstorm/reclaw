@@ -5,7 +5,7 @@
 
 import type { Stats } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { errorMessage } from '../../core/error-message.js';
 import { isMissingPath } from '../transcript-store.js';
@@ -118,7 +118,43 @@ export async function resolveStorePath(path: string): Promise<string> {
 }
 
 /** `remove` never rejects. */
-type OpenRunDirectory = Readonly<{ plan: LaunchPlan; remove: () => Promise<void> }>;
+type OpenRunDirectory = Readonly<{
+  plan: LaunchPlan;
+  runDirectory: string;
+  remove: () => Promise<void>;
+}>;
+
+type HostContext = Readonly<{
+  contextFiles: readonly (readonly ContextFile[])[];
+  gitDirectories: readonly string[];
+  canonicalCwd: string | null;
+}>;
+
+async function readHostContext(
+  backend: FileBackend,
+  cwd: string,
+  resolvedCwd: string,
+): Promise<HostContext> {
+  // unread-failure: an unresolved real path keeps the lexical workspace path alone.
+  const canonicalCwdPromise = realpath(resolvedCwd).catch(() => null);
+  const [contextFiles, gitDirectories, canonicalCwd] = await Promise.all([
+    Promise.all(backend.contextFiles.map((path) => readContextFile(cwd, path))),
+    resolveGitDirectories(resolvedCwd),
+    canonicalCwdPromise,
+  ]);
+  return { contextFiles, gitDirectories, canonicalCwd };
+}
+
+async function writePlanFiles(
+  runDirectory: string,
+  files: Readonly<Record<string, string>>,
+): Promise<void> {
+  for (const [name, contents] of Object.entries(files)) {
+    const path = join(runDirectory, name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, contents, { mode: 0o600 });
+  }
+}
 
 /** Throws when a file cannot be read or written; then nothing is left behind. */
 export async function openRunDirectory(
@@ -127,18 +163,14 @@ export async function openRunDirectory(
   options: Omit<LaunchOptions, 'runDirectory' | 'context' | 'cwd' | 'gitDirectories'>,
 ): Promise<OpenRunDirectory> {
   const resolvedCwd = resolve(cwd);
-  // unread-failure: an unresolved real path keeps the lexical workspace path alone.
-  const canonicalCwdPromise = realpath(resolvedCwd).catch(() => null);
-  const [contextFiles, gitDirectories, canonicalCwd] = await Promise.all([
-    Promise.all(backend.contextFiles.map((path) => readContextFile(cwd, path))),
-    resolveGitDirectories(resolvedCwd),
-    canonicalCwdPromise,
-  ]);
+  const host = options.sandboxed
+    ? { contextFiles: [], gitDirectories: [], canonicalCwd: null }
+    : await readHostContext(backend, cwd, resolvedCwd);
   const writableExtras = [
-    ...(canonicalCwd !== null && canonicalCwd !== resolvedCwd ? [canonicalCwd] : []),
-    ...gitDirectories,
+    ...(host.canonicalCwd !== null && host.canonicalCwd !== resolvedCwd ? [host.canonicalCwd] : []),
+    ...host.gitDirectories,
   ];
-  const context = contextFiles.flat();
+  const context = host.contextFiles.flat();
   // mkdtemp makes it private to the user: the files hold the prompt and the personality.
   const runDirectory = await mkdtemp(join(tmpdir(), `reclaw-${backend.name}-`));
   // A run that is over stays over: failing it here would drop its answer and run it again.
@@ -151,15 +183,11 @@ export async function openRunDirectory(
       ...options,
       runDirectory,
       context,
-      cwd: resolvedCwd,
+      cwd: options.sandboxed ? homedir() : resolvedCwd,
       gitDirectories: writableExtras,
     });
-    for (const [name, contents] of Object.entries(plan.files)) {
-      const path = join(runDirectory, name);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, contents, { mode: 0o600 });
-    }
-    return { plan, remove };
+    await writePlanFiles(runDirectory, plan.files);
+    return { plan, runDirectory, remove };
   } catch (e) {
     await remove();
     throw e;

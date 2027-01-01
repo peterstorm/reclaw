@@ -57,16 +57,55 @@ describe('the workspace skills', () => {
     expect(outside).toEqual([]);
   });
 
-  it('pins every web-reader skill to an explicit backend and a fallback on another backend', () => {
-    expect(webReaderPromptSkills.map(({ file }) => file)).toContain('hardware-intel.yaml');
+  const UNPINNED_WEB_READERS = [
+    'curriculum-builder.yaml',
+    'hardware-intel.yaml',
+    'roadmap-relate.yaml',
+    'self-improvement.yaml',
+    'tech-digest.yaml',
+    'workstation-procurement-watch.yaml',
+  ];
+  const PI_PINNED_WEB_READERS = ['discount-watch.yaml', 'espresso-price-watch.yaml'];
+
+  it('gives every web-reader skill a fallback on another backend under every AGENT_BACKEND', () => {
+    expect(webReaderPromptSkills.map(({ file }) => file)).toEqual(
+      expect.arrayContaining([...UNPINNED_WEB_READERS, ...PI_PINNED_WEB_READERS]),
+    );
     for (const { file, skill } of webReaderPromptSkills) {
-      expect(skill.backend, file).toBeDefined();
-      const fallback = skill.fallback ?? [];
-      expect(fallback.length, file).toBeGreaterThan(0);
+      for (const serviceBackend of AGENT_BACKEND_NAMES) {
+        const primary = primaryTarget(skill, serviceBackend);
+        const fallback = skill.fallback ?? [];
+        expect(fallback.length, file).toBeGreaterThan(0);
+        expect(
+          fallback.some((target) => target.backend !== primary.backend),
+          `${file} under AGENT_BACKEND=${serviceBackend}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('lets the six unpinned web-reader skills follow AGENT_BACKEND, including agy', () => {
+    const unpinned = webReaderPromptSkills.filter(({ skill }) => skill.backend === undefined);
+    expect(unpinned.map(({ file }) => file).sort()).toEqual([...UNPINNED_WEB_READERS].sort());
+    for (const { file, skill } of unpinned) {
+      for (const serviceBackend of AGENT_BACKEND_NAMES) {
+        expect(primaryTarget(skill, serviceBackend).backend, file).toBe(serviceBackend);
+      }
+      expect(primaryTarget(skill, 'agy').backend, file).toBe('agy');
+    }
+  });
+
+  it('keeps the two Pi-pinned web-reader skills on Pi', () => {
+    const pinned = webReaderPromptSkills.filter(({ skill }) => skill.backend !== undefined);
+    expect(pinned.map(({ file }) => file).sort()).toEqual([...PI_PINNED_WEB_READERS].sort());
+    for (const { file, skill } of pinned) {
+      for (const serviceBackend of AGENT_BACKEND_NAMES) {
+        expect(primaryTarget(skill, serviceBackend).backend, file).toBe('pi');
+      }
       expect(
-        fallback.some((target) => target.backend !== skill.backend),
+        (skill.fallback ?? []).map((target) => target.backend),
         file,
-      ).toBe(true);
+      ).toEqual(['claude']);
     }
   });
 
