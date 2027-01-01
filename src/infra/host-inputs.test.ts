@@ -22,6 +22,7 @@ import {
   type MergeDeskListOutcome,
   createHostInputResolver,
   formatMergeDeskOutcome,
+  runMergeDeskList,
 } from './host-inputs.js';
 
 const PERSONA = 'You are a personal AI assistant. Be concise.';
@@ -285,6 +286,21 @@ describe('createHostInputResolver', () => {
     const result = await resolver({ runMergeDeskList })([], context());
     expect(result).toEqual({});
     expect(runMergeDeskList).not.toHaveBeenCalled();
+  });
+
+  it('runs merge-desk with list and returns stdout on success', async () => {
+    const stubBin = join(paths.root, 'list-bin');
+    mkdirSync(stubBin, { recursive: true });
+    const stub = join(stubBin, 'merge-desk');
+    writeFileSync(stub, '#!/bin/sh\n[ "$1" = "list" ] || exit 9\necho "reclaw#65 (0d) waits"\n', {
+      mode: 0o755,
+    });
+    vi.stubEnv('PATH', `${stubBin}:/bin:/usr/bin`);
+
+    await expect(runMergeDeskList()).resolves.toEqual({
+      ok: true,
+      stdout: 'reclaw#65 (0d) waits\n',
+    });
   });
 
   it('turns a missing merge-desk binary into a failure sentence instead of throwing', async () => {

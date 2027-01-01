@@ -229,7 +229,11 @@ export async function bootstrap(injected: BootstrapDeps = {}): Promise<() => Pro
     agents,
     jobs,
     notebookHandlers,
-    createHostInputResolver(),
+    createHostInputResolver(
+      injected.runMergeDeskListFn === undefined
+        ? {}
+        : { runMergeDeskList: injected.runMergeDeskListFn },
+    ),
   );
   routeTelegramMessages(config, components);
   const pollings = await startServices(config, components, workers);
@@ -344,19 +348,7 @@ async function createAgentRunners(
     './infra/agent-backends/index.js'
   );
   const resolveAgyHook = await loadAgyHookResolver(injected.resolveCortexAgyHookScriptFn);
-  const initialAgyHook = resolveAgyHook();
-  console.info(`[main] Agent backend: ${resolveBackend(config).name}`);
-  if (config.agentBackend === 'agy') {
-    if (initialAgyHook !== null) {
-      console.info(`[main] Cortex agy PreInvocation hook enabled: ${initialAgyHook}`);
-    } else {
-      console.warn(
-        '[main] Cortex agy PreInvocation hook not found — agy runs will fall back to static .claude/cortex-memory.local.md',
-      );
-    }
-  }
-  console.info(describeContainment(config.agentContainment));
-  console.info(describeChatFallback(config.agentBackend, config.chatFallback));
+  logAgentStartup(config, resolveAgyHook(), resolveBackend(config).name);
 
   // Resolve the backend first, then the model for THAT backend — the Pi defaults must never
   // reach a Claude run (a per-skill `backend: claude` would otherwise get `--model <vLLM id>`).
@@ -394,6 +386,25 @@ async function createAgentRunners(
       runStreaming(...forBackend(serviceSelections)(opts), onChunk),
     ),
   };
+}
+
+function logAgentStartup(
+  config: AgentRunnerConfig,
+  initialAgyHook: string | null,
+  backendName: string,
+): void {
+  console.info(`[main] Agent backend: ${backendName}`);
+  if (config.agentBackend === 'agy') {
+    if (initialAgyHook !== null) {
+      console.info(`[main] Cortex agy PreInvocation hook enabled: ${initialAgyHook}`);
+    } else {
+      console.warn(
+        '[main] Cortex agy PreInvocation hook not found — agy runs will fall back to static .claude/cortex-memory.local.md',
+      );
+    }
+  }
+  console.info(describeContainment(config.agentContainment));
+  console.info(describeChatFallback(config.agentBackend, config.chatFallback));
 }
 
 async function loadAgyHookResolver(
@@ -504,9 +515,10 @@ async function buildComponents(
   onFatalError: (err: unknown) => void,
 ): Promise<Components> {
   const connection: RedisConnection = { host: config.redisHost, port: config.redisPort };
+  const authorizedUserIds = parseAuthorizedUserIds(config.authorizedUserIds);
   const telegram = factories.createTelegramAdapterFn({
     token: config.telegramToken,
-    authorizedUserIds: parseAuthorizedUserIds(config.authorizedUserIds),
+    authorizedUserIds,
     onFatalError,
   });
   const queues = factories.createQueuesFn(connection);
@@ -523,6 +535,7 @@ async function buildComponents(
   const { tmux, mergeDesk, power, fugueReviews } = await buildDesks(
     telegram,
     config,
+    authorizedUserIds,
     redisStores.fugue,
     injected,
   );
@@ -549,6 +562,7 @@ async function buildComponents(
 async function buildDesks(
   telegram: TelegramAdapter,
   config: Pick<AppConfig, 'authorizedUserIds' | 'timezone'>,
+  authorizedUserIds: readonly TelegramUserId[],
   fugue: RedisStores['fugue'],
   injected: Pick<
     InjectedComponents,
@@ -556,7 +570,7 @@ async function buildDesks(
   >,
 ): Promise<Pick<Components, 'tmux' | 'mergeDesk' | 'power' | 'fugueReviews'>> {
   const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
-  const mergeDesk = await mergeDeskFor(telegram, config, injected.runMergeDeskListFn);
+  const mergeDesk = await mergeDeskFor(telegram, authorizedUserIds, injected.runMergeDeskListFn);
   const power = await powerDeskFor(telegram, config, injected.createWorkstationPowerPortFn);
   const fugueReviews = await fugueReviewsIn(telegram, fugue, config);
   // tmux first: it needs no Redis to know which messages are its own.
@@ -604,7 +618,7 @@ async function tmuxDeskFor(
 /** Open pull requests in Merge Desk, listed on demand in authorized users' private chats. */
 async function mergeDeskFor(
   telegram: TelegramAdapter,
-  config: Pick<AppConfig, 'authorizedUserIds'>,
+  authorizedUserIds: readonly TelegramUserId[],
   runMergeDeskListFn: BootstrapDeps['runMergeDeskListFn'],
 ): Promise<MergeDesk> {
   const [{ runMergeDeskList }, { createMergeDesk }] = await Promise.all([
@@ -614,7 +628,7 @@ async function mergeDeskFor(
   return createMergeDesk({
     runList: runMergeDeskListFn ?? runMergeDeskList,
     telegram,
-    chatIds: config.authorizedUserIds,
+    chatIds: authorizedUserIds,
   });
 }
 

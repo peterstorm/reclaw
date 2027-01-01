@@ -1,46 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { PRS_USAGE, formatPrsReply, isPrsCommand, parsePrsCommand } from './merge-desk.js';
-
-describe('isPrsCommand', () => {
-  it.each([
-    '/pr',
-    '/PR',
-    '  /pr  ',
-    '/pr extra',
-    '/prs',
-    '/PRS',
-    '  /prs  ',
-    '/prs extra',
-    '/prs\tlist',
-  ])('matches %j', (text) => {
-    expect(isPrsCommand(text)).toBe(true);
-  });
-
-  it.each(['/p', '/pr2', '/prss', '/prstatus', '/prompt', 'check /pr', 'check /prs', ''])(
-    'does not match %j',
-    (text) => {
-      expect(isPrsCommand(text)).toBe(false);
-    },
-  );
-});
+import { PRS_USAGE, formatPrsReplies, formatPrsReply, parsePrsCommand } from './merge-desk.js';
 
 describe('parsePrsCommand', () => {
   it.each(['/pr', '/PR', '  /pr  ', '/prs', '/PRS', '  /prs  '])('parses %j as list', (text) => {
     expect(parsePrsCommand(text)).toEqual({ ok: true, value: { kind: 'list' } });
   });
 
-  it.each(['/pr waiting', '/prs waiting', '/prs --all'])('rejects extra args in %j', (text) => {
-    expect(parsePrsCommand(text)).toEqual({
-      ok: false,
-      error: { kind: 'unexpected-args' },
-    });
-  });
+  it.each(['/pr waiting', '/prs waiting', '/prs --all', '/prs\tlist'])(
+    'rejects extra args in %j',
+    (text) => {
+      expect(parsePrsCommand(text)).toEqual({
+        ok: false,
+        error: { kind: 'unexpected-args' },
+      });
+    },
+  );
 
-  it.each(['/other', '/prss', 'hello'])('rejects non-prs command %j', (text) => {
-    expect(parsePrsCommand(text)).toEqual({
-      ok: false,
-      error: { kind: 'not-prs-command' },
-    });
+  it.each([
+    '/p',
+    '/pr2',
+    '/prss',
+    '/prstatus',
+    '/prompt',
+    'check /pr',
+    'check /prs',
+    '',
+    '/other',
+    'hello',
+  ])('returns null for non-prs command %j', (text) => {
+    expect(parsePrsCommand(text)).toBeNull();
   });
 
   it('exports a usage string naming both /prs and /pr', () => {
@@ -94,5 +82,44 @@ describe('formatPrsReply', () => {
     expect(formatPrsReply({ ok: false, detail: longDetail })).toBe(
       `Merge desk list failed: ${'x'.repeat(400)}…`,
     );
+  });
+});
+
+describe('formatPrsReplies', () => {
+  it('keeps a reply that fits in one message as one chunk', () => {
+    expect(formatPrsReplies({ ok: true, stdout: 'reclaw#65 (0d) waits\n' })).toEqual([
+      '1 open pull request:\n\nreclaw#65 (0d) waits',
+    ]);
+    expect(formatPrsReplies({ ok: true, stdout: '' })).toEqual(['No open pull requests.']);
+    expect(formatPrsReplies({ ok: false, detail: 'no oauth token' })).toEqual([
+      'Merge desk list failed: no oauth token',
+    ]);
+  });
+
+  it('paginates long lists between PR lines and keeps the heading with the first lines', () => {
+    const prLines = Array.from(
+      { length: 80 },
+      (_, i) => `reclaw#${i + 1} (${i}d) ${'a'.repeat(60)}: waits for your answer`,
+    );
+    const stdout = prLines.join('\n');
+    const chunks = formatPrsReplies({ ok: true, stdout });
+    const full = formatPrsReply({ ok: true, stdout });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('')).toBe(full);
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(4096);
+    expect(chunks[0]).toContain('80 open pull requests:');
+    expect(chunks[0]).toContain('reclaw#1 ');
+    for (const line of prLines) expect(chunks.some((chunk) => chunk.includes(line))).toBe(true);
+    for (const chunk of chunks.slice(0, -1)) expect(chunk.endsWith('\n')).toBe(true);
+  });
+
+  it('still splits an individual line longer than Telegram allows without losing text', () => {
+    const stdout = `reclaw#1 ${'x'.repeat(5000)}`;
+    const chunks = formatPrsReplies({ ok: true, stdout });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('')).toBe(formatPrsReply({ ok: true, stdout }));
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(4096);
   });
 });

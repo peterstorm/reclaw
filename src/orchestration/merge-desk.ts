@@ -1,8 +1,8 @@
 // ─── Merge Desk (/prs & /pr orchestration) ───────────────────────────────────
 //
 // Runs `merge-desk list` on the host in response to `/prs` or `/pr` and sends the
-// plain-text overview to the authorized user's private chat. Formatting and parsing
-// live in src/core/merge-desk.ts.
+// plain-text overview to the authorized user's private chat. Formatting,
+// pagination and parsing live in src/core/merge-desk.ts.
 
 import { match } from 'ts-pattern';
 import { errorMessage } from '../core/error-message.js';
@@ -11,10 +11,9 @@ import {
   PRS_USAGE,
   type PrsCommand,
   type PrsCommandError,
-  formatPrsReply,
+  formatPrsReplies,
 } from '../core/merge-desk.js';
-import { splitMessage } from '../core/message-splitter.js';
-import type { Result } from '../core/types.js';
+import type { Result, TelegramUserId } from '../core/types.js';
 import type { TelegramSender } from '../infra/telegram-send.js';
 
 export const PRS_ONLY_IN_PRIVATE = 'Pull requests are listed only in your own chat with me.';
@@ -24,30 +23,22 @@ const PLAIN = { plain: true, noPreview: true } as const;
 
 export type MergeDeskDeps = Readonly<{
   readonly runList: () => Promise<MergeDeskListOutcome>;
-  readonly telegram: Pick<TelegramSender, 'sendMessage'>;
+  readonly telegram: Pick<TelegramSender, 'sendMessage' | 'sendChunkedMessage'>;
   /** Authorized private chat IDs. Pull requests are shown in no other chat. */
-  readonly chatIds: readonly number[];
+  readonly chatIds: readonly TelegramUserId[];
 }>;
 
 export type MergeDesk = Readonly<{
   readonly handle: (chatId: number, request: Result<PrsCommand, PrsCommandError>) => Promise<void>;
 }>;
 
-const sendPlain = async (
-  telegram: Pick<TelegramSender, 'sendMessage'>,
-  chatId: number,
-  text: string,
-): Promise<void> => {
-  for (const chunk of splitMessage(text)) {
-    await telegram.sendMessage(chatId, chunk, PLAIN);
-  }
-};
-
 const safeRunList = async (
   runList: () => Promise<MergeDeskListOutcome>,
 ): Promise<MergeDeskListOutcome> => {
   try {
-    return await runList();
+    const outcome = await runList();
+    if (!outcome.ok) console.error(`[merge-desk] merge-desk list failed: ${outcome.detail}`);
+    return outcome;
   } catch (thrown) {
     const detail = errorMessage(thrown);
     console.error(`[merge-desk] merge-desk list threw: ${detail}`);
@@ -58,13 +49,13 @@ const safeRunList = async (
 export function createMergeDesk(deps: MergeDeskDeps): MergeDesk {
   return {
     handle: async (chatId, request) => {
-      if (!deps.chatIds.includes(chatId)) {
+      if (!deps.chatIds.some((id) => id === chatId)) {
         await deps.telegram.sendMessage(chatId, PRS_ONLY_IN_PRIVATE, PLAIN);
         return;
       }
       if (!request.ok) {
         const message = match(request.error)
-          .with({ kind: 'unexpected-args' }, { kind: 'not-prs-command' }, () => PRS_USAGE)
+          .with({ kind: 'unexpected-args' }, () => PRS_USAGE)
           .exhaustive();
         await deps.telegram.sendMessage(chatId, message, PLAIN);
         return;
@@ -72,7 +63,7 @@ export function createMergeDesk(deps: MergeDeskDeps): MergeDesk {
       await match(request.value)
         .with({ kind: 'list' }, async () => {
           const outcome = await safeRunList(deps.runList);
-          await sendPlain(deps.telegram, chatId, formatPrsReply(outcome));
+          await deps.telegram.sendChunkedMessage(chatId, formatPrsReplies(outcome), PLAIN);
         })
         .exhaustive();
     },

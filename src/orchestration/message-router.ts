@@ -11,12 +11,7 @@ import { isContactsReply } from '../core/dotslash-contacts.js';
 import { errorMessage } from '../core/error-message.js';
 import { type FoodRequest, foodChoice, parseFoodCommand } from '../core/food-request.js';
 import { isMailReply, mailHeader, parseMailQuestion } from '../core/mail-search.js';
-import {
-  type PrsCommand,
-  type PrsCommandError,
-  isPrsCommand,
-  parsePrsCommand,
-} from '../core/merge-desk.js';
+import { type PrsCommand, type PrsCommandError, parsePrsCommand } from '../core/merge-desk.js';
 import { splitMessage } from '../core/message-splitter.js';
 import {
   audioFormatToCode,
@@ -111,7 +106,7 @@ export type MessageRouterDeps = {
   readonly showTmux: TmuxDesk['overview'];
   /** Answers /power in the chat. */
   readonly handlePower: PowerDesk['handle'];
-  /** Answers /prs in the chat. */
+  /** Answers /prs and /pr in the chat. */
   readonly handlePrs: MergeDesk['handle'];
 };
 
@@ -155,9 +150,8 @@ function parseCommandKind(text: string): Command {
   if (isPowerCommand(trimmed)) {
     return { kind: 'power', request: parsePowerCommand(trimmed) };
   }
-  if (isPrsCommand(trimmed)) {
-    return { kind: 'prs', request: parsePrsCommand(trimmed) };
-  }
+  const prs = parsePrsCommand(trimmed);
+  if (prs !== null) return { kind: 'prs', request: prs };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
 }
