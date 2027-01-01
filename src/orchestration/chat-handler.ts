@@ -129,14 +129,7 @@ export async function handleChatJob(job: ChatJob, deps: ChatDeps): Promise<ChatA
     current: await deps.sessionStore.getCurrent(job.chatId),
     captured: job.conversation,
   });
-  const turn = beginTurn(job.chatId, deps.turnStops);
-  const buttons = turn === null ? [] : [stopButton(turn.turnId)];
-  const status = createStatusStream(
-    job.chatId,
-    deps.telegram,
-    await sendStatusMessage(job.chatId, deps.telegram, buttons),
-    buttons,
-  );
+  const { turn, status } = await openChatTurn(job, deps);
 
   let run: ChatRun;
   try {
@@ -233,6 +226,22 @@ function beginTurn(chatId: number, turnStops: TurnStops | undefined): StoppableT
   if (turnStops === undefined) return null;
   const turnId = turnIdFrom(randomInt(1, MAX_TURN_ID + 1));
   return { turnId, running: turnStops.begin(chatId, turnId) };
+}
+
+/** Register a stoppable turn and open the status stream it will edit while it runs. */
+async function openChatTurn(
+  job: ChatJob,
+  deps: ChatDeps,
+): Promise<{ readonly turn: StoppableTurn | null; readonly status: StatusStream }> {
+  const turn = beginTurn(job.chatId, deps.turnStops);
+  const buttons = turn === null ? [] : [stopButton(turn.turnId)];
+  const status = createStatusStream(
+    job.chatId,
+    deps.telegram,
+    await sendStatusMessage(job.chatId, deps.telegram, buttons),
+    buttons,
+  );
+  return { turn, status };
 }
 
 function stopButton(turnId: TurnId): InlineButton {
@@ -340,8 +349,9 @@ type ChatRun = {
 /**
  * Run the turn on its conversation, then along the configured chat fallback while the target
  * tried cannot serve. Task failures (timeouts, agent errors) are kept: they would most likely
- * repeat elsewhere. A fallback on the conversation's own backend (another model) resumes the
- * session; one on another backend starts fresh, because a session cannot cross backends.
+ * repeat elsewhere. A fallback on the conversation's own backend (another model or provider)
+ * resumes the session; one on another backend starts fresh, because a session cannot cross
+ * backends.
  */
 async function runChatTurn(
   job: ChatJob,
@@ -354,6 +364,7 @@ async function runChatTurn(
   const { result, target, primaryFailure } = await runWithFallback({
     primary: bareTarget(conversation.backend),
     chain: deps.config.chatFallback,
+    defaults: { piProvider: deps.config.piProvider },
     run: (candidate) => {
       const resumeSessionId =
         candidate.backend === conversation.backend ? conversation.sessionId : null;

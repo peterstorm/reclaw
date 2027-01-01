@@ -1,4 +1,4 @@
-import { type AgentBackendName, type Result, err, ok } from './types.js';
+import { type AgentBackendName, type Result, assertNever, err, ok } from './types.js';
 
 /** Which model an agent run uses. Pi takes both fields; Claude and agy only read `model`. */
 export type AgentModelSelection = {
@@ -67,7 +67,8 @@ export type AgentTargetError =
   | { readonly kind: 'invalid-pi-model'; readonly detail: string };
 
 const PI_PROVIDER_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
-const PI_MODEL_PATTERN = /^[a-z0-9][a-z0-9._:-]*$/i;
+const PI_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
+const PI_THINKING_PATTERN = /^[a-z][a-z0-9-]*$/i;
 
 function parsePiTarget(raw: string): Result<PiTarget, AgentTargetError> {
   const slash = raw.indexOf('/');
@@ -79,7 +80,13 @@ function parsePiTarget(raw: string): Result<PiTarget, AgentTargetError> {
       detail: `invalid Pi provider "${provider}" — expected a provider id such as "github-copilot" or "desktop-vllm"`,
     });
   }
-  if (!PI_MODEL_PATTERN.test(model)) {
+  const colon = model.indexOf(':');
+  const modelId = colon === -1 ? model : model.slice(0, colon);
+  const thinking = colon === -1 ? undefined : model.slice(colon + 1);
+  if (
+    !PI_MODEL_ID_PATTERN.test(modelId) ||
+    (thinking !== undefined && !PI_THINKING_PATTERN.test(thinking))
+  ) {
     return err({
       kind: 'invalid-pi-model',
       detail: `invalid Pi model "${raw}" — expected "<model>" or "<provider>/<model>", optionally ending in ":<thinking>"`,
@@ -94,9 +101,16 @@ function parsePiTarget(raw: string): Result<PiTarget, AgentTargetError> {
 
 /** A bare backend target: the backend's service defaults, no per-target pin. */
 export function bareTarget(backend: AgentBackendName): AgentTarget {
-  if (backend === 'claude') return { backend: 'claude' };
-  if (backend === 'pi') return { backend: 'pi' };
-  return { backend: 'agy' };
+  switch (backend) {
+    case 'claude':
+      return { backend: 'claude' };
+    case 'pi':
+      return { backend: 'pi' };
+    case 'agy':
+      return { backend: 'agy' };
+    default:
+      return assertNever(backend);
+  }
 }
 
 /**
@@ -109,12 +123,20 @@ export function makeAgentTarget(
   model: string | undefined,
 ): Result<AgentTarget, AgentTargetError> {
   if (model === undefined) return ok(bareTarget(backend));
-  if (backend === 'agy') return err({ kind: 'model-needs-claude-or-pi' });
-  if (backend === 'pi') return parsePiTarget(model);
-  const parsed = makeClaudeModel(model);
-  return parsed.ok
-    ? ok({ backend, model: parsed.value })
-    : err({ kind: 'invalid-claude-model', detail: parsed.error });
+  switch (backend) {
+    case 'agy':
+      return err({ kind: 'model-needs-claude-or-pi' });
+    case 'pi':
+      return parsePiTarget(model);
+    case 'claude': {
+      const parsed = makeClaudeModel(model);
+      return parsed.ok
+        ? ok({ backend: 'claude', model: parsed.value })
+        : err({ kind: 'invalid-claude-model', detail: parsed.error });
+    }
+    default:
+      return assertNever(backend);
+  }
 }
 
 /** Whether two targets name the same backend, provider and model pin. */
@@ -126,17 +148,24 @@ export function sameTarget(a: AgentTarget, b: AgentTarget): boolean {
   );
 }
 
-/** `pi`, `claude (sonnet)` or `pi (desktop-vllm/deepseek-v4.1-flash): a target as logs name it. */
+/**
+ * `pi`, `claude (sonnet)` or `pi (desktop-vllm/deepseek-v4.1-flash)` — a target as logs,
+ * notices and duplicate-target errors name it.
+ */
 export function describeTarget(target: AgentTarget): string {
-  const selection = requestedModel(target);
-  if (selection === undefined) return target.backend;
-  if (target.backend === 'pi') {
-    const name = selection.provider
-      ? `${selection.provider}/${selection.model ?? ''}`
-      : (selection.model ?? '');
-    return `pi (${name})`;
+  switch (target.backend) {
+    case 'agy':
+      return 'agy';
+    case 'claude':
+      return target.model === undefined ? 'claude' : `claude (${target.model})`;
+    case 'pi':
+      if (target.model === undefined) return 'pi';
+      return target.provider === undefined
+        ? `pi (${target.model})`
+        : `pi (${target.provider}/${target.model})`;
+    default:
+      return assertNever(target);
   }
-  return `${target.backend} (${selection.model ?? ''})`;
 }
 
 /**
@@ -158,17 +187,20 @@ export const NO_FALLBACK = [] as readonly AgentTarget[] as FallbackChain;
 
 /** The per-run model request a target makes: Claude and Pi targets can pin one. */
 export function requestedModel(target: AgentTarget): AgentModelSelection | undefined {
-  if (target.backend === 'claude') {
-    return target.model === undefined ? undefined : { model: target.model };
+  switch (target.backend) {
+    case 'agy':
+      return undefined;
+    case 'claude':
+      return target.model === undefined ? undefined : { model: target.model };
+    case 'pi':
+      if (target.model === undefined) return undefined;
+      return {
+        ...(target.provider !== undefined ? { provider: target.provider } : {}),
+        model: target.model,
+      };
+    default:
+      return assertNever(target);
   }
-  if (target.backend === 'pi') {
-    if (target.model === undefined) return undefined;
-    return {
-      ...(target.provider !== undefined ? { provider: target.provider } : {}),
-      model: target.model,
-    };
-  }
-  return undefined;
 }
 
 /** Service-wide model defaults, keyed by the backend they were configured for. */

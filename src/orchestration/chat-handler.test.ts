@@ -9,9 +9,9 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 import fs from 'node:fs/promises';
-import { fallbackChain } from '../core/__fixtures__/fallback-chain.js';
+import { fallbackChain, piTarget } from '../core/__fixtures__/fallback-chain.js';
 import { fallbackNotice } from '../core/backend-fallback.js';
-import { makeAgentTarget, makeClaudeModel } from '../core/model-selection.js';
+import { makeClaudeModel } from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import type { ConversationLineage } from '../core/session.js';
 import type { ChatJob } from '../core/types.js';
@@ -1008,6 +1008,7 @@ describe('handleChatJob chat fallback', () => {
     readonly results: readonly AgentResult[];
     readonly chatFallback?: AppConfig['chatFallback'];
     readonly backend?: 'claude' | 'pi' | 'agy';
+    readonly piProvider?: string;
   }) => {
     const conversation = {
       generation: 3 as ConversationGeneration,
@@ -1030,6 +1031,7 @@ describe('handleChatJob chat fallback', () => {
       config: makeConfig({
         agentBackend: 'pi',
         ...(params.chatFallback !== undefined ? { chatFallback: params.chatFallback } : {}),
+        ...(params.piProvider !== undefined ? { piProvider: params.piProvider } : {}),
       }),
       sessionStore,
     });
@@ -1086,10 +1088,8 @@ describe('handleChatJob chat fallback', () => {
   });
 
   it('runs a Pi fallback with its provider and model, then the next Pi provider after quota', async () => {
-    const copilot = makeAgentTarget('pi', 'github-copilot/claude-sonnet-5.5:medium');
-    const local = makeAgentTarget('pi', 'desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
-    if (!copilot.ok) throw new Error(copilot.error.kind);
-    if (!local.ok) throw new Error(local.error.kind);
+    const copilot = piTarget('github-copilot/claude-sonnet-5.5:medium');
+    const local = piTarget('desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
     const quota = (backend: 'agy' | 'pi') =>
       ({ kind: 'provider-quota-exhausted', backend, detail: 'quota' }) as const;
     const { outcome, calls } = await runTurn({
@@ -1100,7 +1100,7 @@ describe('handleChatJob chat fallback', () => {
         { ok: false, failure: quota('pi') },
         answered('Local answer.', 'pi-local-1'),
       ],
-      chatFallback: fallbackChain(copilot.value, local.value),
+      chatFallback: fallbackChain(copilot, local),
     });
 
     expect(calls.map((c) => [c.backend, c.modelSelection])).toEqual([
@@ -1114,6 +1114,54 @@ describe('handleChatJob chat fallback', () => {
       'ran on pi (desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max)',
     );
     expect(outcome.response).not.toContain('did not carry over');
+  });
+
+  it('resumes a resumed Pi conversation on a pinned Pi fallback target', async () => {
+    const piSession = makeAgentSessionId('pi-session');
+    if (!piSession.ok) throw new Error(piSession.error);
+    const copilot = piTarget('github-copilot/claude-sonnet-5.5:medium');
+    const quotaOnPi = {
+      kind: 'provider-quota-exhausted',
+      backend: 'pi',
+      detail: 'quota',
+    } as const;
+    const { outcome, calls } = await runTurn({
+      sessionId: piSession.value,
+      results: [{ ok: false, failure: quotaOnPi }, answered('Copilot answer.', 'copilot-1')],
+      chatFallback: fallbackChain(copilot),
+      piProvider: 'desktop-vllm',
+    });
+
+    expect(calls.map((c) => [c.backend, c.modelSelection, c.resumeSessionId])).toEqual([
+      ['pi', undefined, 'pi-session'],
+      ['pi', { provider: 'github-copilot', model: 'claude-sonnet-5.5:medium' }, 'pi-session'],
+    ]);
+    expect(outcome).toMatchObject({ kind: 'completed', sessionBackend: 'pi' });
+    if (outcome.kind !== 'completed') throw new Error('Expected a completed outcome');
+    expect(outcome.response).toContain('ran on pi (github-copilot/claude-sonnet-5.5:medium)');
+    expect(outcome.response).not.toContain('did not carry over');
+  });
+
+  it('uses the service Pi provider to skip a fallback on the provider that failed', async () => {
+    const copilot = piTarget('github-copilot/claude-sonnet-5.5:medium');
+    const local = piTarget('desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
+    const quotaOnPi = {
+      kind: 'provider-quota-exhausted',
+      backend: 'pi',
+      detail: 'quota',
+    } as const;
+    const { outcome, calls } = await runTurn({
+      sessionId: null,
+      results: [{ ok: false, failure: quotaOnPi }, answered('Local answer.', 'pi-local-1')],
+      chatFallback: fallbackChain(copilot, local),
+      piProvider: 'github-copilot',
+    });
+
+    expect(calls.map((c) => [c.backend, c.modelSelection])).toEqual([
+      ['pi', undefined],
+      ['pi', { provider: 'desktop-vllm', model: 'deepseek-v4.1-flash-1214-duo-tp2:max' }],
+    ]);
+    expect(outcome).toMatchObject({ kind: 'completed', sessionBackend: 'pi' });
   });
 
   it('answers a resumed pi turn fresh on Claude and says the earlier context stayed behind', async () => {

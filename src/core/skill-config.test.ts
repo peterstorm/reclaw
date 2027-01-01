@@ -158,6 +158,18 @@ describe('parseSkillConfig', () => {
     }
   });
 
+  it('parses a Pi model without a provider, keeping the service provider', () => {
+    const r = parseSkillConfig(
+      'name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: pi\nmodel: "claude-sonnet-5.5:medium"',
+      '/skills/test-skill.yaml',
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value).toMatchObject({ backend: 'pi', model: 'claude-sonnet-5.5:medium' });
+      expect(r.value).not.toHaveProperty('provider');
+    }
+  });
+
   it('leaves model absent when omitted, so the CLI default applies', () => {
     const r = parseSkillConfig(
       'name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: claude',

@@ -5,7 +5,6 @@ import {
   type FallbackChain,
   bareTarget,
   describeTarget,
-  requestedModel,
   sameTarget,
 } from './model-selection.js';
 import {
@@ -19,24 +18,26 @@ import {
  * How far a failure reaches:
  * - `task`: this run failed; it would most likely fail elsewhere too, at double the cost.
  * - `model`: the provider refuses this model; another model on the same backend can serve.
- * - `backend`: nothing on this backend can serve right now (quota spent, rate limited,
- *   unreachable, credentials or binary broken).
+ * - `provider`: one Pi provider cannot serve (quota spent, rate limited, unreachable, or
+ *   credentials or billing broken); another Pi provider can.
+ * - `backend`: nothing on this backend can serve right now (a Claude or agy failure, or the
+ *   Pi binary or its configuration broken).
  */
-export type FailureScope = 'task' | 'model' | 'backend';
+export type FailureReach = 'task' | 'model' | 'provider' | 'backend';
 
-export function failureScope(failure: AgentFailure): FailureScope {
+/** How far a failure reaches, knowing the backend it failed on. */
+export function failureReach(failure: AgentFailure, backend: AgentBackendName): FailureReach {
   return match(failure)
-    .returnType<FailureScope>()
+    .returnType<FailureReach>()
     .with(
       { kind: 'provider-quota-exhausted' },
       { kind: 'provider-rate-limited' },
       { kind: 'provider-unavailable' },
       { kind: 'provider-authentication' },
       { kind: 'provider-billing' },
-      { kind: 'configuration' },
-      { kind: 'spawn' },
-      () => 'backend',
+      () => (backend === 'pi' ? 'provider' : 'backend'),
     )
+    .with({ kind: 'configuration' }, { kind: 'spawn' }, () => 'backend')
     .with({ kind: 'model-unavailable' }, () => 'model')
     .with(
       { kind: 'timeout' },
@@ -51,29 +52,57 @@ export function failureScope(failure: AgentFailure): FailureScope {
     .exhaustive();
 }
 
+/**
+ * How far a failure reaches without naming a backend. `backend` means the whole backend;
+ * failureReach narrows it to one Pi provider when the target is a Pi target.
+ */
+export type FailureScope = 'task' | 'model' | 'backend';
+
+export function failureScope(failure: AgentFailure): FailureScope {
+  const reach = failureReach(failure, 'claude');
+  return reach === 'task' || reach === 'model' ? reach : 'backend';
+}
+
 /** A run that failed, and the target it failed on. */
 export type FailedAttempt = {
   readonly target: AgentTarget;
   readonly failure: AgentFailure;
 };
 
+/** Service-wide facts that resolve a target's failure domain: Pi's default provider. */
+export type FallbackDefaults = Readonly<{ readonly piProvider?: string | undefined }>;
+
+function effectiveProvider(target: AgentTarget, defaults: FallbackDefaults): string | undefined {
+  return target.backend === 'pi' ? (target.provider ?? defaults.piProvider) : undefined;
+}
+
 /**
- * Whether a backend-scope failure on `target` also rules out `candidate`. A backend is the unit
- * except for Pi, where each provider is its own endpoint: a Copilot quota limit must not skip a
- * local desktop Pi target.
+ * Whether `target` and `candidate` share a failure domain: the same backend, and for Pi the
+ * same effective provider — its pin, or the service's RECLAW_PI_PROVIDER for a bare target. A
+ * bare Pi target therefore lands in its service provider's domain, not a domain of its own.
  */
-function sameFailureDomain(target: AgentTarget, candidate: AgentTarget): boolean {
+export function sameFailureDomain(
+  target: AgentTarget,
+  candidate: AgentTarget,
+  defaults: FallbackDefaults,
+): boolean {
   if (target.backend !== candidate.backend) return false;
   if (target.backend !== 'pi') return true;
-  return requestedModel(target)?.provider === requestedModel(candidate)?.provider;
+  return effectiveProvider(target, defaults) === effectiveProvider(candidate, defaults);
 }
 
 /** Whether a failed attempt already tells us `candidate` cannot serve either. */
-function rulesOut({ target, failure }: FailedAttempt, candidate: AgentTarget): boolean {
-  return (
-    sameTarget(target, candidate) ||
-    (failureScope(failure) === 'backend' && sameFailureDomain(target, candidate))
-  );
+function rulesOut(
+  { target, failure }: FailedAttempt,
+  candidate: AgentTarget,
+  defaults: FallbackDefaults,
+): boolean {
+  if (sameTarget(target, candidate)) return true;
+  return match(failureReach(failure, target.backend))
+    .with('task', 'model', () => false)
+    .with('provider', () => sameFailureDomain(target, candidate, defaults))
+    .with('backend', () => target.backend === candidate.backend)
+    .exhaustive();
 }
 
 /**
@@ -84,22 +113,26 @@ function rulesOut({ target, failure }: FailedAttempt, candidate: AgentTarget): b
 export function planFallback(
   failed: readonly FailedAttempt[],
   chain: FallbackChain,
+  defaults: FallbackDefaults,
 ): AgentTarget | null {
   const last = failed.at(-1);
   if (last === undefined || failureScope(last.failure) === 'task') return null;
-  return chain.find((candidate) => !failed.some((attempt) => rulesOut(attempt, candidate))) ?? null;
+  return (
+    chain.find((candidate) => failed.every((attempt) => !rulesOut(attempt, candidate, defaults))) ??
+    null
+  );
 }
 
 /** The target a skill runs on first: its own, or the service's AGENT_BACKEND. */
 export function primaryTarget(skill: SkillAgent, serviceBackend: AgentBackendName): AgentTarget {
   if (skill.backend === 'claude') {
     return skill.model === undefined
-      ? { backend: 'claude' }
+      ? bareTarget('claude')
       : { backend: 'claude', model: skill.model };
   }
   if (skill.backend === 'pi') {
     return skill.model === undefined
-      ? { backend: 'pi' }
+      ? bareTarget('pi')
       : {
           backend: 'pi',
           ...(skill.provider !== undefined ? { provider: skill.provider } : {}),
@@ -127,25 +160,35 @@ export function backendsInUse(
   return new Set([serviceBackend, ...ofSkills]);
 }
 
-/** Whether some fallback is on another backend, so an outage of `primary` can be answered. */
-function survivesOutageOf(primary: AgentBackendName, chain: FallbackChain): boolean {
-  return chain.some((target) => target.backend !== primary);
+/**
+ * Whether some fallback is in another failure domain from `primary`, so an outage of its
+ * backend or of its Pi provider can be answered. A missing or broken Pi binary still defeats
+ * both providers, but that is a configuration failure, not an outage of the provider.
+ */
+function survivesOutageOf(
+  primary: AgentTarget,
+  chain: FallbackChain,
+  defaults: FallbackDefaults,
+): boolean {
+  return chain.some((target) => !sameFailureDomain(primary, target, defaults));
 }
 
 /**
- * Skills that declare a fallback but none on another backend than the one they run on, so an
- * outage of that backend stops them. Depends on AGENT_BACKEND, which the skill parser cannot
- * see. A skill with no fallback at all chose that, and is not listed.
+ * Skills that declare a fallback but none in another failure domain than the one they run on,
+ * so an outage of that backend or Pi provider stops them. Depends on AGENT_BACKEND and
+ * RECLAW_PI_PROVIDER, which the skill parser cannot see. A skill with no fallback at all chose
+ * that, and is not listed.
  */
 export function skillsWithInertFallback(
   skills: Iterable<SkillConfig>,
   serviceBackend: AgentBackendName,
+  defaults: FallbackDefaults,
 ): readonly SkillConfig['id'][] {
   return [...skills]
     .filter(
       (skill) =>
         skill.fallback !== undefined &&
-        !survivesOutageOf(primaryTarget(skill, serviceBackend).backend, skill.fallback),
+        !survivesOutageOf(primaryTarget(skill, serviceBackend), skill.fallback, defaults),
     )
     .map((skill) => skill.id);
 }
@@ -178,12 +221,17 @@ export function chatFallbackNotice(
 }
 
 /** The startup line naming the chat fallback, so a missing or inert one is visible in the log. */
-export function describeChatFallback(primary: AgentBackendName, chain: FallbackChain): string {
+export function describeChatFallback(
+  primary: AgentBackendName,
+  chain: FallbackChain,
+  defaults: FallbackDefaults,
+): string {
   if (chain.length === 0) return '[main] Chat fallback: none';
   const line = `[main] Chat fallback: ${chain.map(describeTarget).join(', then ')}`;
-  return survivesOutageOf(primary, chain)
+  const domain = primary === 'pi' ? 'provider' : 'backend';
+  return survivesOutageOf(bareTarget(primary), chain, defaults)
     ? line
-    : `${line} — inert when ${primary} is down: no fallback on another backend`;
+    : `${line} — inert when ${primary} is down: no fallback on another ${domain}`;
 }
 
 /** The delivered text: the fallback notice, if any, above the answer. */

@@ -404,7 +404,11 @@ function logAgentStartup(
     }
   }
   console.info(describeContainment(config.agentContainment));
-  console.info(describeChatFallback(config.agentBackend, config.chatFallback));
+  console.info(
+    describeChatFallback(config.agentBackend, config.chatFallback, {
+      piProvider: config.piProvider,
+    }),
+  );
 }
 
 async function loadAgyHookResolver(
@@ -496,6 +500,7 @@ type ComponentConfig = NotebookLMConfig &
     | 'redisPort'
     | 'skillsDir'
     | 'agentBackend'
+    | 'piProvider'
   >;
 type InjectedComponents = Pick<
   BootstrapDeps,
@@ -531,7 +536,13 @@ async function buildComponents(
     queues.isScheduledJobCompleted,
   );
   const scripts = createScriptModules(config.skillsDir, factories.importScriptModuleFn);
-  reconcileOnRegistryChange(skillWatcher, scripts, scheduler, config.agentBackend);
+  reconcileOnRegistryChange(
+    skillWatcher,
+    scripts,
+    scheduler,
+    config.agentBackend,
+    config.piProvider,
+  );
   const { tmux, mergeDesk, power, fugueReviews } = await buildDesks(
     telegram,
     config,
@@ -801,17 +812,19 @@ async function quotaTrackerOn(redis: Redis): Promise<QuotaTracker> {
 
 /**
  * On every (re)load, reconcile the cron schedule with the skills that can run, and name
- * those that wait for a restart and those an outage of their backend would stop even though
- * they declare a fallback. Only skills not named since the last change are logged.
+ * those that wait for a restart and those an outage of their backend or Pi provider would
+ * stop even though they declare a fallback. Only skills not named since the last change are
+ * logged.
  */
 function reconcileOnRegistryChange(
   skillWatcher: SkillWatcher,
   scripts: ScriptModules,
   scheduler: CronScheduler,
   serviceBackend: AppConfig['agentBackend'],
+  piProvider: AppConfig['piProvider'],
 ): void {
   const warnOfWaiting = warnOfNew('Skills that wait for a restart of reclaw');
-  const warnOfInert = warnOfNew('Skills with no fallback on another backend');
+  const warnOfInert = warnOfNew('Skills with no fallback on another backend or provider');
   skillWatcher.onRegistryChange((registry) => {
     const { runnable, waiting } = scripts.admit(registry);
     warnOfWaiting(waiting);
@@ -820,7 +833,7 @@ function reconcileOnRegistryChange(
     } catch (err: unknown) {
       console.error('[main] Failed to reconcile scheduler:', err);
     }
-    warnOfInert(skillsWithInertFallback(registry.values(), serviceBackend));
+    warnOfInert(skillsWithInertFallback(registry.values(), serviceBackend, { piProvider }));
   });
 }
 

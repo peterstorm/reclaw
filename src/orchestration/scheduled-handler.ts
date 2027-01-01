@@ -14,15 +14,16 @@ import type { SkillQualitySignal, SkillRunStatus } from '../core/skill-quality.j
 import {
   type AgentBackendName,
   type AgentSessionId,
+  type HostInputName,
   type ScheduledJob,
   type ScheduledOutcome,
   type SkillConfig,
   type SkillRegistry,
+  makeAgentSessionId,
   scheduledCompleted,
   scheduledFailed,
   scheduledSkipped,
 } from '../core/types.js';
-import { makeAgentSessionId } from '../core/types.js';
 import type { AgentOptions, AgentResult } from '../infra/agent-backends/index.js';
 import type { AppConfig } from '../infra/config.js';
 import type { SessionStore } from '../infra/session-store.js';
@@ -106,53 +107,16 @@ export async function handleScheduledJob(
   deps: ScheduledDeps,
 ): Promise<ScheduledHandlerOutcome> {
   const emit = qualityEmitter(job, deps.recordSkillQuality);
+  const start = await prepareScheduledRun(job, deps, emit);
+  if (start.kind === 'outcome') return start.outcome;
 
-  // 1. Enforce the immutable deadline accepted with the job. Hot reload may
-  // change future schedules, but must not mutate already-queued work.
-  const now = new Date();
-  if (!isWithinJobWindow(job, now)) {
-    emit('validity_expired', 0, null);
-    // Skip, not fail: the window only recedes, so every retry is guaranteed to
-    // land further outside it. Failing here costs three backoff cycles and a
-    // dead-letter alert for a job that correctly chose not to run.
-    return scheduledSkipped('validity-window-expired');
-  }
-
-  // 2. Resolve the current skill definition. A complete immutable execution
-  // plan remains separate follow-up work; the persisted deadline is authoritative now.
-  const skill = deps.skillRegistry.get(job.skillId);
-  if (skill === undefined) {
-    emit('skill_not_found', 0, null);
-    // Deliberately a failure, not a skip: the registry is populated
-    // asynchronously by the skill watcher, so a miss here can be a transient
-    // startup race rather than a deleted skill. Retrying gives the watcher time
-    // to catch up; a genuinely deleted skill still dead-letters with a signal
-    // the operator wants to see.
-    return deps.completionMode === 'durable'
-      ? { kind: 'failed', cause: { kind: 'orchestration', message: 'skill not found' } }
-      : scheduledFailed('skill not found');
-  }
-
-  // 3–7a. Script skills run in-process: no agent, no prompt, no fallback.
-  if ('script' in skill) {
-    return runScriptScheduledJob(skill, deps, emit);
-  }
-
-  // 3–7b. Build the prompt and run the agent, with the skill's fallback.
-  const hostInputs =
-    skill.permissionProfile !== 'web-reader' &&
-    skill.hostInputs !== undefined &&
-    skill.hostInputs.length > 0
-      ? skill.hostInputs
-      : null;
-  if (hostInputs !== null && deps.resolveHostInputs === undefined) {
-    const message = `skill "${skill.id}" requires hostInputs (${hostInputs.join(', ')}) but no host-input resolver is configured`;
-    emit('claude_error', 0, message);
-    return deps.completionMode === 'durable'
-      ? { kind: 'failed', cause: { kind: 'orchestration', message } }
-      : scheduledFailed(message);
-  }
-  const { result, target, primaryFailure } = await runSkill(job, skill, deps, now, hostInputs);
+  const { result, target, primaryFailure } = await runSkill(
+    job,
+    start.skill,
+    deps,
+    start.now,
+    start.hostInputs,
+  );
   const notice = primaryFailure === null ? null : fallbackNotice(primaryFailure, target);
 
   // 8. Handle failure — no user notification for scheduled (goes to dead letter)
@@ -166,6 +130,96 @@ export async function handleScheduledJob(
 
   // 9–12. Deliver (or hand to the durable outbox) and record success.
   return completeRun(result, target.backend, notice, deps, emit);
+}
+
+type PreparedScheduledRun =
+  | { readonly kind: 'outcome'; readonly outcome: ScheduledHandlerOutcome }
+  | {
+      readonly kind: 'run';
+      readonly now: Date;
+      readonly skill: PromptSkillConfig;
+      readonly hostInputs: readonly HostInputName[] | null;
+    };
+
+type SelectedScheduledSkill =
+  | { readonly kind: 'outcome'; readonly outcome: ScheduledHandlerOutcome }
+  | {
+      readonly kind: 'run';
+      readonly skill: PromptSkillConfig;
+      readonly hostInputs: readonly HostInputName[] | null;
+    };
+
+/** Steps 1–6: validate the job, resolve its skill and host inputs, or name why it cannot run. */
+async function prepareScheduledRun(
+  job: ScheduledJob,
+  deps: ScheduledDeps,
+  emit: QualityEmit,
+): Promise<PreparedScheduledRun> {
+  // 1. Enforce the immutable deadline accepted with the job. Hot reload may
+  // change future schedules, but must not mutate already-queued work.
+  const now = new Date();
+  if (!isWithinJobWindow(job, now)) {
+    emit('validity_expired', 0, null);
+    // Skip, not fail: the window only recedes, so every retry is guaranteed to
+    // land further outside it. Failing here costs three backoff cycles and a
+    // dead-letter alert for a job that correctly chose not to run.
+    return { kind: 'outcome', outcome: scheduledSkipped('validity-window-expired') };
+  }
+  const selected = await selectScheduledSkill(job, deps, emit);
+  return selected.kind === 'outcome'
+    ? selected
+    : { kind: 'run', now, skill: selected.skill, hostInputs: selected.hostInputs };
+}
+
+/** Steps 2–6: resolve the skill, or name why this job cannot run it. */
+async function selectScheduledSkill(
+  job: ScheduledJob,
+  deps: ScheduledDeps,
+  emit: QualityEmit,
+): Promise<SelectedScheduledSkill> {
+  // 2. Resolve the current skill definition. A complete immutable execution
+  // plan remains separate follow-up work; the persisted deadline is authoritative now.
+  const skill = deps.skillRegistry.get(job.skillId);
+  if (skill === undefined) {
+    emit('skill_not_found', 0, null);
+    // Deliberately a failure, not a skip: the registry is populated
+    // asynchronously by the skill watcher, so a miss here can be a transient
+    // startup race rather than a deleted skill. Retrying gives the watcher time
+    // to catch up; a genuinely deleted skill still dead-letters with a signal
+    // the operator wants to see.
+    return {
+      kind: 'outcome',
+      outcome:
+        deps.completionMode === 'durable'
+          ? { kind: 'failed', cause: { kind: 'orchestration', message: 'skill not found' } }
+          : scheduledFailed('skill not found'),
+    };
+  }
+
+  // 3–7a. Script skills run in-process: no agent, no prompt, no fallback.
+  if ('script' in skill) {
+    return { kind: 'outcome', outcome: await runScriptScheduledJob(skill, deps, emit) };
+  }
+
+  // 3–7b. Build the prompt and run the agent, with the skill's fallback.
+  const hostInputs =
+    skill.permissionProfile !== 'web-reader' &&
+    skill.hostInputs !== undefined &&
+    skill.hostInputs.length > 0
+      ? skill.hostInputs
+      : null;
+  if (hostInputs !== null && deps.resolveHostInputs === undefined) {
+    const message = `skill "${skill.id}" requires hostInputs (${hostInputs.join(', ')}) but no host-input resolver is configured`;
+    emit('claude_error', 0, message);
+    return {
+      kind: 'outcome',
+      outcome:
+        deps.completionMode === 'durable'
+          ? { kind: 'failed', cause: { kind: 'orchestration', message } }
+          : scheduledFailed(message),
+    };
+  }
+  return { kind: 'run', skill, hostInputs };
 }
 
 // ─── Steps ────────────────────────────────────────────────────────────────
@@ -221,7 +275,7 @@ async function runSkill(
   skill: PromptSkillConfig,
   deps: ScheduledDeps,
   now: Date,
-  hostInputs: readonly import('../core/types.js').HostInputName[] | null,
+  hostInputs: readonly HostInputName[] | null,
 ): Promise<FallbackRun> {
   const instructions = scheduledRunInstructions(
     await loadPersonality(deps.config.personalityPath),
@@ -244,6 +298,7 @@ async function runSkill(
   return runWithFallback({
     primary: primaryTarget(skill, deps.config.agentBackend),
     chain: skill.fallback ?? NO_FALLBACK,
+    defaults: { piProvider: deps.config.piProvider },
     run: skillRunner(skill, deps, prompt, instructions),
     label: `[scheduled] ${job.skillId}`,
   });
