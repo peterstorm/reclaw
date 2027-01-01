@@ -67,10 +67,10 @@ const AGY_TOOLS: ReadonlyMap<string, readonly AgyTool[]> = new Map([
 const wholeToolName = (tool: string): string | null =>
   tool.endsWith('(*)') ? tool.slice(0, -'(*)'.length) : tool.includes('(') ? null : tool;
 
-/** Where a run's commands run, if it may run any, and whether they get agy's sandbox GitHub login. */
+/** Where a run's commands run, if it may run any. */
 type Commands =
   | { readonly kind: 'none' }
-  | { readonly kind: 'sandbox'; readonly github: boolean }
+  | { readonly kind: 'sandbox' }
   | { readonly kind: 'outer-sandbox' }
   | { readonly kind: 'host' };
 
@@ -87,10 +87,10 @@ type Grants = Readonly<{
   memory: boolean;
 }>;
 
-function commandsFor(isolation: RunIsolation, canRunCommands: boolean, github: boolean): Commands {
+function commandsFor(isolation: RunIsolation, canRunCommands: boolean): Commands {
   if (!canRunCommands) return { kind: 'none' };
   if (isolation === 'outer-sandbox') return { kind: 'outer-sandbox' };
-  return isolation === 'host' ? { kind: 'host' } : { kind: 'sandbox', github };
+  return isolation === 'host' ? { kind: 'host' } : { kind: 'sandbox' };
 }
 
 function grantsFor({ allowedTools, isolation, sessionKind }: LaunchOptions): Grants {
@@ -98,7 +98,7 @@ function grantsFor({ allowedTools, isolation, sessionKind }: LaunchOptions): Gra
   const tools = new Set([...names].flatMap((name) => AGY_TOOLS.get(name) ?? []));
   const outerSandbox = isolation === 'outer-sandbox';
   const web = names.has('WebSearch') || names.has('WebFetch');
-  const commands = commandsFor(isolation, tools.has('run_command'), sessionKind === 'chat' && web);
+  const commands = commandsFor(isolation, tools.has('run_command'));
   return {
     tools,
     commands,
@@ -146,10 +146,17 @@ const SANDBOX_REPLY_GITHUB = `Once the user replies to you, they run as a chat t
 
 const OUTER_SANDBOX_REACH = `Your commands run in Reclaw's outer sandbox, with agy's own command sandbox off. They reach the public web and only the files granted to this run, not sudo, systemd, Docker, ~/.config, localhost, private or local-network addresses, or non-web ports. Use \`curl\` for WebFetch: this run has no separate URL-fetch tool. A service you cannot reach from here is not known to be down: say that you cannot check it.`;
 
-function sandboxReach(github: boolean, sessionKind: AgentSessionKind): string {
-  if (github) return `${SANDBOX_REACH}\n\n${SANDBOX_GITHUB}`;
+const hasGithub = ({ commands, sessionKind, web }: Grants): boolean =>
+  commands.kind === 'sandbox' && sessionKind === 'chat' && web;
+
+type SandboxReach =
+  | Readonly<{ kind: 'github' }>
+  | Readonly<{ kind: 'no-github'; sessionKind: AgentSessionKind }>;
+
+function sandboxReach(reach: SandboxReach): string {
+  if (reach.kind === 'github') return `${SANDBOX_REACH}\n\n${SANDBOX_GITHUB}`;
   const noGithub = `${SANDBOX_REACH}\n\n${SANDBOX_NO_GITHUB}`;
-  return sessionKind === 'scheduled' ? `${noGithub}\n\n${SANDBOX_REPLY_GITHUB}` : noGithub;
+  return reach.sessionKind === 'scheduled' ? `${noGithub}\n\n${SANDBOX_REPLY_GITHUB}` : noGithub;
 }
 
 /**
@@ -163,16 +170,18 @@ function commandNotes(grants: Grants): readonly string[] {
   switch (commands.kind) {
     case 'none':
       return [];
-    case 'sandbox':
-      return [
-        `# Commands\n\nYour commands run in a sandbox. ${sandboxReach(commands.github, grants.sessionKind)}`,
-      ];
+    case 'sandbox': {
+      const reach: SandboxReach = hasGithub(grants)
+        ? { kind: 'github' }
+        : { kind: 'no-github', sessionKind: grants.sessionKind };
+      return [`# Commands\n\nYour commands run in a sandbox. ${sandboxReach(reach)}`];
+    }
     case 'outer-sandbox':
       return [`# Commands\n\n${OUTER_SANDBOX_REACH}`];
     case 'host':
       // The reply to a host run is a chat turn, which has the GitHub login in its sandbox.
       return [
-        `# Commands\n\nIn your first task your commands run on the host, with all the user can do. Once the user replies to you, they run in a sandbox instead, and from then on this holds:\n\n${sandboxReach(true, grants.sessionKind)}`,
+        `# Commands\n\nIn your first task your commands run on the host, with all the user can do. Once the user replies to you, they run in a sandbox instead, and from then on this holds:\n\n${sandboxReach({ kind: 'github' })}`,
       ];
     default:
       return assertNever(commands);
@@ -225,19 +234,21 @@ function roleFields(role: AgentFileRole): readonly string[] {
       ];
 }
 
+type AgentFileFacts = Readonly<{ tools: ReadonlySet<AgyTool>; sandboxed: boolean }>;
+
 /** An agent file: a JSON value is also a YAML value, so nothing needs escaping by hand. */
 function agentFile(
   role: AgentFileRole,
   body: string,
-  grants: Grants,
+  { tools, sandboxed }: AgentFileFacts,
   skills: readonly string[],
 ): string {
   const hooksFile = role.kind === 'main' ? role.hooksFile : null;
   return [
     '---',
     ...roleFields(role),
-    `tools: ${JSON.stringify([...grants.tools])}`,
-    ...(grants.tools.has('invoke_subagent') ? [`agents: ${JSON.stringify([HELPER])}`] : []),
+    `tools: ${JSON.stringify([...tools])}`,
+    ...(tools.has('invoke_subagent') ? [`agents: ${JSON.stringify([HELPER])}`] : []),
     // Skills are announced by the default components. Without skills those only cost tokens.
     ...(skills.length > 0
       ? [`skills: ${JSON.stringify(skills)}`]
@@ -246,7 +257,7 @@ function agentFile(
     // Nothing from the working directory or ~/.gemini joins in: only what this file names.
     'inheritCustomizations: false',
     'inheritMcp: false',
-    `commandExecutionPolicy: ${grants.commands.kind === 'sandbox' ? 'sandbox' : 'off'}`,
+    `commandExecutionPolicy: ${sandboxed ? 'sandbox' : 'off'}`,
     'model: inherit',
     '---',
     '',
@@ -291,7 +302,7 @@ function settingsFile(
   configHome: string,
 ): string {
   const { tools, commands, web, isolation } = grants;
-  const github = commands.kind === 'sandbox' && commands.github;
+  const github = hasGithub(grants);
   // `write_file(*)` opens non-workspace paths only; agy treats both `cwd` and `--add-dir` as
   // workspace roots (mounted read-only unless explicitly listed), so listing `cwd` and its git
   // directories unlocks them while leaving the `--add-dir` run directory read-only.
@@ -358,22 +369,20 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
   const promptPath =
     Buffer.byteLength(prompt, 'utf8') > MAX_MESSAGE_BYTES ? join(runDirectory, PROMPT) : null;
   const grants = grantsFor(opts);
-  // A run that must read its prompt gets the tool for it. The settings are given `grants`, so the
+  // A run that must read its prompt gets the tool for it. The settings still see `grants`, so the
   // tool opens that one file and no other.
-  const agentGrants: Grants =
-    promptPath === null ? grants : { ...grants, tools: new Set([...grants.tools, 'read_file']) };
+  const mainTools = new Set(grants.tools);
+  if (promptPath !== null) mainTools.add('read_file');
   const message =
     promptPath === null
       ? prompt
       : `My message is too long to send here. Read all of ${promptPath}, in parts if needed, and do what it says.`;
   const skills = grants.skills ? opts.skillDirectories : [];
   const hook = cortexHook(opts, grants, plugin);
-  const body = instructions(opts, agentGrants);
+  const body = instructions(opts, grants);
+  const sandboxed = grants.commands.kind === 'sandbox';
   // The helper has the same tools and limits, and cannot delegate further.
-  const helperGrants: Grants = {
-    ...agentGrants,
-    tools: new Set([...agentGrants.tools].filter((tool) => tool !== 'invoke_subagent')),
-  };
+  const helperTools = new Set([...mainTools].filter((tool) => tool !== 'invoke_subagent'));
 
   return {
     argv: commandLine(opts, agentName),
@@ -383,15 +392,15 @@ function planLaunch(opts: LaunchOptions): LaunchPlan {
       [`${plugin}/agents/${agentName}.md`]: agentFile(
         { kind: 'main', name: agentName, hooksFile: hook?.path ?? null },
         body,
-        agentGrants,
+        { tools: mainTools, sandboxed },
         skills,
       ),
-      ...(agentGrants.tools.has('invoke_subagent')
+      ...(mainTools.has('invoke_subagent')
         ? {
             [`${plugin}/agents/${HELPER}.md`]: agentFile(
               { kind: 'helper' },
               body,
-              helperGrants,
+              { tools: helperTools, sandboxed },
               skills,
             ),
           }
