@@ -146,6 +146,9 @@ async function readHostContext(
   return { contextFiles, gitDirectories, canonicalCwd };
 }
 
+const configHomeOf = (home: string, xdgConfigHome: string | undefined): string =>
+  xdgConfigHome !== undefined && isAbsolute(xdgConfigHome) ? xdgConfigHome : join(home, '.config');
+
 async function writePlanFiles(
   runDirectory: string,
   files: Readonly<Record<string, string>>,
@@ -169,11 +172,7 @@ export async function openRunDirectory(
   const home = homedir();
   const resolvedCwd = resolve(cwd);
   const sandboxed = options.isolation === 'outer-sandbox';
-  const xdgConfigHome = process.env.XDG_CONFIG_HOME;
-  const configHome =
-    xdgConfigHome !== undefined && isAbsolute(xdgConfigHome)
-      ? xdgConfigHome
-      : join(home, '.config');
+  const configHome = configHomeOf(home, process.env.XDG_CONFIG_HOME);
   // A sandboxed run gets no host context, memory or git paths, and its cwd is the sandbox home.
   const host = sandboxed
     ? { contextFiles: [], gitDirectories: [], canonicalCwd: null }
