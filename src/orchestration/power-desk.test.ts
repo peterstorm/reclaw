@@ -121,6 +121,7 @@ type DeskOverrides = Readonly<{
   chatIds?: readonly number[];
   timings?: PowerDeskDeps['timings'];
   tokens?: readonly string[];
+  setTimer?: PowerDeskDeps['setTimer'];
   beforeSend?: (
     call: number,
     chatId: number,
@@ -159,12 +160,13 @@ function makeDesk(port: WorkstationPowerPort, overrides: DeskOverrides = {}) {
       state.now += ms;
     },
     now: () => state.now,
+    ...(overrides.setTimer !== undefined ? { setTimer: overrides.setTimer } : {}),
     ...(overrides.timings !== undefined ? { timings: overrides.timings } : {}),
   });
   return { desk, messages };
 }
 
-const requestOf = parsePowerCommand;
+const requestOf = (text: string) => parsePowerCommand(text, new Date(0));
 
 const buttonsIn = (messages: readonly Sent[]): readonly InlineButton[] =>
   messages.flatMap((message) => message.options?.buttons ?? []);
@@ -207,6 +209,140 @@ describe('private chat only', () => {
 
     expect(await desk.press(OTHER_CHAT, cancel.callbackData)).toBe(POWER_ONLY_IN_PRIVATE);
     expect(await desk.press(CHAT, cancel.callbackData)).toBe(POWER_CANCELLED);
+  });
+});
+
+/** A timer fake: records every request; `fire` runs the latest live one. */
+function fakeTimer() {
+  const timers: { ms: number; fire: () => void; cancelled: boolean }[] = [];
+  const setTimer = (fire: () => void, ms: number): (() => void) => {
+    const timer = { ms, fire, cancelled: false };
+    timers.push(timer);
+    return () => {
+      timer.cancelled = true;
+    };
+  };
+  const fireLatest = (): void => {
+    const live = timers.filter((t) => !t.cancelled).at(-1);
+    if (live === undefined) throw new Error('no live timer');
+    live.cancelled = true;
+    live.fire();
+  };
+  return { timers, setTimer, fireLatest };
+}
+
+describe('/power off in|at (scheduled shutdown)', () => {
+  it('schedules, reports, and shows the pending shutdown', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 150 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power off in 2h'));
+    await desk.handle(CHAT, requestOf('/power schedule'));
+
+    expect(timer.timers.map((t) => t.ms)).toEqual([7_200_000]);
+    expect(messages[0]?.text).toContain('scheduled for');
+    expect(messages[0]?.text).toContain('in 2h');
+    expect(messages[1]?.text).toContain('scheduled for');
+    expect(state.readCalls).toBe(0);
+  });
+
+  it('runs the ordinary graceful off when the timer fires', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 150 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power off in 30m'));
+    timer.fireLatest();
+    await flush();
+    await flush();
+
+    expect(state.sshCalls).toBe(1);
+    expect(messages.map((m) => m.text)).toContain('Shutting down workstation…');
+    await desk.handle(CHAT, requestOf('/power schedule'));
+    expect(messages.at(-1)?.text).toBe('No shutdown is scheduled.');
+  });
+
+  it('still asks first when the machine is busy at fire time', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 600 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power off in 30m'));
+    timer.fireLatest();
+    await flush();
+
+    expect(state.sshCalls).toBe(0);
+    expect(buttonWith(messages, 'power:confirm:')).toBeDefined();
+  });
+
+  it('a forced schedule shuts a busy machine down without asking', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 600 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power off in 30m --force'));
+    expect(messages[0]?.text).toContain('even if the machine is busy');
+    await desk.handle(CHAT, requestOf('/power schedule'));
+    expect(messages[1]?.text).toContain('even if the machine is busy');
+    timer.fireLatest();
+    await flush();
+    await flush();
+
+    expect(state.sshCalls).toBe(1);
+    expect(buttonsIn(messages).map((b) => b.text)).not.toContain('⚡ Shut down anyway');
+    expect(messages.map((m) => m.text)).toContain('Shutting down workstation…');
+  });
+
+  it('replaces an earlier schedule', async () => {
+    const { port } = fakePort({ relayClosed: true, watts: 150 });
+    const timer = fakeTimer();
+    const { desk } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power off in 1h'));
+    await desk.handle(CHAT, requestOf('/power off in 2h'));
+
+    expect(timer.timers.map((t) => t.cancelled)).toEqual([true, false]);
+  });
+
+  it('cancels, and says so when nothing is scheduled', async () => {
+    const { port } = fakePort({ relayClosed: true, watts: 150 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power cancel'));
+    await desk.handle(CHAT, requestOf('/power off in 1h'));
+    await desk.handle(CHAT, requestOf('/power cancel'));
+    await desk.handle(CHAT, requestOf('/power schedule'));
+
+    expect(messages.map((m) => m.text)).toEqual([
+      'No shutdown is scheduled.',
+      expect.stringContaining('scheduled for'),
+      'Scheduled shutdown cancelled.',
+      'No shutdown is scheduled.',
+    ]);
+    expect(timer.timers[0]?.cancelled).toBe(true);
+  });
+
+  it('tells a bad schedule why, with the usage line', async () => {
+    const { port } = fakePort({ relayClosed: true, watts: 150 });
+    const { desk, messages } = makeDesk(port);
+
+    await desk.handle(CHAT, requestOf('/power off in 8d'));
+
+    expect(messages[0]?.text).toContain('at most 7 days');
+    expect(messages[0]?.text).toContain('Usage: /power');
+  });
+
+  it('refuses scheduling from another chat', async () => {
+    const { port } = fakePort({ relayClosed: true, watts: 150 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(OTHER_CHAT, requestOf('/power off in 1h'));
+
+    expect(messages[0]?.text).toBe(POWER_ONLY_IN_PRIVATE);
+    expect(timer.timers).toEqual([]);
   });
 });
 

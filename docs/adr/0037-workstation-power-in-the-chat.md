@@ -17,6 +17,9 @@ sandbox: it needs LAN IPs, `sops` and SSH.
 
 - **Reclaw answers `/power` itself.** `status` (the default), `on`, `off` and `off --force` route to `src/orchestration/power-desk.ts`
   in the host process, using the same core decisions, messages, adapter and shared hardware workflow as the script.
+- **A shutdown can be scheduled.** `off in <duration>` / `off at <time>` keeps one timer in the power desk (in memory, at most 7 days;
+  a reclaw restart drops it). When it fires it runs the ordinary graceful `off`, so the busy-draw confirmation still applies; with `--force` it skips that confirmation (still a graceful SSH poweroff, never a hard cut).
+  `schedule` shows it, `cancel` drops it.
 - **Only in the private chat of an authorized user.** Both commands and their buttons are refused elsewhere.
 - **The core decides, `src/orchestration/workstation-power.ts` carries it out.** The shared orchestrator sequences the port calls
   for both the desk and `scripts/workstation-power.ts`, with `DEFAULT_POWER_TIMINGS` (10 s AC cycle, 120 s boot wait, 180 s
