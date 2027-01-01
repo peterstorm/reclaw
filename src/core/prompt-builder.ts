@@ -55,7 +55,7 @@ export type PromptContext = HostInputValues & {
  * Variables are in {{variable}} format. Supported: date, dayOfWeek,
  * scheduledPreamble, userMessage, latitude, longitude, timezone,
  * locationName, workspacePath (also exposed as `cwd`), scriptsDir,
- * mergeDeskList, evolveDigestPath.
+ * mergeDeskList, evolveDigestPath, gitActivity.
  * Unknown variables are left unchanged. There is no `personality` variable:
  * the personality is a system prompt (scheduledRunInstructions), and the skill
  * parser rejects a template that still names it.
@@ -93,6 +93,9 @@ export function buildPrompt(template: string, context: PromptContext): string {
   }
   if (context.evolveDigestPath !== undefined) {
     vars.evolveDigestPath = context.evolveDigestPath;
+  }
+  if (context.gitActivity !== undefined) {
+    vars.gitActivity = context.gitActivity;
   }
 
   return template.replace(/\{\{(\w+)\}\}/g, (match, key: string) => {

@@ -116,18 +116,29 @@ describe('buildPrompt', () => {
     expect(result).toBe('Read /home/u/.cache/reclaw/reclaw-evolve/digest.json.');
   });
 
+  it('interpolates {{gitActivity}} when provided', () => {
+    const result = buildPrompt('--- BEGIN GIT ACTIVITY ---\n{{gitActivity}}\n--- END ---', {
+      ...baseContext,
+      gitActivity: 'main abc1234 Fix thing',
+    });
+    expect(result).toBe('--- BEGIN GIT ACTIVITY ---\nmain abc1234 Fix thing\n--- END ---');
+  });
+
   it('leaves host-input variables untouched when absent', () => {
-    expect(buildPrompt('{{mergeDeskList}} {{evolveDigestPath}}', baseContext)).toBe(
-      '{{mergeDeskList}} {{evolveDigestPath}}',
+    expect(buildPrompt('{{mergeDeskList}} {{evolveDigestPath}} {{gitActivity}}', baseContext)).toBe(
+      '{{mergeDeskList}} {{evolveDigestPath}} {{gitActivity}}',
     );
   });
 
   it('does not let a host-input value interpolate more variables', () => {
-    const result = buildPrompt('{{mergeDeskList}} on {{date}}', {
+    const result = buildPrompt('{{mergeDeskList}} on {{date}}: {{gitActivity}}', {
       ...baseContext,
       mergeDeskList: 'loom#1 title with {{date}}',
+      gitActivity: 'commit with {{dayOfWeek}} and {{gitActivity}}',
     });
-    expect(result).toBe('loom#1 title with {{date}} on 2026-02-26');
+    expect(result).toBe(
+      'loom#1 title with {{date}} on 2026-02-26: commit with {{dayOfWeek}} and {{gitActivity}}',
+    );
   });
 });
 

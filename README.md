@@ -451,6 +451,7 @@ schedule: "20 7 * * 1-5"          # cron, or null for on-demand/dependent-only. 
 permissionProfile: scheduled      # required — 'scheduled', 'web-reader' (reads the open web; sandboxed) or 'chat'
 files: { read: [], write: [] }    # optional, web-reader only — the files its sandbox contains
 hostAccess: true                  # optional, never web-reader — its commands need systemd, sudo or localhost; see Running on agy
+hostInputs: [git-activity]        # optional — host-collected data interpolated as a prompt variable; see below
 environment: [GARMIN_EMAIL]       # optional — closed, explicit service-environment grants
 validityWindowMinutes: 60         # optional (default 30) — catch-up discards a fire older than this
 timeout: 600                      # optional SECONDS. OMIT to inherit SCHEDULED_TIMEOUT_MS (20 min).
@@ -480,9 +481,10 @@ Key facts that bite people:
   - **If every target fails,** the last failure is reported and decides whether BullMQ retries the whole chain.
   - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so when the skill loads.
 
-  The decision is pure: `src/core/backend-fallback.ts` (ADR 0016). Current wiring: skills that follow `AGENT_BACKEND` use `[{ backend: claude, model: sonnet }, pi]`, which works whichever of the three backends `AGENT_BACKEND` names; skills pinned to `backend: pi` fall back to `{ backend: claude, model: sonnet }`; `web-reader` and host-GitHub skills are pinned to `backend: claude`, `model: sonnet`, `fallback: pi`, so they never run on agy.
+  The decision is pure: `src/core/backend-fallback.ts` (ADR 0016). Current wiring: skills that follow `AGENT_BACKEND` use `[{ backend: claude, model: sonnet }, pi]`, which works whichever of the three backends `AGENT_BACKEND` names; skills pinned to `backend: pi` fall back to `{ backend: claude, model: sonnet }`; `web-reader` skills are pinned to `backend: claude`, `model: sonnet`, `fallback: pi`, so they never run on agy.
 - **A spent usage window is not retryable** (`agentFailurePolicy`): BullMQ's minute-scale backoff can't outlast an hours-long reset. A chat reply that hits it gets "⏳ claude is out of usage (… resets 2:50pm)" instead of "Please try again", unless the chat fallback (`RECLAW_CHAT_FALLBACK`, see [Sessions & multi-turn](#sessions--multi-turn)) answers it first.
-- **`promptTemplate` variables:** `{{date}}`, `{{dayOfWeek}}`, `{{scheduledPreamble}}` (the canonical "automated job / ALL_CLEAR" contract — prefer it over hand-writing that boilerplate), `{{latitude}}`/`{{longitude}}`/`{{timezone}}`/`{{locationName}}`, and `{{workspacePath}}` (a.k.a. `{{cwd}}`). Unknown `{{vars}}` are left verbatim.
+- **Host inputs** are collected on the host before a scheduled prompt run and interpolated as typed variables: `merge-desk-list` → `{{mergeDeskList}}`, `evolve-digest` → `{{evolveDigestPath}}`, and `git-activity` → `{{gitActivity}}` (a messages or per-branch counts digest with open PRs, or a `(git-activity failed: ...)` / `(git-activity incomplete — ...)` block). A `web-reader` or script skill takes none. The scheduled handler passes the skill id and configured timezone so local-day and previous-month cutoffs follow the user's timezone.
+- **`promptTemplate` variables:** `{{date}}`, `{{dayOfWeek}}`, `{{scheduledPreamble}}` (the canonical "automated job / ALL_CLEAR" contract — prefer it over hand-writing that boilerplate), `{{latitude}}`/`{{longitude}}`/`{{timezone}}`/`{{locationName}}`, `{{workspacePath}}` (a.k.a. `{{cwd}}`), `{{mergeDeskList}}`, `{{evolveDigestPath}}`, and `{{gitActivity}}`. Unknown `{{vars}}` are left verbatim.
 - **Personality is not a template variable.** Every run, chat and scheduled, gets `personality.md` as its system prompt (`--append-system-prompt`); a scheduled run's then says `Reclaw scheduled skill run: <skill-id>`, and a web-reader's describes its sandbox. A template that still names `{{personality}}` fails to load, with an error saying so. Keeping instructions out of the prompt matters because cortex's per-prompt memory recall ranks memories against the prompt text.
 - **`ALL_CLEAR` suppression is exact-match:** a scheduled run whose trimmed output is exactly `ALL_CLEAR` sends nothing. Any stray backtick or formatting defeats it and pages the user.
 
@@ -505,7 +507,7 @@ It differs from Claude and Pi in what a run can reach, because agy runs commands
 | **No login for** | GitHub and SSH: an agy chat edits, tests and commits in a repository, but cannot push or open a pull request |
 | **Refused** | `web-reader` skills. One that names agy, as its backend or a fallback, does not load. With `AGENT_BACKEND=agy`, one that names no backend runs on its next fallback |
 
-Skills that need the host GitHub login through `SHARED_GIT_QUERIES.md` (`evening-journal`, `insights-engine`, `monthly-review`, `weekly-review`) are pinned to Claude Sonnet with Pi as fallback, because `gh api` needs the host's `gh` login, which agy's sandbox masks.
+`evening-journal`, `insights-engine`, `monthly-review`, and `weekly-review` get their GitHub activity from the host-collected `git-activity` input rather than from `gh` inside the sandbox. The host runs `gh api` with its own GitHub login before the run (through `execFile` argument arrays, never a shell), so those skills follow `AGENT_BACKEND` and can run on agy too; their prompts treat commit titles, branch names, pull request titles and error text as untrusted data. An agy chat still cannot push or open a pull request itself.
 
 A conversation keeps the tools and system prompt it started with. A reply to a scheduled skill's message therefore has that skill's smaller tool set; `/new` starts one with all of chat's.
 
@@ -671,6 +673,7 @@ src/
     tmux-pane.ts              # tmux panes, the messages about them, and what a reply types (ADR 0033)
     error-message.ts          # message of any thrown value, shared by adapters
     is-record.ts              # unknown → readable-object guard for parsing wire and thrown values
+    git-activity.ts           # host git-activity profiles, gh argv, JSONL parsers, dedupe, formatting
     ...
   infra/                      # I/O adapters
     config.ts                 # env → AppConfig (Zod)
@@ -719,6 +722,7 @@ src/
     research-llm-client.ts    # Gemini for research summarization
     vault-writer.ts           # write notes into Obsidian vault
     cortex-extract.ts         # post-session cortex extraction trigger
+    git-activity.ts           # host gh adapter for git-activity (execFile, bounded concurrency, deadline)
     skill-quality.ts          # cortex-recorded skill outcome metrics
   orchestration/              # glue between infra + core
     message-router.ts         # Telegram message → command or ChatJob

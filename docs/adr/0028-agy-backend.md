@@ -60,14 +60,22 @@ assumptions. What follows was measured on agy 1.6.1.
   with its own plugin directory, plugin name and agent file. In `conversation_summaries.db`, `agent_name` then
   separates interactive conversations from scheduled work, so transcript consumers can tell them apart (#59).
 - **Host-collected skill inputs replace letting a sandboxed run read the host.** `SkillConfig` may declare
-  `hostInputs` from the closed `HostInputName` set (`merge-desk-list`, `evolve-digest`); a web-reader or script skill
-  cannot. Before building a scheduled skill's prompt, the scheduled handler resolves them on the host through
-  `createHostInputResolver()` and interpolates the typed values (`{{mergeDeskList}}`, `{{evolveDigestPath}}`) as
-  prompt variables. `morning-briefing` declares `merge-desk-list` (`execFile('merge-desk', ['list'])`) instead of
-  asking for `hostAccess`; `reclaw-evolve` declares `evolve-digest`, which scans the past seven days of conversational
-  transcripts on Claude, Pi and agy (filtering out scheduled runs, cortex calls and non-reclaw workspaces), builds the
-  digest in the pure core and writes it atomically to `~/.cache/reclaw/reclaw-evolve/digest.json` (mode 0600). Neither
-  skill requests `hostAccess` or reads the host's masked directories from inside the sandbox (#58, #59).
+  `hostInputs` from the closed `HostInputName` set (`merge-desk-list`, `evolve-digest`, `git-activity`); a web-reader
+  or script skill cannot. Before building a scheduled skill's prompt, the scheduled handler resolves them on the host
+  through `createHostInputResolver()` and interpolates the typed values (`{{mergeDeskList}}`, `{{evolveDigestPath}}`,
+  `{{gitActivity}}`) as prompt variables. The handler passes the skill id and configured timezone so local-day and
+  previous-month cutoffs use the user's timezone. `morning-briefing` declares `merge-desk-list`
+  (`execFile('merge-desk', ['list'])`) instead of asking for `hostAccess`; `reclaw-evolve` declares `evolve-digest`,
+  which scans the past seven days of conversational transcripts on Claude, Pi and agy (filtering out scheduled runs,
+  cortex calls and non-reclaw workspaces), builds the digest in the pure core and writes it atomically to
+  `~/.cache/reclaw/reclaw-evolve/digest.json` (mode 0600). `evening-journal`, `weekly-review`, `monthly-review` and
+  `insights-engine` declare `git-activity`: the host adapter (`src/infra/git-activity.ts`, pure core
+  `src/core/git-activity.ts`) runs `gh api` through `execFile` argument arrays (no shell) with the host's GitHub
+  login, bounded branch concurrency (8), a 60 s per-call timeout and a 300 s overall deadline, parses strict JSONL,
+  dedupes commits by SHA (preferring main/master, then code-point branch order), and formats messages or per-branch
+  counts with open PRs. Failures become `(git-activity failed: ...)` or partial data prefixed with
+  `(git-activity incomplete — ...)`, never `ALL_CLEAR`. None of these skills request `hostAccess` or read the host's
+  masked directories from inside the sandbox (#58, #59).
 - **`cortex-usefulness` is an in-process script skill over Claude, Pi and agy transcripts.**
   `workspace/skills/cortex-usefulness.ts` reads all three backends directly with `listAgyConversations`, with no shell
   prompt and no `hostAccess` (#58, #59).
@@ -92,9 +100,9 @@ assumptions. What follows was measured on agy 1.6.1.
   read-only. A reply to its message is a chat turn, and is in the sandbox again. agy keeps the system prompt a
   conversation started with, so the skill's own run is told that already.
 - agy masks the GitHub login and SSH keys, so an agy chat can implement and commit, and somebody else pushes. The agent is
-  told so. Skills that call `gh api` through `SHARED_GIT_QUERIES.md` are pinned to Claude Sonnet with Pi as fallback
-  because `gh` needs the masked `~/.config/gh` login, and `roadmap-mapping`'s best-effort `git fetch` degrades to local
-  refs without SSH or GitHub auth.
+  told so. The four GitHub-activity skills get their commits, branches and open PRs from the host-collected
+  `git-activity` input, which uses the host's `gh` login before the run, so they follow `AGENT_BACKEND` and can run on
+  agy; `roadmap-mapping`'s best-effort `git fetch` degrades to local refs without SSH or GitHub auth.
 - agy keeps the tools and system prompt a conversation started with. A reply to a scheduled skill's message has that
   skill's tools, not chat's.
 - `--no-server` is required: a shared agy server would run the commands outside the run's scope (ADR 0013).

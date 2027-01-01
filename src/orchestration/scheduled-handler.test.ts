@@ -339,14 +339,18 @@ describe('handleScheduledJob', () => {
     const resolveHostInputs = vi.fn<HostInputResolver>().mockResolvedValue({
       mergeDeskList: 'loom#463 (7d, not marked as ready)',
       evolveDigestPath: '/home/u/.cache/reclaw/reclaw-evolve/digest.json',
+      gitActivity: 'main aaaaaaa Fix the thing',
     });
+    const eveningId = makeSkillId('evening-journal');
     const skill = makeSkillConfig({
-      hostInputs: ['merge-desk-list', 'evolve-digest'],
-      promptTemplate: 'Left alone:\n{{mergeDeskList}}\nDigest: {{evolveDigestPath}}',
+      id: eveningId,
+      hostInputs: ['merge-desk-list', 'evolve-digest', 'git-activity'],
+      promptTemplate:
+        'Left alone:\n{{mergeDeskList}}\nDigest: {{evolveDigestPath}}\nGit:\n{{gitActivity}}',
     });
     const runAgent = makeRunAgent({ ok: true, output: 'Done', sessionId: null, durationMs: 1 });
 
-    await handleScheduledJob(makeScheduledJob(), {
+    await handleScheduledJob(makeScheduledJob({ skillId: eveningId }), {
       runAgent: runAgent as unknown as ScheduledDeps['runAgent'],
       telegram: makeTelegram(),
       skillRegistry: makeRegistry([skill]),
@@ -355,12 +359,17 @@ describe('handleScheduledJob', () => {
     });
 
     expect(resolveHostInputs).toHaveBeenCalledOnce();
-    expect(resolveHostInputs).toHaveBeenCalledWith(['merge-desk-list', 'evolve-digest'], {
-      workspacePath: '/my/workspace',
-      now: expect.any(Date),
-    });
+    expect(resolveHostInputs).toHaveBeenCalledWith(
+      ['merge-desk-list', 'evolve-digest', 'git-activity'],
+      {
+        workspacePath: '/my/workspace',
+        now: expect.any(Date),
+        skillId: eveningId,
+        timezone: 'Europe/Copenhagen',
+      },
+    );
     expect(runAgent.mock.calls[0]?.[0].prompt).toBe(
-      'Left alone:\nloom#463 (7d, not marked as ready)\nDigest: /home/u/.cache/reclaw/reclaw-evolve/digest.json',
+      'Left alone:\nloom#463 (7d, not marked as ready)\nDigest: /home/u/.cache/reclaw/reclaw-evolve/digest.json\nGit:\nmain aaaaaaa Fix the thing',
     );
   });
 

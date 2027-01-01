@@ -2,8 +2,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { primaryTarget } from '../core/backend-fallback.js';
+import { GIT_ACTIVITY_PROFILES, gitActivityProfile } from '../core/git-activity.js';
 import { parseSkillConfig } from '../core/skill-config.js';
-import { AGENT_BACKEND_NAMES } from '../core/types.js';
+import { AGENT_BACKEND_NAMES, type HostInputName } from '../core/types.js';
 
 // The real skill files, parsed as the runtime parses them. A scheduled skill with no fallback on
 // another backend fails its whole job when the one it runs on is down: on 2026-11-26 the learn
@@ -36,6 +37,13 @@ const HOST_SKILLS: ReadonlySet<string> = new Set([
 ]);
 const READS_THE_WEB = /WebSearch|WebFetch|the web\b|web search|fetch-feeds|curl /i;
 
+/** Every host input name mapped to the prompt variable it interpolates as. */
+const HOST_INPUT_VARIABLES = {
+  'merge-desk-list': 'mergeDeskList',
+  'evolve-digest': 'evolveDigestPath',
+  'git-activity': 'gitActivity',
+} as const satisfies Record<HostInputName, string>;
+
 describe('the workspace skills', () => {
   it('reads the open web only in the sandbox', () => {
     const outside = scheduledPromptSkills
@@ -62,28 +70,49 @@ describe('the workspace skills', () => {
     }
   });
 
-  it('keeps skills that need the host GitHub login off agy', () => {
-    const hostGithub = promptSkills.filter(
+  it('never asks a prompt skill without hostAccess to invoke gh or read SHARED_GIT_QUERIES', () => {
+    const directGithub = promptSkills.filter(
       ({ prompt, skill }) =>
         !('hostAccess' in skill) &&
         /SHARED_GIT_QUERIES|\bgh\s+(?:api|auth|issue|pr|release|repo|run|search|workflow)\b/.test(
           prompt,
         ),
     );
-    expect(hostGithub.map(({ file }) => file).sort()).toEqual([
+    expect(directGithub.map(({ file }) => file)).toEqual([]);
+  });
+
+  it('declares exactly the host inputs whose variables a prompt uses, in both directions', () => {
+    for (const { file, skill, prompt } of promptSkills) {
+      const declared =
+        'hostInputs' in skill && skill.hostInputs !== undefined ? skill.hostInputs : [];
+      const declaredVariables = declared.map((input) => HOST_INPUT_VARIABLES[input]).sort();
+      const usedVariables = Object.values(HOST_INPUT_VARIABLES)
+        .filter((variable) => prompt.includes(`{{${variable}}}`))
+        .sort();
+      expect(usedVariables, file).toEqual(declaredVariables);
+    }
+  });
+
+  it('has a git-activity profile for every skill that declares it, and those skills follow AGENT_BACKEND', () => {
+    const gitSkills = promptSkills.filter(
+      ({ skill }) => 'hostInputs' in skill && skill.hostInputs?.includes('git-activity') === true,
+    );
+    expect(gitSkills.map(({ file }) => file).sort()).toEqual([
       'evening-journal.yaml',
       'insights-engine.yaml',
       'monthly-review.yaml',
       'weekly-review.yaml',
     ]);
-    for (const { file, skill } of hostGithub) {
-      for (const serviceBackend of AGENT_BACKEND_NAMES) {
-        expect(primaryTarget(skill, serviceBackend).backend, file).not.toBe('agy');
-      }
+    for (const { file, skill } of gitSkills) {
+      const skillId = file.replace(/\.yaml$/, '');
+      expect(gitActivityProfile(skillId), file).toBeDefined();
       expect(
-        (skill.fallback ?? []).map((target) => target.backend),
+        GIT_ACTIVITY_PROFILES[skillId as keyof typeof GIT_ACTIVITY_PROFILES],
         file,
-      ).not.toContain('agy');
+      ).toBeDefined();
+      expect(skill.backend, file).toBeUndefined();
+      expect('model' in skill, file).toBe(false);
+      expect(primaryTarget(skill, 'agy').backend, file).toBe('agy');
     }
   });
 
@@ -100,9 +129,13 @@ describe('the workspace skills', () => {
         ? [[file, skill.hostInputs] as const]
         : [],
     );
-    expect(declared).toEqual([
+    expect(declared.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
+      ['evening-journal.yaml', ['git-activity']],
+      ['insights-engine.yaml', ['git-activity']],
+      ['monthly-review.yaml', ['git-activity']],
       ['morning-briefing.yaml', ['merge-desk-list']],
       ['reclaw-evolve.yaml', ['evolve-digest']],
+      ['weekly-review.yaml', ['git-activity']],
     ]);
   });
 

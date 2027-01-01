@@ -559,17 +559,18 @@ describe('hostInputs', () => {
   const parse = (...lines: string[]) =>
     parseSkillConfig(['name: Watchdog', ...lines].join('\n'), 'watchdog.yaml');
   const PROMPT = 'promptTemplate: Check the host';
+  const HOST_INPUTS = ['merge-desk-list', 'evolve-digest', 'git-activity'] as const;
 
   it.each(['scheduled', 'chat'])('is carried by a %s skill that sets it', (profile) => {
     expect(
       parse(
         PROMPT,
         `permissionProfile: ${profile}`,
-        'hostInputs: [merge-desk-list, evolve-digest]',
+        'hostInputs: [merge-desk-list, evolve-digest, git-activity]',
       ),
     ).toMatchObject({
       ok: true,
-      value: { hostInputs: ['merge-desk-list', 'evolve-digest'] },
+      value: { hostInputs: ['merge-desk-list', 'evolve-digest', 'git-activity'] },
     });
   });
 
@@ -578,14 +579,17 @@ describe('hostInputs', () => {
       parse(
         PROMPT,
         'permissionProfile: scheduled',
-        'hostInputs: [evolve-digest, merge-desk-list, evolve-digest]',
+        'hostInputs: [evolve-digest, git-activity, merge-desk-list, evolve-digest]',
       ),
-    ).toMatchObject({ ok: true, value: { hostInputs: ['evolve-digest', 'merge-desk-list'] } });
+    ).toMatchObject({
+      ok: true,
+      value: { hostInputs: ['evolve-digest', 'git-activity', 'merge-desk-list'] },
+    });
   });
 
   it('keeps the first occurrence of each declared input, in order, for any list', () => {
     fc.assert(
-      fc.property(fc.array(fc.constantFrom('merge-desk-list', 'evolve-digest')), (declared) => {
+      fc.property(fc.array(fc.constantFrom(...HOST_INPUTS)), (declared) => {
         const yaml = [
           'name: Watchdog',
           'promptTemplate: Check the host',

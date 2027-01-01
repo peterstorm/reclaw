@@ -17,10 +17,12 @@ import {
   type HostInputResolver,
   type HostInputValues,
   type MergeDeskListOutcome,
+  failureDetail,
   formatMergeDeskOutcome,
 } from '../core/host-inputs.js';
 import { AGY_CHAT_AGENT_NAME } from '../core/transcript-records.js';
 import { listAgyConversations } from './agy-conversations.js';
+import { type GhRunner, type GitActivityOptions, collectGitActivity } from './git-activity.js';
 import {
   findRecentJsonlFiles,
   resolveTranscriptDirectories,
@@ -28,10 +30,15 @@ import {
 } from './transcript-store.js';
 
 export type { HostInputContext, HostInputResolver, HostInputValues, MergeDeskListOutcome };
+export type { GhRunner };
 export { formatMergeDeskOutcome };
 
 export type HostInputResolverOptions = Readonly<{
   readonly runMergeDeskList?: () => Promise<MergeDeskListOutcome>;
+  readonly runGh?: GhRunner;
+  readonly gitActivityPerCallTimeoutMs?: number;
+  readonly gitActivityOverallTimeoutMs?: number;
+  readonly gitActivityBranchConcurrency?: number;
   readonly homeDir?: string;
   readonly piSessionDir?: string;
   readonly agyRoot?: string;
@@ -42,21 +49,6 @@ export type HostInputResolverOptions = Readonly<{
 
 const MERGE_DESK_TIMEOUT_MS = 15_000;
 const MERGE_DESK_MAX_BUFFER = 4 * 1024 * 1024;
-
-const mergeDeskFailureDetail = (
-  problem: { readonly message: string },
-  stdout: string,
-  stderr: string,
-): string => {
-  const parts = [stderr, stdout, problem.message]
-    .map((part) => part.trim())
-    .filter((part) => part !== '');
-  // Drop a later part whenever it already contains an earlier part (preferring raw stderr/stdout).
-  const distinct = parts.filter(
-    (part, index) => !parts.slice(0, index).some((earlier) => part.includes(earlier)),
-  );
-  return distinct.length > 0 ? distinct.join(' — ') : 'no diagnostic output';
-};
 
 const defaultRunMergeDeskList = (): Promise<MergeDeskListOutcome> =>
   new Promise((resolve) => {
@@ -70,7 +62,7 @@ const defaultRunMergeDeskList = (): Promise<MergeDeskListOutcome> =>
             resolve({ ok: true, stdout });
             return;
           }
-          resolve({ ok: false, detail: mergeDeskFailureDetail(error, stdout, stderr) });
+          resolve({ ok: false, detail: failureDetail(error, stdout, stderr) });
         },
       );
     } catch (error) {
@@ -211,6 +203,18 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
   const evolveCacheDir =
     options.evolveCacheDir ?? join(homeDir, '.cache', 'reclaw', 'reclaw-evolve');
   const runMergeDeskList = options.runMergeDeskList ?? defaultRunMergeDeskList;
+  const gitActivityOptions: GitActivityOptions = {
+    ...(options.runGh !== undefined ? { runGh: options.runGh } : {}),
+    ...(options.gitActivityPerCallTimeoutMs !== undefined
+      ? { perCallTimeoutMs: options.gitActivityPerCallTimeoutMs }
+      : {}),
+    ...(options.gitActivityOverallTimeoutMs !== undefined
+      ? { overallTimeoutMs: options.gitActivityOverallTimeoutMs }
+      : {}),
+    ...(options.gitActivityBranchConcurrency !== undefined
+      ? { branchConcurrency: options.gitActivityBranchConcurrency }
+      : {}),
+  };
 
   return async (inputs, context) => {
     const values: { -readonly [K in keyof HostInputValues]: HostInputValues[K] } = {};
@@ -233,6 +237,12 @@ export function createHostInputResolver(options: HostInputResolverOptions = {}):
               agyRoot,
               evolveCacheDir,
             }),
+          }),
+        )
+        .with(
+          'git-activity',
+          async (): Promise<HostInputValues> => ({
+            gitActivity: await collectGitActivity(context, gitActivityOptions),
           }),
         )
         .exhaustive();

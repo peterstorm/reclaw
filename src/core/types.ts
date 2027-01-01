@@ -26,7 +26,7 @@ export const AGENT_BACKEND_NAMES = ['claude', 'pi', 'agy'] as const;
 export type AgentBackendName = (typeof AGENT_BACKEND_NAMES)[number];
 
 /** Every host-collected input a skill can ask for before its run. */
-export const HOST_INPUT_NAMES = ['merge-desk-list', 'evolve-digest'] as const;
+export const HOST_INPUT_NAMES = ['merge-desk-list', 'evolve-digest', 'git-activity'] as const;
 export type HostInputName = (typeof HOST_INPUT_NAMES)[number];
 
 /** Monotonic epoch for one Telegram chat's selected conversation lineage. */
