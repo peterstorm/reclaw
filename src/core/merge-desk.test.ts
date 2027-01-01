@@ -2,29 +2,50 @@ import { describe, expect, it } from 'vitest';
 import { PRS_USAGE, formatPrsReply, isPrsCommand, parsePrsCommand } from './merge-desk.js';
 
 describe('isPrsCommand', () => {
-  it.each(['/prs', '/PRS', '  /prs  ', '/prs extra', '/prs\tlist'])('matches %j', (text) => {
+  it.each([
+    '/pr',
+    '/PR',
+    '  /pr  ',
+    '/pr extra',
+    '/prs',
+    '/PRS',
+    '  /prs  ',
+    '/prs extra',
+    '/prs\tlist',
+  ])('matches %j', (text) => {
     expect(isPrsCommand(text)).toBe(true);
   });
 
-  it.each(['/pr', '/prss', '/prstatus', 'check /prs', ''])('does not match %j', (text) => {
-    expect(isPrsCommand(text)).toBe(false);
-  });
+  it.each(['/p', '/pr2', '/prss', '/prstatus', '/prompt', 'check /pr', 'check /prs', ''])(
+    'does not match %j',
+    (text) => {
+      expect(isPrsCommand(text)).toBe(false);
+    },
+  );
 });
 
 describe('parsePrsCommand', () => {
-  it.each(['/prs', '/PRS', '  /prs  '])('parses %j as list', (text) => {
+  it.each(['/pr', '/PR', '  /pr  ', '/prs', '/PRS', '  /prs  '])('parses %j as list', (text) => {
     expect(parsePrsCommand(text)).toEqual({ ok: true, value: { kind: 'list' } });
   });
 
-  it.each(['/prs waiting', '/prs --all', '/other'])('rejects %j', (text) => {
+  it.each(['/pr waiting', '/prs waiting', '/prs --all'])('rejects extra args in %j', (text) => {
     expect(parsePrsCommand(text)).toEqual({
       ok: false,
       error: { kind: 'unexpected-args' },
     });
   });
 
-  it('exports a non-empty usage string', () => {
+  it.each(['/other', '/prss', 'hello'])('rejects non-prs command %j', (text) => {
+    expect(parsePrsCommand(text)).toEqual({
+      ok: false,
+      error: { kind: 'not-prs-command' },
+    });
+  });
+
+  it('exports a usage string naming both /prs and /pr', () => {
     expect(PRS_USAGE).toContain('/prs');
+    expect(PRS_USAGE).toContain('/pr');
   });
 });
 
@@ -58,15 +79,20 @@ describe('formatPrsReply', () => {
     );
   });
 
-  it('formats a failure outcome and caps detail at 400 characters', () => {
+  it('formats a failure outcome and marks truncation over 400 characters', () => {
     expect(formatPrsReply({ ok: false, detail: '  gh token expired  ' })).toBe(
       'Merge desk list failed: gh token expired',
     );
     expect(formatPrsReply({ ok: false, detail: '   ' })).toBe(
       'Merge desk list failed: no diagnostic output',
     );
+    const exactDetail = 'x'.repeat(400);
+    expect(formatPrsReply({ ok: false, detail: exactDetail })).toBe(
+      `Merge desk list failed: ${exactDetail}`,
+    );
     const longDetail = 'x'.repeat(500);
-    const formatted = formatPrsReply({ ok: false, detail: longDetail });
-    expect(formatted).toBe(`Merge desk list failed: ${'x'.repeat(400)}`);
+    expect(formatPrsReply({ ok: false, detail: longDetail })).toBe(
+      `Merge desk list failed: ${'x'.repeat(400)}…`,
+    );
   });
 });

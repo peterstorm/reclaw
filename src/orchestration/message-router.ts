@@ -501,7 +501,7 @@ const HELP_TEXT = [
   '/dlq clear — Remove stale/unreadable failed jobs',
   '/tmux — What runs in tmux on this machine. Press a number to look, reply to write to an agent',
   '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
-  '/prs — List open pull requests in Merge Desk and what each waits for',
+  '/prs (or /pr) — List open pull requests in Merge Desk and what each waits for',
   '',
   '/remind <duration|time> <message> — Set a one-shot reminder',
   '/remind every <interval|day> [at <time>] <message> — Recurring reminder',

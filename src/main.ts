@@ -520,16 +520,12 @@ async function buildComponents(
   );
   const scripts = createScriptModules(config.skillsDir, factories.importScriptModuleFn);
   reconcileOnRegistryChange(skillWatcher, scripts, scheduler, config.agentBackend);
-  const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
-  const mergeDesk = await mergeDeskFor(telegram, config, injected.runMergeDeskListFn);
-  const power = await powerDeskFor(telegram, config, injected.createWorkstationPowerPortFn);
-  const fugueReviews = await fugueReviewsIn(telegram, redisStores.fugue, config);
-  // tmux first: it needs no Redis to know which messages are its own.
-  const desks = [tmux, ...(fugueReviews ? [fugueReviews] : [])];
-  telegram.onButtonPressed(
-    firstAnswer([tmux.press, power.press, ...(fugueReviews ? [fugueReviews.press] : [])]),
+  const { tmux, mergeDesk, power, fugueReviews } = await buildDesks(
+    telegram,
+    config,
+    redisStores.fugue,
+    injected,
   );
-  telegram.onReply(firstAnswer(desks.map(({ reply }) => reply)));
   return {
     telegram,
     queues,
@@ -547,6 +543,29 @@ async function buildComponents(
     power,
     tmux,
   };
+}
+
+/** Builds the interactive Telegram desks and wires button and reply handlers onto `telegram`. */
+async function buildDesks(
+  telegram: TelegramAdapter,
+  config: Pick<AppConfig, 'authorizedUserIds' | 'timezone'>,
+  fugue: RedisStores['fugue'],
+  injected: Pick<
+    InjectedComponents,
+    'createTmuxFn' | 'createWorkstationPowerPortFn' | 'runMergeDeskListFn'
+  >,
+): Promise<Pick<Components, 'tmux' | 'mergeDesk' | 'power' | 'fugueReviews'>> {
+  const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
+  const mergeDesk = await mergeDeskFor(telegram, config, injected.runMergeDeskListFn);
+  const power = await powerDeskFor(telegram, config, injected.createWorkstationPowerPortFn);
+  const fugueReviews = await fugueReviewsIn(telegram, fugue, config);
+  // tmux first: it needs no Redis to know which messages are its own.
+  const desks = [tmux, ...(fugueReviews ? [fugueReviews] : [])];
+  telegram.onButtonPressed(
+    firstAnswer([tmux.press, power.press, ...(fugueReviews ? [fugueReviews.press] : [])]),
+  );
+  telegram.onReply(firstAnswer(desks.map(({ reply }) => reply)));
+  return { tmux, mergeDesk, power, fugueReviews };
 }
 
 /** Asks each handler in turn, until one knows what it is asked about. */

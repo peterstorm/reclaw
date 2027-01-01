@@ -1,8 +1,8 @@
-// ─── Merge Desk (/prs orchestration) ─────────────────────────────────────────
+// ─── Merge Desk (/prs & /pr orchestration) ───────────────────────────────────
 //
-// Runs `merge-desk list` on the host in response to `/prs` and sends the plain-text
-// overview to the authorized user's private chat. Formatting and parsing live in
-// src/core/merge-desk.ts.
+// Runs `merge-desk list` on the host in response to `/prs` or `/pr` and sends the
+// plain-text overview to the authorized user's private chat. Formatting and parsing
+// live in src/core/merge-desk.ts.
 
 import { match } from 'ts-pattern';
 import { errorMessage } from '../core/error-message.js';
@@ -64,7 +64,7 @@ export function createMergeDesk(deps: MergeDeskDeps): MergeDesk {
       }
       if (!request.ok) {
         const message = match(request.error)
-          .with({ kind: 'unexpected-args' }, () => PRS_USAGE)
+          .with({ kind: 'unexpected-args' }, { kind: 'not-prs-command' }, () => PRS_USAGE)
           .exhaustive();
         await deps.telegram.sendMessage(chatId, message, PLAIN);
         return;

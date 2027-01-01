@@ -1002,23 +1002,26 @@ describe('bootstrap', () => {
   });
 
   describe('merge-desk /prs wiring', () => {
-    it('routes /prs in an authorized private chat, without an agent', async () => {
-      await bootstrap(makeDeps());
-      await mockTelegram._triggerMessage({
-        userId: AUTHORIZED_USER_ID,
-        chatId: AUTHORIZED_USER_ID,
-        text: '/prs',
-      });
+    it.each(['/prs', '/pr'])(
+      'routes %s in an authorized private chat, without an agent',
+      async (text) => {
+        await bootstrap(makeDeps());
+        await mockTelegram._triggerMessage({
+          userId: AUTHORIZED_USER_ID,
+          chatId: AUTHORIZED_USER_ID,
+          text,
+        });
 
-      await vi.waitFor(() =>
-        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
-          AUTHORIZED_USER_ID,
-          '1 open pull request:\n\nreclaw#65 (0d) feat(prs): waits for your answer',
-          { plain: true, noPreview: true },
-        ),
-      );
-      expect(mockQueues.enqueueChat).not.toHaveBeenCalled();
-    });
+        await vi.waitFor(() =>
+          expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+            AUTHORIZED_USER_ID,
+            '1 open pull request:\n\nreclaw#65 (0d) feat(prs): waits for your answer',
+            { plain: true, noPreview: true },
+          ),
+        );
+        expect(mockQueues.enqueueChat).not.toHaveBeenCalled();
+      },
+    );
 
     it('refuses /prs in a chat that is not an authorized user chat', async () => {
       const runMergeDeskListFn = vi.fn();

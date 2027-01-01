@@ -22,25 +22,28 @@ const makeDesk = (
 };
 
 describe('createMergeDesk', () => {
-  it('refuses non-private chats without calling runList', async () => {
+  it('refuses non-private chats before validating args or calling runList', async () => {
     const runList = vi.fn<() => Promise<MergeDeskListOutcome>>();
     const { desk, sendMessage } = makeDesk(runList, [111]);
 
-    await desk.handle(999, ok({ kind: 'list' }));
+    await desk.handle(999, err({ kind: 'unexpected-args' }));
 
     expect(runList).not.toHaveBeenCalled();
     expect(sendMessage).toHaveBeenCalledWith(999, PRS_ONLY_IN_PRIVATE, PLAIN);
   });
 
-  it('sends usage on unexpected arguments without calling runList', async () => {
-    const runList = vi.fn<() => Promise<MergeDeskListOutcome>>();
-    const { desk, sendMessage } = makeDesk(runList);
+  it.each([{ kind: 'unexpected-args' as const }, { kind: 'not-prs-command' as const }])(
+    'sends usage on %o without calling runList',
+    async (error) => {
+      const runList = vi.fn<() => Promise<MergeDeskListOutcome>>();
+      const { desk, sendMessage } = makeDesk(runList);
 
-    await desk.handle(111, err({ kind: 'unexpected-args' }));
+      await desk.handle(111, err(error));
 
-    expect(runList).not.toHaveBeenCalled();
-    expect(sendMessage).toHaveBeenCalledWith(111, PRS_USAGE, PLAIN);
-  });
+      expect(runList).not.toHaveBeenCalled();
+      expect(sendMessage).toHaveBeenCalledWith(111, PRS_USAGE, PLAIN);
+    },
+  );
 
   it('sends formatted PR list as plain text with previews disabled', async () => {
     const runList = vi.fn<() => Promise<MergeDeskListOutcome>>().mockResolvedValue({
