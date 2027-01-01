@@ -17,6 +17,8 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mangleCwd, manglePiCwd } from './cortex-extract.js';
 import {
+  type GhRunner,
+  type HostInputContext,
   type MergeDeskListOutcome,
   createHostInputResolver,
   formatMergeDeskOutcome,
@@ -223,6 +225,14 @@ describe('createHostInputResolver', () => {
       ...overrides,
     });
 
+  const context = (overrides: Partial<HostInputContext> = {}): HostInputContext => ({
+    workspacePath: paths.workspacePath,
+    now: NOW,
+    skillId: 'morning-briefing' as HostInputContext['skillId'],
+    timezone: 'Europe/Copenhagen',
+    ...overrides,
+  });
+
   const claudeDir = (): string =>
     join(paths.homeDir, '.claude', 'projects', mangleCwd(paths.workspacePath));
   const piDir = (): string =>
@@ -233,10 +243,7 @@ describe('createHostInputResolver', () => {
       .fn<() => Promise<MergeDeskListOutcome>>()
       .mockResolvedValue({ ok: true, stdout: 'loom#463 (7d, not marked as ready)\n' });
 
-    const result = await resolver({ runMergeDeskList })(['merge-desk-list'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver({ runMergeDeskList })(['merge-desk-list'], context());
 
     expect(result).toEqual({ mergeDeskList: 'loom#463 (7d, not marked as ready)' });
     expect(runMergeDeskList).toHaveBeenCalledOnce();
@@ -249,12 +256,12 @@ describe('createHostInputResolver', () => {
       .mockResolvedValueOnce({ ok: false, detail: ' rate limited ' })
       .mockResolvedValueOnce({ ok: true, stdout: '' });
     const resolve = resolver({ runMergeDeskList });
-    const context = { workspacePath: paths.workspacePath, now: NOW };
+    const ctx = context();
 
-    await expect(resolve(['merge-desk-list'], context)).resolves.toEqual({
+    await expect(resolve(['merge-desk-list'], ctx)).resolves.toEqual({
       mergeDeskList: '(merge-desk list failed: rate limited)',
     });
-    await expect(resolve(['merge-desk-list'], context)).resolves.toEqual({
+    await expect(resolve(['merge-desk-list'], ctx)).resolves.toEqual({
       mergeDeskList: '(none — no open pull requests)',
     });
   });
@@ -264,10 +271,10 @@ describe('createHostInputResolver', () => {
       .fn<() => Promise<MergeDeskListOutcome>>()
       .mockResolvedValue({ ok: true, stdout: 'loom#1 (1d)' });
 
-    const result = await resolver({ runMergeDeskList })(['merge-desk-list', 'merge-desk-list'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver({ runMergeDeskList })(
+      ['merge-desk-list', 'merge-desk-list'],
+      context(),
+    );
 
     expect(result).toEqual({ mergeDeskList: 'loom#1 (1d)' });
     expect(runMergeDeskList).toHaveBeenCalledOnce();
@@ -275,10 +282,7 @@ describe('createHostInputResolver', () => {
 
   it('returns nothing for an empty input list', async () => {
     const runMergeDeskList = vi.fn<() => Promise<MergeDeskListOutcome>>();
-    const result = await resolver({ runMergeDeskList })([], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver({ runMergeDeskList })([], context());
     expect(result).toEqual({});
     expect(runMergeDeskList).not.toHaveBeenCalled();
   });
@@ -288,10 +292,7 @@ describe('createHostInputResolver', () => {
     mkdirSync(emptyBin, { recursive: true });
     vi.stubEnv('PATH', emptyBin);
     try {
-      const result = await resolver()(['merge-desk-list'], {
-        workspacePath: paths.workspacePath,
-        now: NOW,
-      });
+      const result = await resolver()(['merge-desk-list'], context());
       expect(result.mergeDeskList).toMatch(/^\(merge-desk list failed: .+\)$/);
     } finally {
       vi.unstubAllEnvs();
@@ -367,10 +368,7 @@ describe('createHostInputResolver', () => {
       writeAgyTranscript(paths.agyRoot, id, agyConversation());
     }
 
-    const result = await resolver({ runMergeDeskList })(['evolve-digest'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver({ runMergeDeskList })(['evolve-digest'], context());
 
     const digestPath = join(paths.evolveCacheDir, 'digest.json');
     expect(result).toEqual({ evolveDigestPath: digestPath });
@@ -419,10 +417,7 @@ describe('createHostInputResolver', () => {
   });
 
   it('writes an empty digest when every transcript source is missing', async () => {
-    const result = await resolver()(['evolve-digest'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver()(['evolve-digest'], context());
 
     const digestPath = join(paths.evolveCacheDir, 'digest.json');
     expect(result).toEqual({ evolveDigestPath: digestPath });
@@ -439,6 +434,46 @@ describe('createHostInputResolver', () => {
     });
   });
 
+  it('collects git activity through the injected gh runner with the skill context', async () => {
+    const calls: string[][] = [];
+    const runGh: GhRunner = async (args) => {
+      calls.push([...args]);
+      if (args.includes('user/repos?sort=pushed&per_page=30&type=owner')) {
+        return {
+          ok: true,
+          stdout: jsonl([{ full_name: 'peterstorm/loom', pushed_at: '2026-12-31T05:30:00Z' }]),
+        };
+      }
+      if (args.some((arg) => arg.startsWith('repos/') && arg.includes('/branches'))) {
+        return { ok: true, stdout: jsonl([{ name: 'main' }]) };
+      }
+      if (args.some((arg) => arg.startsWith('repos/') && arg.endsWith('/commits'))) {
+        return { ok: true, stdout: jsonl([{ sha: 'aaaaaaa', title: 'Fix the thing' }]) };
+      }
+      if (args.some((arg) => arg.startsWith('repos/') && arg.includes('/pulls?'))) {
+        return { ok: true, stdout: '' };
+      }
+      throw new Error(`unexpected gh args: ${args.join(' ')}`);
+    };
+
+    const result = await resolver({ gitActivity: { runGh } })(['git-activity'], {
+      ...context(),
+      skillId: 'evening-journal' as HostInputContext['skillId'],
+    });
+
+    expect(result.gitActivity).toContain('peterstorm/loom');
+    expect(result.gitActivity).toContain('main aaaaaaa Fix the thing');
+    expect(calls[0]).toEqual([
+      'api',
+      'user/repos?sort=pushed&per_page=30&type=owner',
+      '--jq',
+      '.[] | {full_name, pushed_at}',
+    ]);
+    const commitCall = calls.find((args) => args.some((arg) => arg.endsWith('/commits')));
+    expect(commitCall).toContain('since=2026-12-30T23:00:00Z');
+    expect(commitCall).toContain('per_page=20');
+  });
+
   it('formats distinct stdout and stderr from a nonzero merge-desk exit without duplicating stderr', async () => {
     const stubBin = join(paths.root, 'stub-bin');
     mkdirSync(stubBin, { recursive: true });
@@ -447,10 +482,7 @@ describe('createHostInputResolver', () => {
       mode: 0o755,
     });
     vi.stubEnv('PATH', `${stubBin}:/bin:/usr/bin`);
-    const result = await resolver()(['merge-desk-list'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver()(['merge-desk-list'], context());
     expect(result.mergeDeskList).toBe('(merge-desk list failed: stderr reason — stdout context)');
   });
 
@@ -469,10 +501,7 @@ describe('createHostInputResolver', () => {
     mkdirSync(paths.agyRoot, { recursive: true });
     writeFileSync(join(paths.agyRoot, 'conversation_summaries.db'), 'corrupt sqlite bytes');
 
-    const result = await resolver()(['evolve-digest'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver()(['evolve-digest'], context());
     if (result.evolveDigestPath === undefined) throw new Error('expected digest path');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('agy conversation index'));
     expect(readJson(result.evolveDigestPath)).toMatchObject({
@@ -493,10 +522,7 @@ describe('createHostInputResolver', () => {
       },
     ]);
 
-    const result = await resolver()(['evolve-digest'], {
-      workspacePath: paths.workspacePath,
-      now: NOW,
-    });
+    const result = await resolver()(['evolve-digest'], context());
     if (result.evolveDigestPath === undefined) throw new Error('expected digest path');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('malformed summary rows'));
     expect(readJson(result.evolveDigestPath)).toMatchObject({
@@ -519,10 +545,7 @@ describe('createHostInputResolver', () => {
       chmodSync(unreadable, 0o000);
 
       try {
-        const result = await resolver()(['evolve-digest'], {
-          workspacePath: paths.workspacePath,
-          now: NOW,
-        });
+        const result = await resolver()(['evolve-digest'], context());
         if (result.evolveDigestPath === undefined) throw new Error('expected a digest path');
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('bad.jsonl'));
         expect(readJson(result.evolveDigestPath)).toMatchObject({

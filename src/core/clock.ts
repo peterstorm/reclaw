@@ -31,3 +31,65 @@ export function localDayOfWeek(instant: Date, timeZone: string): string {
     weekday: 'long',
   }).format(instant);
 }
+
+const MS_PER_HOUR = 60 * 60 * 1000;
+
+const wallTimeAsUtc = (instant: number, formatter: Intl.DateTimeFormat): number => {
+  const parts = formatter.formatToParts(new Date(instant));
+  const value = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((part) => part.type === type)?.value ?? '0');
+  return Date.UTC(
+    value('year'),
+    value('month') - 1,
+    value('day'),
+    value('hour'),
+    value('minute'),
+    value('second'),
+  );
+};
+
+/**
+ * The UTC instant of local midnight (`00:00`) for a local calendar date in an
+ * IANA timezone.
+ *
+ * Converts the wall-clock time with the Intl offset at the naive instant and
+ * then at the first guess (the two passes handle DST). If local midnight does
+ * not exist — some zones spring forward at `00:00`, as Chile does, or skip a
+ * calendar date — the first instant whose local date is `date` or later is
+ * returned instead, found by bisection.
+ */
+export function localMidnightUtc(date: IsoDate, timeZone: string): Date {
+  const naive = Date.parse(`${date}T00:00:00Z`);
+
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const offsetAt = (instant: number): number => wallTimeAsUtc(instant, formatter) - instant;
+  const firstGuess = naive - offsetAt(naive);
+  const secondGuess = naive - offsetAt(firstGuess);
+  const candidate = new Date(secondGuess);
+  if (localDate(candidate, timeZone) === date) return candidate;
+
+  // The local midnight fell in a DST gap or fold, or the calendar date was
+  // skipped. Find the first instant whose local calendar date is `date` or
+  // later. Local dates only move forward over time, so the predicate is
+  // monotone and can be bisected to the second.
+  let lowSeconds = Math.floor((naive - 18 * MS_PER_HOUR) / 1000);
+  let highSeconds = Math.ceil((naive + 18 * MS_PER_HOUR) / 1000);
+  while (lowSeconds < highSeconds) {
+    const midSeconds = Math.floor((lowSeconds + highSeconds) / 2);
+    if (localDate(new Date(midSeconds * 1000), timeZone) < date) {
+      lowSeconds = midSeconds + 1;
+    } else {
+      highSeconds = midSeconds;
+    }
+  }
+  return new Date(lowSeconds * 1000);
+}

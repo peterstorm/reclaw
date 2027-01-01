@@ -1403,7 +1403,12 @@ describe('bootstrap', () => {
       }
 
       await expect(
-        handlerDeps.resolveHostInputs([], { workspacePath: '/workspace', now: new Date() }),
+        handlerDeps.resolveHostInputs([], {
+          workspacePath: '/workspace',
+          now: new Date(),
+          skillId: 'morning-briefing' as SkillId,
+          timezone: 'Europe/Copenhagen',
+        }),
       ).resolves.toEqual({});
     });
 

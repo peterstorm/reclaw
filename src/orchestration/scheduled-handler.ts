@@ -233,6 +233,8 @@ async function runSkill(
       ? await deps.resolveHostInputs(hostInputs, {
           workspacePath: deps.config.workspacePath,
           now,
+          skillId: skill.id,
+          timezone: deps.config.timezone,
         })
       : {};
   const prompt = buildPrompt(skill.promptTemplate, {
