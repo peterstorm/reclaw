@@ -477,6 +477,7 @@ describe('openRunDirectory', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
         prompt: 'the prompt',
+        home: homedir(),
         cwd: repo,
         isolation: 'cli-sandbox',
         sessionKind: 'scheduled',

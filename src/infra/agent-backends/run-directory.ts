@@ -161,7 +161,7 @@ async function writePlanFiles(
 export async function openRunDirectory(
   backend: FileBackend,
   cwd: string,
-  options: Omit<LaunchOptions, 'runDirectory' | 'context' | 'cwd' | 'gitDirectories'>,
+  options: Omit<LaunchOptions, 'runDirectory' | 'home' | 'context' | 'cwd' | 'gitDirectories'>,
 ): Promise<OpenRunDirectory> {
   const resolvedCwd = resolve(cwd);
   const sandboxed = options.isolation === 'outer-sandbox';
@@ -185,6 +185,7 @@ export async function openRunDirectory(
     const plan = backend.planLaunch({
       ...options,
       runDirectory,
+      home: homedir(),
       context,
       cwd: sandboxed ? homedir() : resolvedCwd,
       gitDirectories: writableExtras,

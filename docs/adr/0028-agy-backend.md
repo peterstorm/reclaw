@@ -16,7 +16,8 @@ assumptions. What follows was measured on agy 1.6.1.
 - **Stdin is read only as stream-json,** and a message is silently cut somewhere above 190 KB. Reclaw's documents can
   be 400,000 characters.
 - **Commands run in agy's own sandbox.** It hides `/run`, and with it `/run/current-system/sw/bin`, and has no network
-  until a rule opens it. A `web-reader` run disables that inner sandbox and runs inside Reclaw's outer one instead.
+  until a rule opens it. It also hides `~/.ssh` and most of `~/.config`, including `~/.config/gh`, until a `read_file`
+  rule mounts a path explicitly. A `web-reader` run disables that inner sandbox and runs inside Reclaw's outer one instead.
 - **The result joins all messages of a turn,** narration included.
 - **A refused tool is a success:** exit code 0, status `SUCCESS`, an empty answer.
 - **The login is looked for in the desktop keyring,** except in an SSH session, where a file is used. Reclaw's service
@@ -33,6 +34,12 @@ assumptions. What follows was measured on agy 1.6.1.
   sandbox mounts only what may be read, and without the loader no program starts. There is no `command(…)` permission rule,
   because agy's docs let a command that matches one leave the sandbox. Measured, the rule alone did not take one out. A `web-reader` run
   instead wraps agy in Reclaw's outer sandbox (below).
+- **A chat run with commands gets the GitHub CLI's login read-only, and pushes over HTTPS.** agy's sandbox hides
+  `~/.config/gh` even with `read_file(*)`; an explicit `read_file(<home>/.config/gh)` mounts it read-only, so `gh` is
+  logged in and can open pull requests. The sandbox reaches GitHub over HTTPS through its proxy but not SSH port 22, and
+  `~/.ssh` stays hidden, so the agent is told to push with
+  `git -c credential.helper='!gh auth git-credential' push https://github.com/OWNER/REPO.git BRANCH`. Scheduled runs get
+  no GitHub CLI config: the four GitHub-activity skills keep the host-collected `git-activity` input.
 - **`hostAccess` turns the sandbox off for one skill's run.** The watchdog and the quality monitor check systemd, Redis and
   Kubernetes, which no rule opens. Their runs get `enableTerminalSandbox: false` and `command(*)`, because a headless run
   refuses each command no rule allows. That is what these skills can do on Claude and Pi. A list of allowed commands was
@@ -114,10 +121,13 @@ assumptions. What follows was measured on agy 1.6.1.
 - A skill with `hostAccess` gives Gemini the user's whole account, passwordless `sudo` included. Only its prompt says
   read-only. A reply to its message is a chat turn, and is in the sandbox again. agy keeps the system prompt a
   conversation started with, so the skill's own run is told that already.
-- agy masks the GitHub login and SSH keys, so an agy chat can implement and commit, and somebody else pushes. The agent is
-  told so. The four GitHub-activity skills get their commits, branches and open PRs from the host-collected
-  `git-activity` input, which uses the host's `gh` login before the run, so they follow `AGENT_BACKEND` and can run on
-  agy; `roadmap-mapping`'s best-effort `git fetch` degrades to local refs without SSH or GitHub auth.
+- An agy chat can push over HTTPS and open pull requests with `gh`, whose config is mounted read-only into its sandbox;
+  SSH keys remain hidden and unreachable. Scheduled agy runs get no GitHub login: the four GitHub-activity skills get
+  their commits, branches and open PRs from the host-collected `git-activity` input, which uses the host's `gh` login
+  before the run, so they follow `AGENT_BACKEND` and can run on agy; `roadmap-mapping`'s best-effort `git fetch`
+  degrades to local refs without SSH or GitHub auth.
+- The GitHub token in `~/.config/gh` is readable by a sandboxed agy chat run and can be exfiltrated through the web
+  access that run has; the mount is read-only and limited to chat runs.
 - agy keeps the tools and system prompt a conversation started with. A reply to a scheduled skill's message has that
   skill's tools, not chat's.
 - `--no-server` is required: a shared agy server would run the commands outside the run's scope (ADR 0013).

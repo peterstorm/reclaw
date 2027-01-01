@@ -503,13 +503,13 @@ It differs from Claude and Pi in what a run can reach, because an ordinary agy r
 | On agy | |
 |---|---|
 | **Works** | Files (the vault, `~/.cache/reclaw`), `bun`/`git`/`jq`/`curl`/`nix`, HTTPS and web search (in a run with a web tool), subagents, skills, resumed sessions, memory through the cortex CLI |
-| **Out of reach for commands** | `sudo`, `systemctl`, `journalctl`, Docker, `~/.config`, and everything on localhost or addressed by IP (Redis, the Kubernetes API) |
-| **No login for** | GitHub and SSH: an agy chat edits, tests and commits in a repository, but cannot push or open a pull request |
+| **Out of reach for commands** | `sudo`, `systemctl`, `journalctl`, Docker, `~/.config` (except a chat run's GitHub CLI config), and everything on localhost or addressed by IP (Redis, the Kubernetes API) |
+| **GitHub** | A chat run gets the GitHub CLI's `~/.config/gh` read-only, so it pushes over HTTPS with `gh`'s credential helper and opens pull requests; SSH stays out of reach and scheduled runs get no GitHub login |
 | **`web-reader`** | Runs through Reclaw's outer bubblewrap sandbox (ADR 0017), with agy's own command sandbox off, a sanitized access token, a read-only run directory and the egress proxy |
 
 A `web-reader` run on agy keeps ADR 0017's filesystem, egress and login boundaries: Reclaw mounts only the skill's grants and a read-only run directory, hides the host's `~/.gemini/antigravity-cli` brain, history and settings, passes only a sanitized token file plus the empty session flag agy requires, and disables agy's inner command sandbox so commands run in the outer one. The agent is told to use `curl` for WebFetch.
 
-`evening-journal`, `insights-engine`, `monthly-review`, and `weekly-review` get their GitHub activity from the host-collected `git-activity` input rather than from `gh` inside the sandbox. The host runs `gh api` with its own GitHub login before the run (through `execFile` argument arrays, never a shell), so those skills follow `AGENT_BACKEND` and can run on agy too; their prompts treat commit titles, branch names, pull request titles and error text as untrusted data. An agy chat still cannot push or open a pull request itself.
+`evening-journal`, `insights-engine`, `monthly-review`, and `weekly-review` get their GitHub activity from the host-collected `git-activity` input rather than from `gh` inside the sandbox. The host runs `gh api` with its own GitHub login before the run (through `execFile` argument arrays, never a shell), so those skills follow `AGENT_BACKEND` and can run on agy too; their prompts treat commit titles, branch names, pull request titles and error text as untrusted data. An agy chat can also use `gh` itself: its config is mounted read-only and pushes go over HTTPS, because SSH is unreachable in the sandbox.
 
 A conversation keeps the tools and system prompt it started with. A reply to a scheduled skill's message therefore has that skill's smaller tool set; `/new` starts one with all of chat's.
 
