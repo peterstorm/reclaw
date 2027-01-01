@@ -92,6 +92,7 @@ const makeDeps = (overrides: Partial<MessageRouterDeps> = {}): MessageRouterDeps
   showTmux: vi.fn().mockResolvedValue(undefined),
   handlePower: vi.fn().mockResolvedValue(undefined),
   handlePrs: vi.fn().mockResolvedValue(undefined),
+  handleBank: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -1111,6 +1112,50 @@ describe('routeMessage', () => {
         456,
         expect.stringContaining(
           '/prs (or /pr) — List open pull requests in Merge Desk and what each waits for',
+        ),
+      );
+    });
+  });
+
+  describe('/bank command', () => {
+    it.each([
+      ['/bank', { ok: true, value: { kind: 'status' } }],
+      ['/bank status', { ok: true, value: { kind: 'status' } }],
+      ['/bank sync', { ok: true, value: { kind: 'sync' } }],
+      ['/bank link', { ok: true, value: { kind: 'link' } }],
+      [
+        '/bank authorize https://bank.peterstorm.io/callback?code=a&state=b',
+        {
+          ok: true,
+          value: {
+            kind: 'authorize',
+            address: 'https://bank.peterstorm.io/callback?code=a&state=b',
+          },
+        },
+      ],
+      ['/bank authorize', { ok: false, error: { kind: 'missing-address' } }],
+      ['/bank bogus', { ok: false, error: { kind: 'usage' } }],
+    ])('routes %j to bank desk, without an agent', async (text, expected) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.handleBank).toHaveBeenCalledWith(456, expected);
+      expect(deps.queues.enqueueChat).not.toHaveBeenCalled();
+    });
+
+    it.each(['/banking', '/banks', '/bank2'])('leaves %j to chat', async (text) => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text }), deps);
+      expect(deps.handleBank).not.toHaveBeenCalled();
+      expect(deps.queues.enqueueChat).toHaveBeenCalledOnce();
+    });
+
+    it('lists /bank in /help', async () => {
+      const deps = makeDeps();
+      await routeMessage(makeMsg({ text: '/help' }), deps);
+      expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
+        456,
+        expect.stringContaining(
+          '/bank [status|sync|link|authorize <address>] — Check bank balances, sync now, or re-link with MitID',
         ),
       );
     });

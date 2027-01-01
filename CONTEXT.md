@@ -154,9 +154,9 @@ Decision: `docs/adr/0018-mail-search-isolated-readers.md`.
 
 ## Bank data (accounts → local ledger)
 
-Code: `src/core/{bank,bank-ports,spending-categories,spending,spending-summary,daily-spending,month-figures,week-figures,spending-notes,generated-notes-port}.ts`,
-`src/infra/{enable-banking,bank-ledger,category-note,generated-notes}.ts`, `src/orchestration/{bank-sync,bank-summary,spending-notes}.ts`,
-`scripts/bank.ts`, skills `bank-sync`, `bank-summary`, `daily-spending` and `spending-notes`.
+Code: `src/core/{bank,bank-desk,bank-ports,spending-categories,spending,spending-summary,daily-spending,month-figures,week-figures,spending-notes,generated-notes-port}.ts`,
+`src/infra/{enable-banking,bank-ledger,bank-ports,category-note,generated-notes}.ts`, `src/orchestration/{bank-desk,bank-sync,bank-summary,spending-notes}.ts`,
+`scripts/bank.ts`, Telegram `/bank`, skills `bank-sync`, `bank-summary`, `daily-spending` and `spending-notes`.
 Decisions: `docs/adr/0020-bank-data-synced-by-code.md`, `docs/adr/0021-spending-categories-in-the-vault.md`,
 `docs/adr/0025-daily-spending-message.md`, `docs/adr/0029-spending-history-in-the-vault.md`,
 `docs/adr/0035-weekly-goals-before-the-week-is-over.md`.

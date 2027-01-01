@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Redis } from 'ioredis';
@@ -23,6 +23,7 @@ import type {
   runAgent,
   runAgentStreaming,
 } from './infra/agent-backends/index.js';
+import type { BankLedgerRunner, BankPortsRunner } from './infra/bank-ports.js';
 import type { AppConfig } from './infra/config.js';
 import type {
   NotebookLMAdapter,
@@ -38,6 +39,7 @@ import type { SkillWatcher } from './infra/skill-watcher.js';
 import type { TelegramAdapter } from './infra/telegram.js';
 import type { createTelegramAdapter } from './infra/telegram.js';
 import type { createTmux } from './infra/tmux.js';
+import type { BankDesk } from './orchestration/bank-desk.js';
 import type { handleChatJob } from './orchestration/chat-handler.js';
 import type { FoodDesk } from './orchestration/food-desk.js';
 import type { FugueReviews } from './orchestration/fugue-reviews.js';
@@ -99,6 +101,8 @@ export type BootstrapDeps = {
   readonly createTmuxFn?: typeof createTmux;
   readonly createWorkstationPowerPortFn?: () => WorkstationPowerPort;
   readonly runMergeDeskListFn?: () => Promise<MergeDeskListOutcome>;
+  readonly withBankLedgerFn?: BankLedgerRunner;
+  readonly withBankPortsFn?: BankPortsRunner;
 };
 
 // ─── Wiring types ─────────────────────────────────────────────────────────────
@@ -171,6 +175,7 @@ type Components = {
   /** Undefined when no Fugue host is configured. */
   readonly fugueReviews: FugueReviews | undefined;
   readonly mergeDesk: MergeDesk;
+  readonly bankDesk: BankDesk;
   readonly power: PowerDesk;
   readonly tmux: TmuxDesk;
   readonly telegram: TelegramAdapter;
@@ -511,6 +516,8 @@ type InjectedComponents = Pick<
   | 'createTmuxFn'
   | 'createWorkstationPowerPortFn'
   | 'runMergeDeskListFn'
+  | 'withBankLedgerFn'
+  | 'withBankPortsFn'
 >;
 
 async function buildComponents(
@@ -543,7 +550,7 @@ async function buildComponents(
     config.agentBackend,
     config.piProvider,
   );
-  const { tmux, mergeDesk, power, fugueReviews } = await buildDesks(
+  const { tmux, mergeDesk, bankDesk, power, fugueReviews } = await buildDesks(
     telegram,
     config,
     authorizedUserIds,
@@ -564,6 +571,7 @@ async function buildComponents(
     askFood: await foodRequests(),
     fugueReviews,
     mergeDesk,
+    bankDesk,
     power,
     tmux,
   };
@@ -577,11 +585,16 @@ async function buildDesks(
   fugue: RedisStores['fugue'],
   injected: Pick<
     InjectedComponents,
-    'createTmuxFn' | 'createWorkstationPowerPortFn' | 'runMergeDeskListFn'
+    | 'createTmuxFn'
+    | 'createWorkstationPowerPortFn'
+    | 'runMergeDeskListFn'
+    | 'withBankLedgerFn'
+    | 'withBankPortsFn'
   >,
-): Promise<Pick<Components, 'tmux' | 'mergeDesk' | 'power' | 'fugueReviews'>> {
+): Promise<Pick<Components, 'tmux' | 'mergeDesk' | 'bankDesk' | 'power' | 'fugueReviews'>> {
   const tmux = await tmuxDeskFor(telegram, config, injected.createTmuxFn);
   const mergeDesk = await mergeDeskFor(telegram, authorizedUserIds, injected.runMergeDeskListFn);
+  const bankDesk = await bankDeskFor(telegram, authorizedUserIds, injected);
   const power = await powerDeskFor(telegram, config, injected.createWorkstationPowerPortFn);
   const fugueReviews = await fugueReviewsIn(telegram, fugue, config);
   // tmux first: it needs no Redis to know which messages are its own.
@@ -590,7 +603,7 @@ async function buildDesks(
     firstAnswer([tmux.press, power.press, ...(fugueReviews ? [fugueReviews.press] : [])]),
   );
   telegram.onReply(firstAnswer(desks.map(({ reply }) => reply)));
-  return { tmux, mergeDesk, power, fugueReviews };
+  return { tmux, mergeDesk, bankDesk, power, fugueReviews };
 }
 
 /** Asks each handler in turn, until one knows what it is asked about. */
@@ -640,6 +653,26 @@ async function mergeDeskFor(
     runList: runMergeDeskListFn ?? runMergeDeskList,
     telegram,
     chatIds: authorizedUserIds,
+  });
+}
+
+/** Bank status, on-demand sync, and MitID linking on the host in authorized private chats. */
+async function bankDeskFor(
+  telegram: TelegramAdapter,
+  authorizedUserIds: readonly TelegramUserId[],
+  injected: Pick<BootstrapDeps, 'withBankLedgerFn' | 'withBankPortsFn'>,
+): Promise<BankDesk> {
+  const [{ withBankLedger, withBankPorts }, { createBankDesk }] = await Promise.all([
+    import('./infra/bank-ports.js'),
+    import('./orchestration/bank-desk.js'),
+  ]);
+  return createBankDesk({
+    withLedger: injected.withBankLedgerFn ?? withBankLedger,
+    withPorts: injected.withBankPortsFn ?? withBankPorts,
+    telegram,
+    chatIds: authorizedUserIds,
+    newState: randomUUID,
+    now: () => new Date(),
   });
 }
 
@@ -1042,12 +1075,13 @@ function routeTelegramMessages(
     | 'searchMail'
     | 'askFood'
     | 'mergeDesk'
+    | 'bankDesk'
     | 'power'
     | 'tmux'
   >,
 ): void {
   const { telegram, sessionStore, queues, quotaTracker, skillWatcher, notebookLM } = components;
-  const { searchMail, askFood, mergeDesk, power, tmux } = components;
+  const { searchMail, askFood, mergeDesk, bankDesk, power, tmux } = components;
   telegram.onMessage((msg) =>
     routeMessage(msg, {
       telegram,
@@ -1063,6 +1097,7 @@ function routeTelegramMessages(
       showTmux: tmux.overview,
       handlePower: power.handle,
       handlePrs: mergeDesk.handle,
+      handleBank: bankDesk.handle,
     }),
   );
 }

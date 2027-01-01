@@ -413,6 +413,24 @@ describe('bootstrap', () => {
         ok: true,
         stdout: 'reclaw#65 (0d) feat(prs): waits for your answer\n',
       }),
+      withBankLedgerFn: vi.fn(async (work) =>
+        work({
+          consents: () => [],
+          accounts: () => [],
+          latestBalances: () => null,
+        } as never),
+      ),
+      withBankPortsFn: vi.fn(async (work) =>
+        work({
+          ledger: {
+            consents: () => [],
+            accounts: () => [],
+            latestBalances: () => null,
+          } as never,
+          gateway: {} as never,
+          now: () => new Date('2027-01-01T11:30:00Z'),
+        }),
+      ),
     };
   }
 
@@ -1090,6 +1108,48 @@ describe('bootstrap', () => {
 
       expect(result).toEqual({ mergeDeskList: 'reclaw#65 (0d) waits' });
       expect(runMergeDeskListFn).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('bank-desk /bank wiring', () => {
+    it.each(['/bank', '/bank status', '/bank sync'])(
+      'routes %s in an authorized private chat, without an agent',
+      async (text) => {
+        await bootstrap(makeDeps());
+        await mockTelegram._triggerMessage({
+          userId: AUTHORIZED_USER_ID,
+          chatId: AUTHORIZED_USER_ID,
+          text,
+        });
+
+        await vi.waitFor(() =>
+          expect(mockTelegram.sendChunkedMessage).toHaveBeenCalledWith(
+            AUTHORIZED_USER_ID,
+            [expect.stringContaining('No')],
+            { plain: true, noPreview: true },
+          ),
+        );
+        expect(mockQueues.enqueueChat).not.toHaveBeenCalled();
+      },
+    );
+
+    it('refuses /bank in a chat that is not an authorized user chat', async () => {
+      const withBankPortsFn = vi.fn();
+      await bootstrap({ ...makeDeps(), withBankPortsFn });
+      await mockTelegram._triggerMessage({
+        userId: AUTHORIZED_USER_ID,
+        chatId: 99988877,
+        text: '/bank sync',
+      });
+
+      await vi.waitFor(() =>
+        expect(mockTelegram.sendMessage).toHaveBeenCalledWith(
+          99988877,
+          'Bank commands work only in your own chat with me.',
+          { plain: true, noPreview: true },
+        ),
+      );
+      expect(withBankPortsFn).not.toHaveBeenCalled();
     });
   });
 
