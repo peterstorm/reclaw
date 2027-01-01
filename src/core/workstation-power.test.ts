@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   BUSY_WATTS,
+  MAX_SCHEDULE_MS,
   OFF_BELOW_WATTS,
   POWER_CALLBACK_PREFIX,
   type PlugReading,
@@ -10,6 +11,7 @@ import {
   decideOff,
   formatBootResult,
   formatConfirmPrompt,
+  formatScheduledOff,
   formatShutdownResult,
   formatStatusMessage,
   machineState,
@@ -22,6 +24,9 @@ import {
   powerCallbackData,
   powerTokenFrom,
 } from './workstation-power.js';
+
+/** 2027-01-01 20:00 local: a fixed `now` so `off at` is deterministic. */
+const NOW = new Date(2027, 0, 1, 20, 0, 0);
 
 const reading = (relayClosed: boolean, watts: number): PlugReading => ({
   relayClosed,
@@ -112,8 +117,16 @@ describe('the /power command', () => {
     ['/power off --force', { kind: 'off', force: true }],
     ['/power off force', { kind: 'off', force: true }],
     ['/power cut', { kind: 'off', force: true }],
+    ['/power schedule', { kind: 'schedule-show' }],
+    ['/power cancel', { kind: 'schedule-cancel' }],
+    ['/power off in 2h', { kind: 'schedule-off', delayMs: 7_200_000 }],
+    ['/power off in 1h 30m', { kind: 'schedule-off', delayMs: 5_400_000 }],
+    ['/power OFF IN 45m', { kind: 'schedule-off', delayMs: 2_700_000 }],
+    ['/power off at 23:30', { kind: 'schedule-off', delayMs: 3.5 * 3_600_000 }],
+    ['/power off at 11 pm', { kind: 'schedule-off', delayMs: 3 * 3_600_000 }],
+    ['/power off at 19:00', { kind: 'schedule-off', delayMs: 23 * 3_600_000 }],
   ])('parses %j', (text, command) => {
-    expect(parsePowerCommand(text)).toEqual({ ok: true, value: command });
+    expect(parsePowerCommand(text, NOW)).toEqual({ ok: true, value: command });
   });
 
   it.each([
@@ -126,23 +139,57 @@ describe('the /power command', () => {
     '/power status extra',
     '/power off --force now',
     '/power unknown',
+    '/power off in',
+    '/power off at',
+    '/power off soon 2h',
+    '/power schedule now',
   ])('rejects %j with invalid-command', (text) => {
-    expect(parsePowerCommand(text)).toEqual({ ok: false, error: { kind: 'invalid-command' } });
+    expect(parsePowerCommand(text, NOW)).toEqual({ ok: false, error: { kind: 'invalid-command' } });
+  });
+
+  it.each([
+    ['/power off in banana', 'Invalid duration'],
+    ['/power off in 0m', 'greater than zero'],
+    ['/power off in 8d', 'at most 7 days'],
+    ['/power off at 25:99', ''],
+  ])('rejects the schedule %j with its reason', (text, fragment) => {
+    const parsed = parsePowerCommand(text, NOW);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.error.kind).toBe('invalid-schedule');
+      if (parsed.error.kind === 'invalid-schedule') expect(parsed.error.reason).toContain(fragment);
+    }
+  });
+
+  it('accepts any whole-minute delay up to the limit and rejects beyond it (property)', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: MAX_SCHEDULE_MS / 60_000 + 500 }), (minutes) => {
+        const parsed = parsePowerCommand(`/power off in ${minutes}m`, NOW);
+        expect(parsed.ok).toBe(minutes * 60_000 <= MAX_SCHEDULE_MS);
+      }),
+    );
+  });
+
+  it('formats a scheduled shutdown with clock time and wait', () => {
+    const text = formatScheduledOff(NOW.getTime() + 5_400_000, NOW.getTime());
+    expect(text).toContain('21:30');
+    expect(text).toContain('in 1h 30m');
+    expect(text).toContain('/power cancel');
   });
 
   it('recognises only /power with a command boundary', () => {
-    expect(parsePowerCommand('/power').ok).toBe(true);
-    expect(parsePowerCommand('  /POWER  on ').ok).toBe(true);
-    expect(parsePowerCommand('/power\tstatus').ok).toBe(true);
-    expect(parsePowerCommand('/powerfoo').ok).toBe(false);
-    expect(parsePowerCommand('say /power').ok).toBe(false);
-    expect(parsePowerCommand('').ok).toBe(false);
+    expect(parsePowerCommand('/power', NOW).ok).toBe(true);
+    expect(parsePowerCommand('  /POWER  on ', NOW).ok).toBe(true);
+    expect(parsePowerCommand('/power\tstatus', NOW).ok).toBe(true);
+    expect(parsePowerCommand('/powerfoo', NOW).ok).toBe(false);
+    expect(parsePowerCommand('say /power', NOW).ok).toBe(false);
+    expect(parsePowerCommand('', NOW).ok).toBe(false);
   });
 
   it('accepts only messages that begin with /power at a boundary (property)', () => {
     fc.assert(
       fc.property(fc.string(), (text) => {
-        if (parsePowerCommand(text).ok) {
+        if (parsePowerCommand(text, NOW).ok) {
           expect(/^\/power(?:\s|$)/i.test(text.trim())).toBe(true);
         }
       }),

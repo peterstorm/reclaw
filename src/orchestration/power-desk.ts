@@ -9,6 +9,7 @@ import { errorMessage } from '../core/error-message.js';
 import { type Result, assertNever } from '../core/types.js';
 import {
   ALREADY_OFF_MESSAGE,
+  NO_SCHEDULE_MESSAGE,
   type OffConfirmReason,
   type OffPlan,
   type OnPlan,
@@ -17,11 +18,13 @@ import {
   type PowerCommand,
   type PowerCommandError,
   type PowerToken,
+  SCHEDULE_CANCELLED_MESSAGE,
   type WorkstationPowerPort,
   decideOff,
   formatAlreadyRunning,
   formatBootResult,
   formatConfirmPrompt,
+  formatScheduledOff,
   formatShutdownResult,
   formatStatusMessage,
   parsePowerPress,
@@ -53,6 +56,8 @@ export type PowerDeskDeps = Readonly<{
   readonly newToken: () => PowerToken;
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => number;
+  /** Runs `fire` once after `ms`; returns a function that cancels it. Defaults to an unref'd setTimeout. */
+  readonly setTimer?: (fire: () => void, ms: number) => () => void;
   /**
    * Optional timing overrides for tests. Hardware timings match DEFAULT_POWER_TIMINGS
    * (shared with scripts/workstation-power.ts); confirmTtlMs defaults to 5 minutes per
@@ -71,6 +76,12 @@ export type PowerDesk = Readonly<{
 
 /** Disable markup parsing and link previews for all replies (plug data and error text are plain text). */
 const PLAIN = { plain: true, noPreview: true } as const;
+
+const defaultSetTimer = (fire: () => void, ms: number): (() => void) => {
+  const handle = setTimeout(fire, ms);
+  handle.unref();
+  return () => clearTimeout(handle);
+};
 
 const MAX_PENDING = 32;
 const CONFIRM_TTL_MS = 300_000;
@@ -358,6 +369,45 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
     }
   };
 
+  // ─── Scheduled off ──────────────────────────────────────────────────────────
+  //
+  // One pending shutdown at a time, held in memory (a reclaw restart drops it). When it
+  // fires it runs the ordinary graceful `off`, so a busy machine still asks first.
+
+  const setTimer = deps.setTimer ?? defaultSetTimer;
+  let scheduled: { readonly fireAt: number; readonly cancel: () => void } | undefined;
+
+  const scheduleOff = async (chatId: number, delayMs: number): Promise<void> => {
+    scheduled?.cancel();
+    const fireAt = deps.now() + delayMs;
+    const cancel = setTimer(() => {
+      scheduled = undefined;
+      shutdown(chatId, false).catch((thrown: unknown) => {
+        console.error(`[power] scheduled off failed: ${errorMessage(thrown)}`);
+      });
+    }, delayMs);
+    scheduled = { fireAt, cancel };
+    await say(chatId, formatScheduledOff(fireAt, deps.now()));
+  };
+
+  const showSchedule = async (chatId: number): Promise<void> => {
+    const text =
+      scheduled === undefined
+        ? NO_SCHEDULE_MESSAGE
+        : formatScheduledOff(scheduled.fireAt, deps.now());
+    await say(chatId, text);
+  };
+
+  const cancelSchedule = async (chatId: number): Promise<void> => {
+    if (scheduled === undefined) {
+      await say(chatId, NO_SCHEDULE_MESSAGE);
+      return;
+    }
+    scheduled.cancel();
+    scheduled = undefined;
+    await say(chatId, SCHEDULE_CANCELLED_MESSAGE);
+  };
+
   // ─── Buttons ────────────────────────────────────────────────────────────────
 
   const press: ButtonPressHandler = async (chatId, data) => {
@@ -403,9 +453,9 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
       await say(chatId, POWER_ONLY_IN_PRIVATE);
       return;
     }
-    // unread-failure: every invalid /power command gets the usage line
     if (!request.ok) {
-      await say(chatId, POWER_USAGE);
+      const reason = request.error.kind === 'invalid-schedule' ? `${request.error.reason}\n` : '';
+      await say(chatId, `${reason}${POWER_USAGE}`);
       return;
     }
     const command = request.value;
@@ -418,6 +468,15 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
         return;
       case 'off':
         await shutdown(chatId, command.force);
+        return;
+      case 'schedule-off':
+        await scheduleOff(chatId, command.delayMs);
+        return;
+      case 'schedule-show':
+        await showSchedule(chatId);
+        return;
+      case 'schedule-cancel':
+        await cancelSchedule(chatId);
         return;
       default:
         return assertNever(command);

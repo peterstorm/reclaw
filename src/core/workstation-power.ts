@@ -15,6 +15,12 @@
 // hardware choreography in src/orchestration/workstation-power.ts. Every choice lives here.
 
 import { z } from 'zod';
+import {
+  formatAbsoluteTime,
+  formatDuration,
+  parseAbsoluteTime,
+  parseDuration,
+} from './reminder.js';
 import { type Result, assertNever, err, ok } from './types.js';
 
 // ─── Plug status (parsed at the boundary) ──────────────────────────────────────
@@ -125,7 +131,11 @@ export const formatReading = (r: PlugReading): string =>
 
 // ─── The /power command ────────────────────────────────────────────────────────
 
-export const POWER_USAGE = 'Usage: /power [status | on | off | off --force]';
+export const POWER_USAGE =
+  'Usage: /power [status | on | off | off --force | off in <30m|2h|1h30m> | off at <23:30|11pm> | schedule | cancel]';
+
+/** Longest wait a scheduled shutdown accepts; far below setTimeout's 24.8-day limit. */
+export const MAX_SCHEDULE_MS = 7 * 86_400_000;
 export const ALREADY_OFF_MESSAGE = 'Already off (relay open).';
 export const formatAlreadyRunning = (watts: number): string =>
   `Already running (${watts.toFixed(0)} W). Nothing to do.`;
@@ -138,9 +148,14 @@ export const isPowerCommand = (text: string): boolean => POWER_COMMAND_RE.test(t
 export type PowerCommand =
   | { readonly kind: 'status' }
   | { readonly kind: 'on' }
-  | { readonly kind: 'off'; readonly force: boolean };
+  | { readonly kind: 'off'; readonly force: boolean }
+  | { readonly kind: 'schedule-off'; readonly delayMs: number }
+  | { readonly kind: 'schedule-show' }
+  | { readonly kind: 'schedule-cancel' };
 
-export type PowerCommandError = { readonly kind: 'invalid-command' };
+export type PowerCommandError =
+  | { readonly kind: 'invalid-command' }
+  | { readonly kind: 'invalid-schedule'; readonly reason: string };
 
 /**
  * Parse a Telegram `/power` message. With no argument it means `status`.
@@ -150,6 +165,8 @@ export type PowerCommandError = { readonly kind: 'invalid-command' };
  *   - `on`, `boot`, `start` — boot the machine
  *   - `off`, `shutdown`, `stop` — graceful shutdown
  *   - `off --force`, `off force`, `cut` — forced hard cut
+ *   - `off in 2h30m`, `off at 23:30` — graceful shutdown later; the usual checks run when it fires
+ *   - `schedule` — show the pending shutdown; `cancel` — drop it
  */
 const SINGLE_ARG_COMMANDS: ReadonlyMap<string, PowerCommand> = new Map([
   ['status', { kind: 'status' }],
@@ -163,9 +180,29 @@ const SINGLE_ARG_COMMANDS: ReadonlyMap<string, PowerCommand> = new Map([
   ['shutdown', { kind: 'off', force: false }],
   ['stop', { kind: 'off', force: false }],
   ['cut', { kind: 'off', force: true }],
+  ['schedule', { kind: 'schedule-show' }],
+  ['cancel', { kind: 'schedule-cancel' }],
 ]);
 
-export function parsePowerCommand(text: string): Result<PowerCommand, PowerCommandError> {
+/** `off in <duration>` / `off at <time>` → a delay from `now`, at most MAX_SCHEDULE_MS. */
+function parseScheduledOff(
+  mode: 'in' | 'at',
+  when: string,
+  now: Date,
+): Result<PowerCommand, PowerCommandError> {
+  const delay =
+    mode === 'in' ? parseDuration(when.replace(/\s+/g, '')) : parseAbsoluteTime(when, now);
+  if (!delay.ok) return err({ kind: 'invalid-schedule', reason: delay.error });
+  if (delay.value > MAX_SCHEDULE_MS) {
+    return err({ kind: 'invalid-schedule', reason: 'Schedule at most 7 days ahead.' });
+  }
+  return ok({ kind: 'schedule-off', delayMs: delay.value });
+}
+
+export function parsePowerCommand(
+  text: string,
+  now: Date,
+): Result<PowerCommand, PowerCommandError> {
   const trimmed = text.trim();
   if (!isPowerCommand(trimmed)) return err({ kind: 'invalid-command' });
   const rest = trimmed.slice('/power'.length).trim().toLowerCase();
@@ -179,7 +216,20 @@ export function parsePowerCommand(text: string): Result<PowerCommand, PowerComma
   if (args.length === 2 && first === 'off' && (second === '--force' || second === 'force')) {
     return ok({ kind: 'off', force: true });
   }
+  if (first === 'off' && (second === 'in' || second === 'at') && args.length > 2) {
+    return parseScheduledOff(second, args.slice(2).join(' '), now);
+  }
   return err({ kind: 'invalid-command' });
+}
+
+export const NO_SCHEDULE_MESSAGE = 'No shutdown is scheduled.';
+export const SCHEDULE_CANCELLED_MESSAGE = 'Scheduled shutdown cancelled.';
+
+/** Confirms (or shows) a pending scheduled shutdown firing at `fireAt` (epoch ms). */
+export function formatScheduledOff(fireAt: number, now: number): string {
+  const delayMs = Math.max(0, fireAt - now);
+  const wait = formatDuration(Math.round(delayMs / 1000) * 1000);
+  return `Workstation shutdown scheduled for ${formatAbsoluteTime(delayMs, new Date(now))} (in ${wait}). It asks first if the machine is busy. /power cancel drops it.`;
 }
 
 // ─── Off confirmation ──────────────────────────────────────────────────────────

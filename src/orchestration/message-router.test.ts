@@ -1068,7 +1068,7 @@ describe('routeMessage', () => {
       expect(deps.telegram.sendMessage).toHaveBeenCalledWith(
         456,
         expect.stringContaining(
-          '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
+          '/power [status|on|off|off --force|off in 2h|off at 23:30|schedule|cancel] — Control the AI workstation via its Shelly plug',
         ),
       );
     });

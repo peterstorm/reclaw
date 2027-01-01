@@ -153,7 +153,7 @@ function parseCommandKind(text: string): Command {
   if (lower.startsWith('/run')) return { kind: 'run' };
   if (isTmuxCommand(trimmed)) return { kind: 'tmux' };
   if (isPowerCommand(trimmed)) {
-    return { kind: 'power', request: parsePowerCommand(trimmed) };
+    return { kind: 'power', request: parsePowerCommand(trimmed, new Date()) };
   }
   const prs = parsePrsCommand(trimmed);
   if (prs !== null) return { kind: 'prs', request: prs };
@@ -502,7 +502,7 @@ const HELP_TEXT = [
   '/dlq retry — Retry fresh failed jobs',
   '/dlq clear — Remove stale/unreadable failed jobs',
   '/tmux — What runs in tmux on this machine. Press a number to look, reply to write to an agent',
-  '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
+  '/power [status|on|off|off --force|off in 2h|off at 23:30|schedule|cancel] — Control the AI workstation via its Shelly plug',
   '/prs (or /pr) — List open pull requests in Merge Desk and what each waits for',
   '/bank [status|sync|link|authorize <address>] — Check bank balances, sync now, or re-link with MitID',
   '',
