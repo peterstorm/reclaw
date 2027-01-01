@@ -13,6 +13,7 @@ const plan = (over: Partial<LaunchOptions> = {}): LaunchPlan =>
     prompt: 'hello',
     allowedTools: [],
     runDirectory: '/run-dir',
+    configHome: '/home/u/.config',
     context: [],
     skillDirectories: [],
     isolation: 'cli-sandbox',
@@ -123,7 +124,19 @@ describe('agyBackend.planLaunch', () => {
   });
 
   const tool = fc.oneof(
-    fc.constantFrom('Bash', 'Bash(*)', 'Bash(git:*)', 'Read', 'Write', 'Skill', 'recall'),
+    fc.constantFrom(
+      'Bash',
+      'Bash(*)',
+      'Bash(git:*)',
+      'Read',
+      'Write',
+      'Skill',
+      'recall',
+      'WebSearch',
+      'WebSearch(*)',
+      'WebFetch',
+      'WebFetch(*)',
+    ),
     fc.string(),
   );
 
@@ -159,6 +172,7 @@ describe('agyBackend.planLaunch', () => {
       [
         'read_file(*)',
         'read_file(/nix/store)',
+        'read_file(/home/u/.config/gh)',
         'write_file(*)',
         'write_file(/workspace)',
         'read_url(*)',
@@ -211,6 +225,7 @@ describe('agyBackend.planLaunch', () => {
         expect(toolPermission).toBe('request-review');
         expect(permissions.allow.includes('command(*)')).toBe(bash(allowedTools));
         expect(permissions.allow).not.toContain('read_file(/nix/store)');
+        expect(permissions.allow).not.toContain('read_file(/home/u/.config/gh)');
       }),
     );
   });
@@ -260,6 +275,11 @@ describe('agyBackend.planLaunch', () => {
       expect(agentFile(launch, path)).toContain(
         'Once the user replies to you, they run in a sandbox',
       );
+      expect(agentFile(launch, path)).toContain('is logged in as the user');
+      expect(agentFile(launch, path)).toContain(
+        "git -c credential.helper='!gh auth git-credential' push",
+      );
+      expect(agentFile(launch, path)).not.toContain('cannot push');
       expect(agentFile(launch, path)).toContain('is not known to be down');
       expect(frontmatter(launch, path)).toMatchObject({ commandExecutionPolicy: 'off' });
     }
@@ -295,8 +315,63 @@ describe('agyBackend.planLaunch', () => {
     expect(frontmatter(launch).agents).toBeUndefined();
   });
 
-  it('tells a run with commands that it cannot push', () => {
-    expect(agentFile(plan({ allowedTools: ['Bash'] }))).toContain('cannot push');
+  it('tells a chat run with commands that gh can push and open pull requests', () => {
+    const file = agentFile(plan({ allowedTools: ['Bash', 'WebSearch'] }));
+    expect(file).toContain('is logged in as the user');
+    expect(file).toContain("git -c credential.helper='!gh auth git-credential' push");
+    expect(file).toContain('gh pr create');
+    expect(file).not.toContain('cannot push');
+  });
+
+  it('tells a chat run without the web that it cannot push', () => {
+    const file = agentFile(plan({ allowedTools: ['Bash'] }));
+    expect(file).toContain('cannot push');
+    expect(file).not.toContain("git -c credential.helper='!gh auth git-credential' push");
+    expect(file).not.toContain('Once the user replies to you, they run as a chat turn');
+  });
+
+  it.each([
+    ['without web', ['Bash']],
+    ['with web', ['Bash', 'WebSearch']],
+  ])(
+    'tells a scheduled sandboxed run (%s) it cannot push now, but its reply can',
+    (_, allowedTools) => {
+      const launch = plan({ allowedTools, sessionKind: 'scheduled' });
+      const file = agentFile(launch, '.agents/plugins/reclaw-scheduled/agents/reclaw-scheduled.md');
+      expect(file).toContain('cannot push');
+      expect(file).toContain('Once the user replies to you, they run as a chat turn');
+      expect(file).toContain("git -c credential.helper='!gh auth git-credential' push");
+      expect(file).not.toContain('is logged in as the user');
+    },
+  );
+
+  it.each([['WebSearch'], ['WebFetch'], ['WebFetch(*)']])(
+    'mounts the GitHub CLI config read-only for a chat run with commands and %s',
+    (webTool) => {
+      const allow = settings(plan({ allowedTools: ['Bash', webTool] })).permissions.allow;
+      expect(allow).toContain('read_file(/home/u/.config/gh)');
+    },
+  );
+
+  it('mounts the GitHub config from the configured config root', () => {
+    const allow = settings(
+      plan({ allowedTools: ['Bash', 'WebFetch'], configHome: '/custom/config' }),
+    ).permissions.allow;
+    expect(allow).toContain('read_file(/custom/config/gh)');
+  });
+
+  it('keeps the GitHub login out of runs that cannot use it', () => {
+    const launches = [
+      plan({ allowedTools: ['Bash'], sessionKind: 'scheduled' }),
+      plan({ allowedTools: ['Bash', 'WebSearch'], sessionKind: 'scheduled' }),
+      plan({ allowedTools: ['Bash', 'WebSearch'], isolation: 'outer-sandbox' }),
+      plan({ allowedTools: ['Bash', 'WebSearch'], isolation: 'host' }),
+      plan({ allowedTools: ['Bash'] }),
+      plan({ allowedTools: ['Read', 'WebSearch'] }),
+    ];
+    for (const launch of launches) {
+      expect(settings(launch).permissions.allow).not.toContain('read_file(/home/u/.config/gh)');
+    }
   });
 
   it('names only tools agy knows, whatever it is asked for', () => {

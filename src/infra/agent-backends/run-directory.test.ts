@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agyBackend } from './agy-backend.js';
@@ -99,6 +99,11 @@ function fakeAgy({ stdout = OUTPUT, stderr = '', exitCode = 0 } = {}) {
   };
   return { seen, options };
 }
+
+const configHome = (): string => {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  return xdg !== undefined && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
+};
 
 const RUNNERS = [
   ['runAgent', runAgent],
@@ -446,24 +451,35 @@ describe('resolveGitDirectories', () => {
 });
 
 describe('openRunDirectory', () => {
+  const observingBackend = (
+    seen: LaunchOptions[],
+    {
+      contextFiles = [],
+      files = {},
+    }: Readonly<{
+      contextFiles?: readonly string[];
+      files?: Readonly<Record<string, string>>;
+    }> = {},
+  ): FileBackend => ({
+    name: 'agy',
+    startsFrom: 'files',
+    contextFiles,
+    cleanEnv: (env) => env,
+    parseResult: () => ({ text: null, sessionId: null }),
+    extractStreamDelta: () => null,
+    extractSessionId: () => null,
+    planLaunch: (opts) => {
+      seen.push(opts);
+      return { argv: ['agy'], stdin: '', files };
+    },
+  });
+
   it('passes cwd, git directories, session kind and cortex hook to planLaunch', async () => {
     const repo = await mkdtemp(join(tmpdir(), 'reclaw-open-run-'));
     try {
       execFileSync('git', ['init', '-q'], { cwd: repo });
       const seen: LaunchOptions[] = [];
-      const backend: FileBackend = {
-        name: 'agy',
-        startsFrom: 'files',
-        contextFiles: ['CLAUDE.md'],
-        cleanEnv: (env) => env,
-        parseResult: () => ({ text: null, sessionId: null }),
-        extractStreamDelta: () => null,
-        extractSessionId: () => null,
-        planLaunch: (opts) => {
-          seen.push(opts);
-          return { argv: ['agy'], stdin: '', files: {} };
-        },
-      };
+      const backend = observingBackend(seen, { contextFiles: ['CLAUDE.md'] });
       const opened = await openRunDirectory(backend, repo, {
         prompt: 'the prompt',
         allowedTools: [],
@@ -477,6 +493,7 @@ describe('openRunDirectory', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
         prompt: 'the prompt',
+        configHome: configHome(),
         cwd: repo,
         isolation: 'cli-sandbox',
         sessionKind: 'scheduled',
@@ -498,19 +515,7 @@ describe('openRunDirectory', () => {
       await mkdir(target);
       await symlink(target, link);
       const seen: LaunchOptions[] = [];
-      const backend: FileBackend = {
-        name: 'agy',
-        startsFrom: 'files',
-        contextFiles: [],
-        cleanEnv: (env) => env,
-        parseResult: () => ({ text: null, sessionId: null }),
-        extractStreamDelta: () => null,
-        extractSessionId: () => null,
-        planLaunch: (opts) => {
-          seen.push(opts);
-          return { argv: ['agy'], stdin: '', files: {} };
-        },
-      };
+      const backend = observingBackend(seen);
       const opened = await openRunDirectory(backend, link, {
         prompt: 'hi',
         allowedTools: ['Write'],
@@ -535,19 +540,10 @@ describe('openRunDirectory', () => {
       await mkdir(join(repo, '.claude'), { recursive: true });
       await writeFile(join(repo, '.claude/cortex-memory.local.md'), 'HOST MEMORY');
       const seen: LaunchOptions[] = [];
-      const backend: FileBackend = {
-        name: 'agy',
-        startsFrom: 'files',
+      const backend = observingBackend(seen, {
         contextFiles: ['CLAUDE.md', '.claude/cortex-memory.local.md'],
-        cleanEnv: (env) => env,
-        parseResult: () => ({ text: null, sessionId: null }),
-        extractStreamDelta: () => null,
-        extractSessionId: () => null,
-        planLaunch: (opts) => {
-          seen.push(opts);
-          return { argv: ['agy'], stdin: '', files: { 'plan.txt': 'private' } };
-        },
-      };
+        files: { 'plan.txt': 'private' },
+      });
       const opened = await openRunDirectory(backend, repo, {
         prompt: 'hi',
         allowedTools: [],
@@ -569,6 +565,31 @@ describe('openRunDirectory', () => {
       expect(existsSync(opened.runDirectory)).toBe(false);
     } finally {
       await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('passes an absolute XDG_CONFIG_HOME as configHome, ignoring a relative one', async () => {
+    const seen: LaunchOptions[] = [];
+    const backend = observingBackend(seen);
+    const options = {
+      prompt: 'hi',
+      allowedTools: [],
+      skillDirectories: [],
+      isolation: 'cli-sandbox' as const,
+      sessionKind: 'chat' as const,
+      cortexAgyHookScript: null,
+    };
+    vi.stubEnv('XDG_CONFIG_HOME', '/custom/xdg');
+    try {
+      const absolute = await openRunDirectory(backend, cwd, options);
+      await absolute.remove();
+      expect(seen[0]?.configHome).toBe('/custom/xdg');
+      vi.stubEnv('XDG_CONFIG_HOME', 'relative');
+      const relative = await openRunDirectory(backend, cwd, options);
+      await relative.remove();
+      expect(seen[1]?.configHome).toBe(join(homedir(), '.config'));
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

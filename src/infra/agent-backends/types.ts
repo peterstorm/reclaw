@@ -185,6 +185,8 @@ export type LaunchOptions = BuildArgsOptions &
     prompt: string;
     /** Absolute path of the directory the planned files will be in. */
     runDirectory: string;
+    /** The user's config root: absolute XDG_CONFIG_HOME, or ~/.config. */
+    configHome: string;
     /** Those of the backend's contextFiles that exist. */
     context: readonly ContextFile[];
     skillDirectories: readonly string[];

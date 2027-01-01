@@ -7,7 +7,7 @@
 import type { Stats } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { errorMessage } from '../../core/error-message.js';
 import { isMissingPath } from '../transcript-store.js';
 import type { ContextFile, FileBackend, LaunchOptions, LaunchPlan } from './types.js';
@@ -161,10 +161,19 @@ async function writePlanFiles(
 export async function openRunDirectory(
   backend: FileBackend,
   cwd: string,
-  options: Omit<LaunchOptions, 'runDirectory' | 'context' | 'cwd' | 'gitDirectories'>,
+  options: Omit<
+    LaunchOptions,
+    'runDirectory' | 'configHome' | 'context' | 'cwd' | 'gitDirectories'
+  >,
 ): Promise<OpenRunDirectory> {
+  const home = homedir();
   const resolvedCwd = resolve(cwd);
   const sandboxed = options.isolation === 'outer-sandbox';
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const configHome =
+    xdgConfigHome !== undefined && isAbsolute(xdgConfigHome)
+      ? xdgConfigHome
+      : join(home, '.config');
   // A sandboxed run gets no host context, memory or git paths, and its cwd is the sandbox home.
   const host = sandboxed
     ? { contextFiles: [], gitDirectories: [], canonicalCwd: null }
@@ -185,8 +194,9 @@ export async function openRunDirectory(
     const plan = backend.planLaunch({
       ...options,
       runDirectory,
+      configHome,
       context,
-      cwd: sandboxed ? homedir() : resolvedCwd,
+      cwd: sandboxed ? home : resolvedCwd,
       gitDirectories: writableExtras,
     });
     await writePlanFiles(runDirectory, plan.files);
