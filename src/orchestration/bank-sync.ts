@@ -2,7 +2,7 @@
 //
 // Sequences the gateway and the ledger; the decisions are in src/core/bank.ts.
 
-import type { BankGateway, BankLedger, LedgerAccount } from '../core/bank-ports.js';
+import type { BankPorts, LedgerAccount } from '../core/bank-ports.js';
 import {
   type AccountSync,
   BANK_TIME_ZONE,
@@ -22,11 +22,7 @@ import { localDate } from '../core/clock.js';
 import type { ScriptOutcome } from '../core/script-skill.js';
 import { type Result, err, ok } from '../core/types.js';
 
-export type BankPorts = {
-  readonly gateway: BankGateway;
-  readonly ledger: BankLedger;
-  readonly now: () => Date;
-};
+export type { BankPorts };
 
 /** Start a consent: the address where the user approves with MitID. `state` ties the answer to it. */
 export const linkBank = async (

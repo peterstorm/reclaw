@@ -90,3 +90,10 @@ export type BankLedger = {
   readonly balances: () => readonly AccountBalances[];
   readonly close: () => void;
 };
+
+/** The I/O collaborators needed by a bank sync or linking operation. */
+export type BankPorts = {
+  readonly gateway: BankGateway;
+  readonly ledger: BankLedger;
+  readonly now: () => Date;
+};

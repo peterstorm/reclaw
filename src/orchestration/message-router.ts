@@ -1,6 +1,7 @@
 import { match } from 'ts-pattern';
 import { type AskRejection, formatAskRejection } from '../core/ask-rejection.js';
 import { parseAskCommand } from '../core/ask-request.js';
+import { type BankCommand, type BankCommandError, parseBankCommand } from '../core/bank-desk.js';
 import {
   citedSourceIndicesOf,
   extractPassageToSourceMap,
@@ -75,6 +76,7 @@ import type {
   TelegramIncomingDisposition,
   TelegramIncomingMessage,
 } from '../infra/telegram.js';
+import type { BankDesk } from './bank-desk.js';
 import { runDlqCommand } from './dlq-command.js';
 import type { FoodDesk } from './food-desk.js';
 import type { MailSearch } from './mail-handler.js';
@@ -108,6 +110,8 @@ export type MessageRouterDeps = {
   readonly handlePower: PowerDesk['handle'];
   /** Answers /prs and /pr in the chat. */
   readonly handlePrs: MergeDesk['handle'];
+  /** Answers /bank in the chat. */
+  readonly handleBank: BankDesk['handle'];
 };
 
 // ─── Command Discriminated Union ─────────────────────────────────────────────
@@ -128,6 +132,7 @@ type Command =
   | { readonly kind: 'tmux' }
   | { readonly kind: 'power'; readonly request: Result<PowerCommand, PowerCommandError> }
   | { readonly kind: 'prs'; readonly request: Result<PrsCommand, PrsCommandError> }
+  | { readonly kind: 'bank'; readonly request: Result<BankCommand, BankCommandError> }
   | { readonly kind: 'help' }
   | { readonly kind: 'chat' };
 
@@ -152,6 +157,8 @@ function parseCommandKind(text: string): Command {
   }
   const prs = parsePrsCommand(trimmed);
   if (prs !== null) return { kind: 'prs', request: prs };
+  const bank = parseBankCommand(trimmed);
+  if (bank !== null) return { kind: 'bank', request: bank };
   if (lower === '/dlq' || lower.startsWith('/dlq ')) return { kind: 'dlq' };
   return { kind: 'chat' };
 }
@@ -215,6 +222,7 @@ export async function routeMessage(
     .with({ kind: 'tmux' }, () => complete(deps.showTmux(msg.chatId)))
     .with({ kind: 'power' }, ({ request }) => complete(deps.handlePower(msg.chatId, request)))
     .with({ kind: 'prs' }, ({ request }) => complete(deps.handlePrs(msg.chatId, request)))
+    .with({ kind: 'bank' }, ({ request }) => complete(deps.handleBank(msg.chatId, request)))
     .with({ kind: 'chat' }, () => routeChatMessage(msg, deps, userIdResult.value))
     .exhaustive();
 }
@@ -496,6 +504,7 @@ const HELP_TEXT = [
   '/tmux — What runs in tmux on this machine. Press a number to look, reply to write to an agent',
   '/power [status|on|off|off --force] — Control the AI workstation via its Shelly plug',
   '/prs (or /pr) — List open pull requests in Merge Desk and what each waits for',
+  '/bank [status|sync|link|authorize <address>] — Check bank balances, sync now, or re-link with MitID',
   '',
   '/remind <duration|time> <message> — Set a one-shot reminder',
   '/remind every <interval|day> [at <time>] <message> — Recurring reminder',
