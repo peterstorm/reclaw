@@ -143,6 +143,33 @@ describe('parseSkillConfig', () => {
     if (r.ok) expect(r.value).toMatchObject({ backend: 'claude', model: 'sonnet' });
   });
 
+  it('parses a Pi model pinned alongside backend: pi', () => {
+    const r = parseSkillConfig(
+      'name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: pi\nmodel: "desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max"',
+      '/skills/test-skill.yaml',
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value).toMatchObject({
+        backend: 'pi',
+        provider: 'desktop-vllm',
+        model: 'deepseek-v4.1-flash-1214-duo-tp2:max',
+      });
+    }
+  });
+
+  it('parses a Pi model without a provider, keeping the service provider', () => {
+    const r = parseSkillConfig(
+      'name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: pi\nmodel: "claude-sonnet-5.5:medium"',
+      '/skills/test-skill.yaml',
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value).toMatchObject({ backend: 'pi', model: 'claude-sonnet-5.5:medium' });
+      expect(r.value).not.toHaveProperty('provider');
+    }
+  });
+
   it('leaves model absent when omitted, so the CLI default applies', () => {
     const r = parseSkillConfig(
       'name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: claude',
@@ -154,14 +181,14 @@ describe('parseSkillConfig', () => {
 
   it.each([
     ['without an explicit backend', 'model: sonnet'],
-    ['with backend: pi', 'backend: pi\nmodel: sonnet'],
+    ['with backend: agy', 'backend: agy\nmodel: sonnet'],
   ])('rejects a model %s', (_case, fields) => {
     const r = parseSkillConfig(
       `name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\n${fields}`,
       '/skills/test-skill.yaml',
     );
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('requires "backend: claude"');
+    if (!r.ok) expect(r.error).toContain('requires "backend: claude" or "backend: pi"');
   });
 
   it('rejects a model that would parse as a CLI flag', () => {
@@ -198,6 +225,24 @@ describe('parseSkillConfig', () => {
     if (r.ok) expect(r.value.fallback).toEqual([{ backend: 'claude', model: 'sonnet' }]);
   });
 
+  it('parses a Pi fallback with and without a pinned provider', () => {
+    const r = parseSkillConfig(
+      'name: "Test"\npromptTemplate: "Do it"\npermissionProfile: "scheduled"\nbackend: claude\nmodel: sonnet\nfallback: [{ backend: pi, model: "claude-sonnet-5.5:medium" }, { backend: pi, model: "desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max" }]',
+      '/skills/test-skill.yaml',
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.fallback).toEqual([
+        { backend: 'pi', model: 'claude-sonnet-5.5:medium' },
+        {
+          backend: 'pi',
+          provider: 'desktop-vllm',
+          model: 'deepseek-v4.1-flash-1214-duo-tp2:max',
+        },
+      ]);
+    }
+  });
+
   it.each([
     ['the skill’s own backend', 'backend: claude\nfallback: claude', 'own backend and model'],
     [
@@ -208,9 +253,9 @@ describe('parseSkillConfig', () => {
     ['a repeated target', 'fallback: [pi, pi]', 'names pi more than once'],
     ['an empty list', 'fallback: []', 'fallback'],
     [
-      'a model on a Pi fallback',
-      'backend: claude\nfallback: { backend: pi, model: glm }',
-      'fallback.model',
+      'an invalid Pi fallback model',
+      'backend: claude\nfallback: { backend: pi, model: "desktop-vllm/" }',
+      'invalid Pi model',
     ],
     [
       'a flag-like fallback model',

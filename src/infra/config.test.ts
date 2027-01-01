@@ -443,20 +443,50 @@ describe('chat fallback config', () => {
     ]);
   });
 
+  it('parses Pi fallback targets with provider and model pins', () => {
+    const result = loadConfig({
+      ...VALID_ENV,
+      RECLAW_CHAT_FALLBACK:
+        'claude:sonnet,pi:github-copilot/claude-sonnet-5.5:medium,pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max',
+    });
+    expect(result.ok && result.value.chatFallback).toEqual([
+      { backend: 'claude', model: 'sonnet' },
+      { backend: 'pi', provider: 'github-copilot', model: 'claude-sonnet-5.5:medium' },
+      {
+        backend: 'pi',
+        provider: 'desktop-vllm',
+        model: 'deepseek-v4.1-flash-1214-duo-tp2:max',
+      },
+    ]);
+  });
+
+  it('parses a Pi model through the older one-target pair', () => {
+    const result = loadConfig({
+      ...VALID_ENV,
+      RECLAW_CHAT_FALLBACK_BACKEND: 'pi',
+      RECLAW_CHAT_FALLBACK_MODEL: 'glm',
+    });
+    expect(result.ok && result.value.chatFallback).toEqual([{ backend: 'pi', model: 'glm' }]);
+  });
+
   it.each([
     [{ RECLAW_CHAT_FALLBACK: 'pi,' }, 'chatFallback.1.backend'],
-    [{ RECLAW_CHAT_FALLBACK: 'pi:glm' }, 'requires the claude backend'],
-    [{ RECLAW_CHAT_FALLBACK: 'agy:gemini-helium-high' }, 'agy RECLAW_AGY_MODEL'],
+    [{ RECLAW_CHAT_FALLBACK: 'pi:desktop-vllm/' }, 'invalid Pi model'],
+    [{ RECLAW_CHAT_FALLBACK: 'pi:desktop vllm/model' }, 'invalid Pi provider'],
+    [{ RECLAW_CHAT_FALLBACK: 'agy:gemini-helium-high' }, 'agy uses RECLAW_AGY_MODEL'],
     [{ RECLAW_CHAT_FALLBACK: 'claude:' }, 'chatFallback.0.model'],
     [{ RECLAW_CHAT_FALLBACK: 'claude:claude-opus-5.5' }, 'hyphens'],
     [{ RECLAW_CHAT_FALLBACK: 'pi,pi' }, 'names pi more than once'],
+    [
+      {
+        RECLAW_CHAT_FALLBACK:
+          'pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2,pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2',
+      },
+      'names pi (desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2) more than once',
+    ],
     [{ RECLAW_CHAT_FALLBACK: 'pi', RECLAW_CHAT_FALLBACK_BACKEND: 'claude' }, 'unset those'],
     [{ RECLAW_CHAT_FALLBACK_BACKEND: 'openai' }, 'chatFallback.0.backend'],
     [{ RECLAW_CHAT_FALLBACK_MODEL: 'sonnet' }, 'chatFallback.0.backend'],
-    [
-      { RECLAW_CHAT_FALLBACK_BACKEND: 'pi', RECLAW_CHAT_FALLBACK_MODEL: 'glm' },
-      'requires the claude backend',
-    ],
     [
       { RECLAW_CHAT_FALLBACK_BACKEND: 'claude', RECLAW_CHAT_FALLBACK_MODEL: '--yolo' },
       'invalid Claude model',

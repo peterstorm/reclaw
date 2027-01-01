@@ -52,8 +52,8 @@ const chatFallbackSchema = z
       const target = makeAgentTarget(backend, model);
       if (!target.ok) {
         return reject(
-          target.error.kind === 'model-needs-claude'
-            ? 'a chat fallback model requires the claude backend — Pi uses RECLAW_PI_MODEL, agy RECLAW_AGY_MODEL'
+          target.error.kind === 'model-needs-claude-or-pi'
+            ? 'a chat fallback model requires the claude or pi backend — agy uses RECLAW_AGY_MODEL'
             : target.error.detail,
         );
       }
@@ -216,9 +216,9 @@ type RawChatTarget = Readonly<{ backend: string | undefined; model?: string }>;
 
 /**
  * The unparsed chat fallback handed to the schema: RECLAW_CHAT_FALLBACK, a comma-separated
- * list of `backend` or `backend:model`, or the older one-target pair
- * RECLAW_CHAT_FALLBACK_BACKEND + RECLAW_CHAT_FALLBACK_MODEL. A model without a backend still
- * reaches the schema and is rejected there.
+ * list of `backend` or `backend:model` (Pi accepts `model` or `provider/model`), or the older
+ * one-target pair RECLAW_CHAT_FALLBACK_BACKEND + RECLAW_CHAT_FALLBACK_MODEL. A model without a
+ * backend still reaches the schema and is rejected there.
  */
 function rawChatFallback(
   env: Record<string, string | undefined>,
@@ -238,7 +238,7 @@ function rawChatFallback(
   return hasPair ? [{ backend, ...(model !== undefined ? { model } : {}) }] : undefined;
 }
 
-/** `claude:sonnet` → backend and model, split at the first colon. */
+/** `claude:sonnet` or `pi:desktop-vllm/model:max` → backend and model, split at the first colon. */
 function rawChatTarget(entry: string): RawChatTarget {
   const [backend = '', ...model] = entry.trim().split(':');
   return { backend, ...(model.length > 0 ? { model: model.join(':') } : {}) };

@@ -106,7 +106,7 @@ assumptions. What follows was measured on agy 1.6.1.
   window agy itself uses for renewal; the host renewal run refreshes the token before the sandbox opens. Measured on agy
   1.6.1: agy accepts the token without `refresh_token` while it is not near expiry, but refuses to start without the empty
   session flag.
-- **The model is service-wide** (`RECLAW_AGY_MODEL`), as Pi's is. An agy id includes the effort.
+- **The model is service-wide** (`RECLAW_AGY_MODEL`); unlike Pi, agy targets cannot pin a model. An agy id includes the effort.
 - **A run that may delegate brings its helper.** agy has no subagent of its own, and calls only those the main agent's file
   names. The helper has the same tools and sandbox, and cannot delegate further.
 - **For ordinary runs, the agent is given what agy does not read:** the workspace's `CLAUDE.md` and, when no Cortex

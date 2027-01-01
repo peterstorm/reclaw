@@ -323,9 +323,12 @@ describe('agyBackend.planLaunch', () => {
     expect(file).not.toContain('cannot push');
   });
 
-  it('tells a chat run without the web that it cannot push', () => {
+  it('tells a chat run without the web that it cannot push, and still states the sandbox reach', () => {
     const file = agentFile(plan({ allowedTools: ['Bash'] }));
     expect(file).toContain('cannot push');
+    expect(file).toContain(
+      "They reach the web (read a URL with `curl`) and the user's files, but not sudo, systemd, Docker, ~/.config except the grants this run names, anything listening on this machine, or any address given as an IP. A service you cannot reach from here is not known to be down: say that you cannot check it.",
+    );
     expect(file).not.toContain("git -c credential.helper='!gh auth git-credential' push");
     expect(file).not.toContain('Once the user replies to you, they run as a chat turn');
   });

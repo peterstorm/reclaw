@@ -595,6 +595,32 @@ describe('bootstrap', () => {
       expect(inertWarnings()).toHaveLength(2);
     });
 
+    it('scopes inert Pi fallbacks to the service provider', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const skill = (id: string, model: string) => {
+        const parsed = parseSkillConfig(
+          `name: x\npromptTemplate: x\npermissionProfile: scheduled\nbackend: pi\nfallback: { backend: pi, model: "${model}" }`,
+          `${id}.yaml`,
+        );
+        if (!parsed.ok) throw new Error(parsed.error);
+        return parsed.value;
+      };
+      const registry = skillRegistryFromList([
+        skill('same-provider', 'github-copilot/claude-opus-5.5'),
+        skill('other-provider', 'desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max'),
+      ]);
+      await bootstrap(
+        makeDepsWithConfig({ ...mockConfig, agentBackend: 'pi', piProvider: 'github-copilot' }),
+      );
+
+      mockSkillWatcher._triggerChange(registry);
+
+      const inertWarnings = warn.mock.calls.filter(([line]) =>
+        String(line).includes('no fallback on another backend or provider'),
+      );
+      expect(inertWarnings).toEqual([[expect.stringContaining('same-provider')]]);
+    });
+
     it('runs the scripts of the start, and schedules one that comes later only after a restart', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const skill = (id: string) => {
