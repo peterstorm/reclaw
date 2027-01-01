@@ -11,6 +11,7 @@ import {
   ALREADY_OFF_MESSAGE,
   NO_SCHEDULE_MESSAGE,
   type OffConfirmReason,
+  type OffDecision,
   type OffPlan,
   type OnPlan,
   POWER_USAGE,
@@ -21,6 +22,7 @@ import {
   SCHEDULE_CANCELLED_MESSAGE,
   type WorkstationPowerPort,
   decideOff,
+  decideScheduledOff,
   formatAlreadyRunning,
   formatBootResult,
   formatConfirmPrompt,
@@ -332,7 +334,10 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
     }
   };
 
-  const shutdown = async (chatId: number, force: boolean): Promise<void> => {
+  const shutdown = async (
+    chatId: number,
+    decide: (reading: PlugReading) => OffDecision,
+  ): Promise<void> => {
     if (inFlight) {
       await say(chatId, POWER_BUSY);
       return;
@@ -343,7 +348,7 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
         await say(chatId, POWER_BUSY);
         return;
       }
-      const decision = decideOff(reading, force);
+      const decision = decide(reading);
       if (decision.kind === 'confirm') {
         await sendConfirmation(
           chatId,
@@ -372,29 +377,31 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
   // ─── Scheduled off ──────────────────────────────────────────────────────────
   //
   // One pending shutdown at a time, held in memory (a reclaw restart drops it). When it
-  // fires it runs the ordinary graceful `off`, so a busy machine still asks first.
+  // fires it runs the graceful `off`; a busy machine asks first unless the schedule is forced.
 
   const setTimer = deps.setTimer ?? defaultSetTimer;
-  let scheduled: { readonly fireAt: number; readonly cancel: () => void } | undefined;
+  let scheduled:
+    | { readonly fireAt: number; readonly force: boolean; readonly cancel: () => void }
+    | undefined;
 
-  const scheduleOff = async (chatId: number, delayMs: number): Promise<void> => {
+  const scheduleOff = async (chatId: number, delayMs: number, force: boolean): Promise<void> => {
     scheduled?.cancel();
     const fireAt = deps.now() + delayMs;
     const cancel = setTimer(() => {
       scheduled = undefined;
-      shutdown(chatId, false).catch((thrown: unknown) => {
+      shutdown(chatId, (reading) => decideScheduledOff(reading, force)).catch((thrown: unknown) => {
         console.error(`[power] scheduled off failed: ${errorMessage(thrown)}`);
       });
     }, delayMs);
-    scheduled = { fireAt, cancel };
-    await say(chatId, formatScheduledOff(fireAt, deps.now()));
+    scheduled = { fireAt, force, cancel };
+    await say(chatId, formatScheduledOff(fireAt, deps.now(), force));
   };
 
   const showSchedule = async (chatId: number): Promise<void> => {
     const text =
       scheduled === undefined
         ? NO_SCHEDULE_MESSAGE
-        : formatScheduledOff(scheduled.fireAt, deps.now());
+        : formatScheduledOff(scheduled.fireAt, deps.now(), scheduled.force);
     await say(chatId, text);
   };
 
@@ -467,10 +474,10 @@ export function createPowerDesk(deps: PowerDeskDeps): PowerDesk {
         await boot(chatId);
         return;
       case 'off':
-        await shutdown(chatId, command.force);
+        await shutdown(chatId, (reading) => decideOff(reading, command.force));
         return;
       case 'schedule-off':
-        await scheduleOff(chatId, command.delayMs);
+        await scheduleOff(chatId, command.delayMs, command.force);
         return;
       case 'schedule-show':
         await showSchedule(chatId);

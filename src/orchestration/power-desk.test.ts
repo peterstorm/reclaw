@@ -276,6 +276,24 @@ describe('/power off in|at (scheduled shutdown)', () => {
     expect(buttonWith(messages, 'power:confirm:')).toBeDefined();
   });
 
+  it('a forced schedule shuts a busy machine down without asking', async () => {
+    const { port, state } = fakePort({ relayClosed: true, watts: 600 });
+    const timer = fakeTimer();
+    const { desk, messages } = makeDesk(port, { setTimer: timer.setTimer });
+
+    await desk.handle(CHAT, requestOf('/power off in 30m --force'));
+    expect(messages[0]?.text).toContain('even if the machine is busy');
+    await desk.handle(CHAT, requestOf('/power schedule'));
+    expect(messages[1]?.text).toContain('even if the machine is busy');
+    timer.fireLatest();
+    await flush();
+    await flush();
+
+    expect(state.sshCalls).toBe(1);
+    expect(buttonsIn(messages).map((b) => b.text)).not.toContain('⚡ Shut down anyway');
+    expect(messages.map((m) => m.text)).toContain('Shutting down workstation…');
+  });
+
   it('replaces an earlier schedule', async () => {
     const { port } = fakePort({ relayClosed: true, watts: 150 });
     const timer = fakeTimer();

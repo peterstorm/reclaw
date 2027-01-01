@@ -132,7 +132,7 @@ export const formatReading = (r: PlugReading): string =>
 // ─── The /power command ────────────────────────────────────────────────────────
 
 export const POWER_USAGE =
-  'Usage: /power [status | on | off | off --force | off in <30m|2h|1h30m> | off at <23:30|11pm> | schedule | cancel]';
+  'Usage: /power [status | on | off | off --force | off in <30m|2h|1h30m> [--force] | off at <23:30|11pm> [--force] | schedule | cancel]';
 
 /** Longest wait a scheduled shutdown accepts; far below setTimeout's 24.8-day limit. */
 export const MAX_SCHEDULE_MS = 7 * 86_400_000;
@@ -149,7 +149,7 @@ export type PowerCommand =
   | { readonly kind: 'status' }
   | { readonly kind: 'on' }
   | { readonly kind: 'off'; readonly force: boolean }
-  | { readonly kind: 'schedule-off'; readonly delayMs: number }
+  | { readonly kind: 'schedule-off'; readonly delayMs: number; readonly force: boolean }
   | { readonly kind: 'schedule-show' }
   | { readonly kind: 'schedule-cancel' };
 
@@ -165,7 +165,8 @@ export type PowerCommandError =
  *   - `on`, `boot`, `start` — boot the machine
  *   - `off`, `shutdown`, `stop` — graceful shutdown
  *   - `off --force`, `off force`, `cut` — forced hard cut
- *   - `off in 2h30m`, `off at 23:30` — graceful shutdown later; the usual checks run when it fires
+ *   - `off in 2h30m`, `off at 23:30` — graceful shutdown later; when it fires it asks first if the
+ *     machine is busy. With `--force`/`force` at the end it shuts down without asking.
  *   - `schedule` — show the pending shutdown; `cancel` — drop it
  */
 const SINGLE_ARG_COMMANDS: ReadonlyMap<string, PowerCommand> = new Map([
@@ -187,16 +188,20 @@ const SINGLE_ARG_COMMANDS: ReadonlyMap<string, PowerCommand> = new Map([
 /** `off in <duration>` / `off at <time>` → a delay from `now`, at most MAX_SCHEDULE_MS. */
 function parseScheduledOff(
   mode: 'in' | 'at',
-  when: string,
+  words: readonly string[],
   now: Date,
 ): Result<PowerCommand, PowerCommandError> {
+  const last = words.at(-1);
+  const force = last === '--force' || last === 'force';
+  const when = (force ? words.slice(0, -1) : words).join(' ');
+  if (when === '') return err({ kind: 'invalid-command' });
   const delay =
     mode === 'in' ? parseDuration(when.replace(/\s+/g, '')) : parseAbsoluteTime(when, now);
   if (!delay.ok) return err({ kind: 'invalid-schedule', reason: delay.error });
   if (delay.value > MAX_SCHEDULE_MS) {
     return err({ kind: 'invalid-schedule', reason: 'Schedule at most 7 days ahead.' });
   }
-  return ok({ kind: 'schedule-off', delayMs: delay.value });
+  return ok({ kind: 'schedule-off', delayMs: delay.value, force });
 }
 
 export function parsePowerCommand(
@@ -217,7 +222,7 @@ export function parsePowerCommand(
     return ok({ kind: 'off', force: true });
   }
   if (first === 'off' && (second === 'in' || second === 'at') && args.length > 2) {
-    return parseScheduledOff(second, args.slice(2).join(' '), now);
+    return parseScheduledOff(second, args.slice(2), now);
   }
   return err({ kind: 'invalid-command' });
 }
@@ -226,10 +231,10 @@ export const NO_SCHEDULE_MESSAGE = 'No shutdown is scheduled.';
 export const SCHEDULE_CANCELLED_MESSAGE = 'Scheduled shutdown cancelled.';
 
 /** Confirms (or shows) a pending scheduled shutdown firing at `fireAt` (epoch ms). */
-export function formatScheduledOff(fireAt: number, now: number): string {
+export function formatScheduledOff(fireAt: number, now: number, force: boolean): string {
   const delayMs = Math.max(0, fireAt - now);
   const wait = formatDuration(Math.round(delayMs / 1000) * 1000);
-  return `Workstation shutdown scheduled for ${formatAbsoluteTime(delayMs, new Date(now))} (in ${wait}). It asks first if the machine is busy. /power cancel drops it.`;
+  return `Workstation shutdown scheduled for ${formatAbsoluteTime(delayMs, new Date(now))} (in ${wait}). ${force ? 'It shuts down even if the machine is busy.' : 'It asks first if the machine is busy.'} /power cancel drops it.`;
 }
 
 // ─── Off confirmation ──────────────────────────────────────────────────────────
@@ -259,6 +264,18 @@ export function decideOff(reading: PlugReading, force: boolean): OffDecision {
     default:
       return assertNever(plan);
   }
+}
+
+/**
+ * What a scheduled shutdown does when it fires. Unforced, it is the ordinary `decideOff`: a busy
+ * machine asks first. Forced, nobody is there to answer, so a busy machine is shut down gracefully
+ * anyway (never a hard cut: that still needs a person).
+ */
+export function decideScheduledOff(reading: PlugReading, force: boolean): OffDecision {
+  const decision = decideOff(reading, false);
+  return force && decision.kind === 'confirm'
+    ? { kind: 'proceed', plan: { kind: 'graceful' } }
+    : decision;
 }
 
 // ─── Confirmation buttons ──────────────────────────────────────────────────────

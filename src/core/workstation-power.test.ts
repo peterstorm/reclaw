@@ -9,6 +9,7 @@ import {
   type PowerCommand,
   type PowerPress,
   decideOff,
+  decideScheduledOff,
   formatBootResult,
   formatConfirmPrompt,
   formatScheduledOff,
@@ -119,12 +120,19 @@ describe('the /power command', () => {
     ['/power cut', { kind: 'off', force: true }],
     ['/power schedule', { kind: 'schedule-show' }],
     ['/power cancel', { kind: 'schedule-cancel' }],
-    ['/power off in 2h', { kind: 'schedule-off', delayMs: 7_200_000 }],
-    ['/power off in 1h 30m', { kind: 'schedule-off', delayMs: 5_400_000 }],
-    ['/power OFF IN 45m', { kind: 'schedule-off', delayMs: 2_700_000 }],
-    ['/power off at 23:30', { kind: 'schedule-off', delayMs: 3.5 * 3_600_000 }],
-    ['/power off at 11 pm', { kind: 'schedule-off', delayMs: 3 * 3_600_000 }],
-    ['/power off at 19:00', { kind: 'schedule-off', delayMs: 23 * 3_600_000 }],
+    ['/power off in 2h', { kind: 'schedule-off', delayMs: 7_200_000, force: false }],
+    ['/power off in 1h 30m', { kind: 'schedule-off', delayMs: 5_400_000, force: false }],
+    ['/power OFF IN 45m', { kind: 'schedule-off', delayMs: 2_700_000, force: false }],
+    ['/power off at 23:30', { kind: 'schedule-off', delayMs: 3.5 * 3_600_000, force: false }],
+    ['/power off at 11 pm', { kind: 'schedule-off', delayMs: 3 * 3_600_000, force: false }],
+    ['/power off in 2h --force', { kind: 'schedule-off', delayMs: 7_200_000, force: true }],
+    ['/power off in 2h force', { kind: 'schedule-off', delayMs: 7_200_000, force: true }],
+    [
+      '/power off at 23:30 --force',
+      { kind: 'schedule-off', delayMs: 3.5 * 3_600_000, force: true },
+    ],
+    ['/power off in 1h 30m --force', { kind: 'schedule-off', delayMs: 5_400_000, force: true }],
+    ['/power off at 19:00', { kind: 'schedule-off', delayMs: 23 * 3_600_000, force: false }],
   ])('parses %j', (text, command) => {
     expect(parsePowerCommand(text, NOW)).toEqual({ ok: true, value: command });
   });
@@ -142,6 +150,8 @@ describe('the /power command', () => {
     '/power off in',
     '/power off at',
     '/power off soon 2h',
+    '/power off in --force',
+    '/power off at force',
     '/power schedule now',
   ])('rejects %j with invalid-command', (text) => {
     expect(parsePowerCommand(text, NOW)).toEqual({ ok: false, error: { kind: 'invalid-command' } });
@@ -151,6 +161,7 @@ describe('the /power command', () => {
     ['/power off in banana', 'Invalid duration'],
     ['/power off in 0m', 'greater than zero'],
     ['/power off in 8d', 'at most 7 days'],
+    ['/power off in 2h --force now', 'Invalid duration'],
     ['/power off at 25:99', ''],
   ])('rejects the schedule %j with its reason', (text, fragment) => {
     const parsed = parsePowerCommand(text, NOW);
@@ -171,10 +182,28 @@ describe('the /power command', () => {
   });
 
   it('formats a scheduled shutdown with clock time and wait', () => {
-    const text = formatScheduledOff(NOW.getTime() + 5_400_000, NOW.getTime());
+    const text = formatScheduledOff(NOW.getTime() + 5_400_000, NOW.getTime(), false);
     expect(text).toContain('21:30');
     expect(text).toContain('in 1h 30m');
+    expect(text).toContain('asks first');
     expect(text).toContain('/power cancel');
+    expect(formatScheduledOff(NOW.getTime() + 60_000, NOW.getTime(), true)).toContain(
+      'even if the machine is busy',
+    );
+  });
+
+  it('decides a scheduled shutdown: forced never asks, unforced asks only when busy', () => {
+    const busy = reading(true, BUSY_WATTS);
+    expect(decideScheduledOff(busy, false)).toEqual(decideOff(busy, false));
+    expect(decideScheduledOff(busy, true)).toEqual({ kind: 'proceed', plan: { kind: 'graceful' } });
+    fc.assert(
+      fc.property(fc.double({ min: 0, max: 3000, noNaN: true }), fc.boolean(), (watts, closed) => {
+        const r = reading(closed, watts);
+        expect(decideScheduledOff(r, true).kind).toBe('proceed');
+        const unforced = decideScheduledOff(r, false);
+        expect(unforced).toEqual(decideOff(r, false));
+      }),
+    );
   });
 
   it('recognises only /power with a command boundary', () => {
