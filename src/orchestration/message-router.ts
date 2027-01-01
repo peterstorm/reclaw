@@ -7,6 +7,7 @@ import {
   extractPassageToSourceMap,
   resolveAnswerCitations,
 } from '../core/citation-resolver.js';
+import { normalizeCommandDashes } from '../core/command-dashes.js';
 import { parseDlqCommand } from '../core/dead-letter.js';
 import { isContactsReply } from '../core/dotslash-contacts.js';
 import { errorMessage } from '../core/error-message.js';
@@ -197,9 +198,11 @@ async function complete(effect: Promise<void>): Promise<undefined> {
  * it resolves.
  */
 export async function routeMessage(
-  msg: IncomingMessage,
+  received: IncomingMessage,
   deps: MessageRouterDeps,
 ): Promise<TelegramIncomingDisposition | undefined> {
+  // Telegram turns a typed `--flag` into `—flag`; every command parser below expects ASCII.
+  const msg = { ...received, text: normalizeCommandDashes(received.text) };
   const userIdResult = makeTelegramUserId(msg.userId);
   if (!userIdResult.ok) {
     console.error(`[router] Invalid userId from Telegram: ${userIdResult.error}`);

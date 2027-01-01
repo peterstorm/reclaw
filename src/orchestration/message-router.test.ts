@@ -1352,3 +1352,15 @@ describe('routeMessage', () => {
     });
   });
 });
+
+describe('routeMessage: typographic dashes', () => {
+  it('reads /power off in 2h —force as --force', async () => {
+    const handlePower = vi.fn(async () => {});
+    const deps = { ...makeDeps(), handlePower };
+    await routeMessage(makeMsg({ text: '/power off in 2h —force' }), deps);
+    expect(handlePower).toHaveBeenCalledWith(456, {
+      ok: true,
+      value: { kind: 'schedule-off', delayMs: 7_200_000, force: true },
+    });
+  });
+});
