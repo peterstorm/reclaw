@@ -14,7 +14,14 @@ import {
   skillsWithInertFallback,
   withFallbackNotice,
 } from './backend-fallback.js';
-import { type AgentTarget, type ClaudeModel, NO_FALLBACK, sameTarget } from './model-selection.js';
+import {
+  type AgentTarget,
+  type ClaudeModel,
+  NO_FALLBACK,
+  makeAgentTarget,
+  requestedModel,
+  sameTarget,
+} from './model-selection.js';
 import { parseSkillConfig } from './skill-config.js';
 
 const failure = (kind: AgentFailure['kind'], backend = 'claude'): AgentFailure => {
@@ -42,10 +49,21 @@ const SCOPES: readonly (readonly [AgentFailure['kind'], FailureScope])[] = [
   ['backend-reported', 'task'],
 ];
 
+const piTarget = (raw: string): AgentTarget => {
+  const target = makeAgentTarget('pi', raw);
+  if (!target.ok) throw new Error(target.error.kind);
+  return target.value;
+};
 const PI: AgentTarget = { backend: 'pi' };
+const PI_COPILOT = piTarget('github-copilot/claude-sonnet-5.5:medium');
+const PI_LOCAL = piTarget('desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max');
 const CLAUDE: AgentTarget = { backend: 'claude' };
 const SONNET: AgentTarget = { backend: 'claude', model: 'sonnet' as ClaudeModel };
 const SONNET_THEN_PI = fallbackChain(SONNET, PI);
+
+const sameFailureDomain = (a: AgentTarget, b: AgentTarget): boolean =>
+  a.backend === b.backend &&
+  (a.backend !== 'pi' || requestedModel(a)?.provider === requestedModel(b)?.provider);
 
 const attempt = (target: AgentTarget, kind: AgentFailure['kind']) => ({
   target,
@@ -65,6 +83,21 @@ describe('planFallback', () => {
 
   it('tries another model on the same backend when only the model is refused', () => {
     expect(planFallback([attempt(CLAUDE, 'model-unavailable')], SONNET_THEN_PI)).toEqual(SONNET);
+  });
+
+  it('continues to another Pi provider when one provider is out of quota', () => {
+    const chain = fallbackChain(PI_COPILOT, PI_LOCAL);
+    expect(planFallback([attempt(PI_COPILOT, 'provider-quota-exhausted')], chain)).toEqual(
+      PI_LOCAL,
+    );
+  });
+
+  it('rules out every Pi target on the same provider, not the other provider', () => {
+    const otherCopilot = piTarget('github-copilot/claude-opus-5.5');
+    const chain = fallbackChain(PI_COPILOT, otherCopilot, PI_LOCAL);
+    expect(planFallback([attempt(PI_COPILOT, 'provider-quota-exhausted')], chain)).toEqual(
+      PI_LOCAL,
+    );
   });
 
   it('falls back to Claude (with its pinned model) when Pi is unreachable', () => {
@@ -89,7 +122,7 @@ describe('planFallback', () => {
   });
 
   it('never repeats a target, never returns to a backend that is down, and terminates', () => {
-    const targets = fc.constantFrom(PI, CLAUDE, SONNET);
+    const targets = fc.constantFrom(PI, PI_COPILOT, PI_LOCAL, CLAUDE, SONNET);
     const chains = fc
       .uniqueArray(targets, { comparator: sameTarget })
       .map((unique) => fallbackChain(...unique));
@@ -107,7 +140,7 @@ describe('planFallback', () => {
           expect(attempts.some((a) => sameTarget(a.target, current))).toBe(false);
           expect(
             attempts.some(
-              (a) => a.target.backend === current.backend && failureScope(a.failure) === 'backend',
+              (a) => failureScope(a.failure) === 'backend' && sameFailureDomain(a.target, current),
             ),
           ).toBe(false);
           attempts.push(attempt(current, kind));
@@ -131,6 +164,7 @@ describe('primaryTarget', () => {
     expect(primaryTarget({ backend: 'claude', model: 'sonnet' as ClaudeModel }, 'pi')).toEqual(
       SONNET,
     );
+    expect(primaryTarget(PI_LOCAL, 'claude')).toEqual(PI_LOCAL);
   });
 });
 
@@ -263,6 +297,9 @@ describe('describeChatFallback', () => {
     );
     expect(describeChatFallback('claude', fallbackChain(CLAUDE))).toBe(
       '[main] Chat fallback: claude — inert when claude is down: no fallback on another backend',
+    );
+    expect(describeChatFallback('agy', fallbackChain(SONNET, PI_COPILOT, PI_LOCAL))).toBe(
+      '[main] Chat fallback: claude (sonnet), then pi (github-copilot/claude-sonnet-5.5:medium), then pi (desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max)',
     );
   });
 });

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-22
+- Amended: 2027-01-01 — Pi targets can pin a provider and model; backend-scope failures separate Pi providers
 - Deciders: Reclaw maintainers
 - Amends: ADR 0010 (failure kinds), ADR 0015 (chat fallback target, resume rule)
 
@@ -23,10 +24,15 @@ every unpinned Claude run inherits.
 
 1. **A fallback is an ordered chain** (`FallbackChain`): `fallback: [{ backend: claude, model:
    sonnet }, pi]` on a skill, `RECLAW_CHAT_FALLBACK=claude:sonnet,pi` for chat. A single target
-   stays valid. A repeated target, or a skill's own explicit target, is a parse error.
+   stays valid. A repeated target, or a skill's own explicit target, is a parse error. Claude and
+   Pi targets can pin a model: a Pi model is `<model>[:thinking]` or
+   `<provider>/<model>[:thinking]` (`pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max`), and a
+   provider pin overrides `RECLAW_PI_PROVIDER` for that target. Agy has one service-wide model
+   (`RECLAW_AGY_MODEL`).
 2. **Each failure has a scope** (`failureScope`): `task`, `model` or `backend`. A `task` failure
    never falls back. A `model` failure rules out that target only. A `backend` failure rules out
-   every target on that backend.
+   every target on that backend, except Pi: there the provider is the endpoint, so a failure on
+   one Pi provider leaves targets on another provider available.
 3. **`planFallback` picks the first target no earlier attempt rules out.** No target runs twice,
    so a run makes at most one attempt per target. One loop, `runWithFallback`, serves skills and
    chat.
@@ -46,7 +52,9 @@ every unpinned Claude run inherits.
 - The chains work whichever backend is primary, so changing `AGENT_BACKEND` needs no skill edits.
 - `claude:sonnet` comes before `pi` so that a refused model keeps the conversation and its context.
   A usage limit skips Sonnet at once, since the limit belongs to the account.
-- `backend` scope is deliberately coarse. A limit on one Claude model also skips the others.
+- `backend` scope is deliberately coarse for Claude and agy. A limit on one Claude model also
+  skips the others; for Pi, two targets on the same provider are both skipped, while a different
+  provider (GitHub Copilot vs a local desktop server) remains available.
 - A dead backend is still tried first on every run. There is no cooldown.
 - An unpinned target and a pin that resolves to the same model count as different, so a refused
   model can cost one extra failed start.
@@ -61,9 +69,10 @@ every unpinned Claude run inherits.
 
 ## Validation
 
-- `src/core/backend-fallback.test.ts`: scope of every kind; property: no repeats, no return to a
-  backend that is down, always terminates.
-- `src/orchestration/fallback-run.test.ts`: the loop, including cancellation.
+- `src/core/backend-fallback.test.ts`: scope of every kind; Pi provider separation; property:
+  no repeats, no return to a backend that is down, always terminates.
+- `src/orchestration/fallback-run.test.ts`: the loop, including Pi provider fallback and
+  cancellation.
 - `src/orchestration/chat-handler.test.ts`: a refused model resumes the session on Sonnet.
 - `src/infra/workspace-skills.test.ts`: every scheduled skill can leave its backend under both
   `AGENT_BACKEND` values.

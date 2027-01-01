@@ -3,7 +3,9 @@ import { type AgentFailure, formatAgentFailure } from './agent-failure.js';
 import {
   type AgentTarget,
   type FallbackChain,
+  bareTarget,
   describeTarget,
+  requestedModel,
   sameTarget,
 } from './model-selection.js';
 import {
@@ -55,11 +57,22 @@ export type FailedAttempt = {
   readonly failure: AgentFailure;
 };
 
+/**
+ * Whether a backend-scope failure on `target` also rules out `candidate`. A backend is the unit
+ * except for Pi, where each provider is its own endpoint: a Copilot quota limit must not skip a
+ * local desktop Pi target.
+ */
+function sameFailureDomain(target: AgentTarget, candidate: AgentTarget): boolean {
+  if (target.backend !== candidate.backend) return false;
+  if (target.backend !== 'pi') return true;
+  return requestedModel(target)?.provider === requestedModel(candidate)?.provider;
+}
+
 /** Whether a failed attempt already tells us `candidate` cannot serve either. */
 function rulesOut({ target, failure }: FailedAttempt, candidate: AgentTarget): boolean {
   return (
     sameTarget(target, candidate) ||
-    (target.backend === candidate.backend && failureScope(failure) === 'backend')
+    (failureScope(failure) === 'backend' && sameFailureDomain(target, candidate))
   );
 }
 
@@ -79,10 +92,21 @@ export function planFallback(
 
 /** The target a skill runs on first: its own, or the service's AGENT_BACKEND. */
 export function primaryTarget(skill: SkillAgent, serviceBackend: AgentBackendName): AgentTarget {
-  if (skill.backend !== 'claude') return { backend: skill.backend ?? serviceBackend };
-  return skill.model === undefined
-    ? { backend: 'claude' }
-    : { backend: 'claude', model: skill.model };
+  if (skill.backend === 'claude') {
+    return skill.model === undefined
+      ? { backend: 'claude' }
+      : { backend: 'claude', model: skill.model };
+  }
+  if (skill.backend === 'pi') {
+    return skill.model === undefined
+      ? { backend: 'pi' }
+      : {
+          backend: 'pi',
+          ...(skill.provider !== undefined ? { provider: skill.provider } : {}),
+          model: skill.model,
+        };
+  }
+  return bareTarget(skill.backend ?? serviceBackend);
 }
 
 /**

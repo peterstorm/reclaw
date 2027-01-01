@@ -457,7 +457,7 @@ validityWindowMinutes: 60         # optional (default 30) — catch-up discards 
 timeout: 600                      # optional SECONDS. OMIT to inherit SCHEDULED_TIMEOUT_MS (20 min).
 dependsOn: garmin-sync            # optional — run after this skill completes; requires schedule: null
 backend: claude                   # optional — 'claude', 'pi' or 'agy'; omit to use AGENT_BACKEND
-model: sonnet                     # optional — Claude --model alias/id; ONLY with backend: claude
+model: sonnet                     # optional — Claude model/id or Pi model/provider; ONLY with backend: claude or backend: pi
 fallback: [{ backend: claude, model: sonnet }, pi]  # optional — one target or an ordered list; see below
 promptTemplate: |                 # required — {{variable}} interpolation, see below
   {{scheduledPreamble}}
@@ -471,13 +471,13 @@ Key facts that bite people:
 - **`timeout` is seconds and is a ceiling, not an extension.** Setting it *lowers* the cap from the 20-minute default. Omit it for anything heavy. (A schema default used to silently cap field-less skills at 120s; that was fixed — omitting now correctly inherits the 20-minute `SCHEDULED_TIMEOUT_MS`.)
 - **A new script skill runs after a restart.** Reclaw loads every `script:` when it starts. One that comes later, or a `script:` that is changed to another file, waits, and so does what depends on it, because it would run on the modules of before the update; the log names it. When its time passed in the meantime, it runs at the restart, within its validity window. Other YAML changes and prompt skills are still picked up at once ([ADR 0032](docs/adr/0032-scripts-are-loaded-at-the-start.md)).
 - **`dependsOn` needs `schedule: null`.** A skill can't both be cron-scheduled and be a dependent. Chains cascade (`A → B → C`) and are restart-safe via completion markers.
-- **`model` requires `backend: claude`.** It becomes `claude --model <value>` (`src/core/model-selection.ts`); without it, Claude runs use `RECLAW_CLAUDE_MODEL`, and if that is unset too, the CLI default (`~/.claude/settings.json` `model`), where changing your interactive `/model` default changes every unpinned skill. Full ids use hyphens (`claude-opus-5-5`); a dotted id fails the parse. A model with no `backend`, or with `backend: pi` or `agy`, fails the parse: their models are service-wide (`RECLAW_PI_MODEL`, `RECLAW_AGY_MODEL`), and each variable only ever applies to its own backend's runs. A reply to a skill's message resumes its session on `RECLAW_CLAUDE_MODEL` when that is set; otherwise `claude --resume` keeps the session's model.
+- **`model` requires `backend: claude` or `backend: pi`.** On Claude it becomes `claude --model <value>` (`src/core/model-selection.ts`); without it, Claude runs use `RECLAW_CLAUDE_MODEL`, and if that is unset too, the CLI default (`~/.claude/settings.json` `model`), where changing your interactive `/model` default changes every unpinned skill. Full ids use hyphens (`claude-opus-5-5`); a dotted id fails the parse. On Pi it is `<model>[:thinking]` or `<provider>/<model>[:thinking]`, overriding `RECLAW_PI_PROVIDER` / `RECLAW_PI_MODEL` for that target. A model with no `backend`, or with `backend: agy`, fails the parse: agy has one service-wide model (`RECLAW_AGY_MODEL`), and a model without an explicit backend would follow `AGENT_BACKEND`. A reply to a skill's message resumes its session on `RECLAW_CLAUDE_MODEL` when that is set; otherwise `claude --resume` keeps the session's model.
 - **`fallback` reruns the skill on the next target in its list — only when the one tried cannot serve:**
-  - **Backend down:** usage quota spent (`provider-quota-exhausted`, e.g. "You've hit your session limit"), rate limit, provider unreachable (Pi's `Connection error.`), auth, billing, or a missing or broken CLI. Every other target on that backend is skipped.
+  - **Backend down:** usage quota spent (`provider-quota-exhausted`, e.g. "You've hit your session limit"), rate limit, provider unreachable (Pi's `Connection error.`), auth, billing, or a missing or broken CLI. Every other target on that backend is skipped; for Pi, only targets on the same provider (a Copilot quota does not skip a local desktop Pi target).
   - **Model refused** (`model-unavailable`): only that target is ruled out, so another model on the same backend is tried.
   - **No fallback on task failures** such as timeouts or agent errors, because those would most likely repeat elsewhere at double the cost.
   - **The message is marked:** it starts with `⚠️ Fallback: ran on <target> — <why the primary did not serve>` (an `ALL_CLEAR` stays silent), and replies resume the fallback's session.
-  - **Models don't carry across:** a Claude `model:` never follows the run to Pi or agy; those use `RECLAW_PI_MODEL` and `RECLAW_AGY_MODEL`.
+  - **Models don't carry across:** a Claude `model:` never follows the run to Pi or agy; a bare `pi` uses `RECLAW_PI_PROVIDER` / `RECLAW_PI_MODEL`, and agy uses `RECLAW_AGY_MODEL`.
   - **If every target fails,** the last failure is reported and decides whether BullMQ retries the whole chain.
   - **Name another backend in the list.** If every entry is on the backend the skill runs on, an outage still stops it; the log says so when the skill loads.
 
@@ -571,13 +571,13 @@ All config is env-driven (no config file). See `src/infra/config.ts` for the Zod
 | `GEMINI_API_KEY`                 | optional               | Used by research LLM adapter                           |
 | `AGENT_BACKEND`                 | `claude`               | Agent subprocess backend: `claude`, `pi` or `agy`      |
 | `RECLAW_CLAUDE_MODEL`           | unset                  | `claude --model` for every Claude run that names no model of its own (chat, skills, research); unset means the Claude CLI default, which your interactive `/model` changes |
-| `RECLAW_PI_PROVIDER`            | unset                  | Optional Pi `--provider`; unset means use Pi defaults  |
-| `RECLAW_PI_MODEL`               | unset                  | Optional Pi `--model` (Pi runs only); unset means use Pi defaults |
+| `RECLAW_PI_PROVIDER`            | unset                  | Optional Pi `--provider`; unset means use Pi defaults. A pi target pinned as `<provider>/<model>` overrides it for that target |
+| `RECLAW_PI_MODEL`               | unset                  | Optional Pi `--model` (Pi runs only); unset means use Pi defaults. A pi target with a model override uses it for that target instead |
 | `RECLAW_PI_SCHEDULED_MODEL`     | unset                  | Optional Pi `--model` for **scheduled skills only** (chat keeps `RECLAW_PI_MODEL`); provider shared; unset means scheduled runs use `RECLAW_PI_MODEL` |
 | `RECLAW_AGY_MODEL`              | unset                  | Optional `agy --model` (agy runs only), an id from `agy models` such as `gemini-helium-high`; unset means agy's own default |
 | `RECLAW_AGY_SKILLS`             | unset                  | Skill directories an agy chat can use: absolute paths separated by `:`. agy finds none of the skills installed for Claude or Pi |
 | `RECLAW_TMUX_NOTICES`           | `on`                   | `off`: the chat is not told of an agent in tmux that asks something or is done. `/tmux` still works. ADR 0036 |
-| `RECLAW_CHAT_FALLBACK`          | unset                  | Where a chat turn reruns when its target cannot serve: a comma-separated list of `pi`, `agy`, `claude` or `claude:<model>`, tried in order, e.g. `claude:sonnet,pi`. Unset means no chat fallback; a list only on `AGENT_BACKEND` is accepted and logged as inert at startup |
+| `RECLAW_CHAT_FALLBACK`          | unset                  | Where a chat turn reruns when its target cannot serve: a comma-separated list of `pi`, `agy`, `claude`, `claude:<model>`, `pi:<model>` or `pi:<provider>/<model>` (Pi may end in `:<thinking>`), tried in order, e.g. `claude:sonnet,pi:github-copilot/claude-sonnet-5.5:medium,pi:desktop-vllm/deepseek-v4.1-flash-1214-duo-tp2:max`. Unset means no chat fallback; a list only on `AGENT_BACKEND` is accepted and logged as inert at startup |
 | `RECLAW_CHAT_FALLBACK_BACKEND` + `RECLAW_CHAT_FALLBACK_MODEL` | unset | Older one-target form of `RECLAW_CHAT_FALLBACK`; setting both forms is an error |
 | `LATITUDE` / `LONGITUDE` / `TZ_NAME` (else `TZ`) / `LOCATION_NAME` | Copenhagen defaults | Weather, sun-time skills |
 

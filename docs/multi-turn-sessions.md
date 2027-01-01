@@ -70,7 +70,7 @@ Fresh fallback uses the same captured generation/backend. Its successful session
 
 ## Chat fallback (backend cannot serve)
 
-With `RECLAW_CHAT_FALLBACK` set, a turn whose target *cannot serve* reruns on the next target in the list. `failureScope` in `src/core/backend-fallback.ts` decides how much a failure rules out: a refused model rules out that model, and an outage, limit, auth, billing or binary failure rules out the whole backend. Task failures (timeouts, agent errors) never fall back. If every target fails, the last failure goes to BullMQ.
+With `RECLAW_CHAT_FALLBACK` set, a turn whose target *cannot serve* reruns on the next target in the list. `failureScope` in `src/core/backend-fallback.ts` decides how much a failure rules out: a refused model rules out that model, and an outage, limit, auth, billing or binary failure rules out the whole backend — for Pi, only targets on the same provider, so a Copilot quota does not skip a local desktop Pi target. Task failures (timeouts, agent errors) never fall back. If every target fails, the last failure goes to BullMQ.
 
 - The answer starts with `⚠️ Fallback: ran on <target> — <reason>`.
 - **Same backend, other model:** the turn resumes the conversation's session, and nothing is lost.

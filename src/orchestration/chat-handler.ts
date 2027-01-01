@@ -10,7 +10,12 @@ import { chatFallbackNotice, withFallbackNotice } from '../core/backend-fallback
 import { selectExecutionConversation } from '../core/chat-conversation.js';
 import { markdownToTelegramHtml } from '../core/markdown-to-telegram.js';
 import { splitHtml } from '../core/message-splitter.js';
-import { type AgentTarget, describeTarget, requestedModel } from '../core/model-selection.js';
+import {
+  type AgentTarget,
+  bareTarget,
+  describeTarget,
+  requestedModel,
+} from '../core/model-selection.js';
 import { getAllowedTools } from '../core/permissions.js';
 import { buildChatPrompt, personalityInstructions } from '../core/prompt-builder.js';
 import { type StreamState, createStreamState, processChunk } from '../core/stream-state.js';
@@ -347,7 +352,7 @@ async function runChatTurn(
   signal: AbortSignal | undefined,
 ): Promise<ChatRun> {
   const { result, target, primaryFailure } = await runWithFallback({
-    primary: { backend: conversation.backend },
+    primary: bareTarget(conversation.backend),
     chain: deps.config.chatFallback,
     run: (candidate) => {
       const resumeSessionId =

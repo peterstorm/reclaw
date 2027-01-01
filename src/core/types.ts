@@ -1,6 +1,6 @@
 import type { SkillEnvironmentVariable } from './agent-environment.js';
 import type { FileGrant } from './file-grants.js';
-import type { ClaudeTarget, FallbackChain, UnpinnedBackend } from './model-selection.js';
+import type { ClaudeTarget, FallbackChain, PiTarget } from './model-selection.js';
 import type { StoredUpload } from './stored-upload.js';
 import { type VaultRelativePath, parseVaultRelativePath } from './vault-path.js';
 
@@ -660,12 +660,11 @@ export function scheduledFailed(error: string): ScheduledOutcome {
 // ─── Skill Config ──────────────────────────────────────────────────────────────
 
 /**
- * Which agent runs a skill. Omit `backend` to use AGENT_BACKEND. Only a skill that names
- * `backend: claude` can pin a model: the other backends' models are service-wide
- * (RECLAW_PI_MODEL, RECLAW_AGY_MODEL), and a model whose meaning depended on the service default
- * would silently change with it.
+ * Which agent runs a skill. Omit `backend` to use AGENT_BACKEND. A skill that names `backend:
+ * claude` or `backend: pi` can pin a model: agy's model is service-wide (RECLAW_AGY_MODEL), and
+ * a model whose meaning depended on the service default would silently change with it.
  */
-export type SkillAgent = { readonly backend?: UnpinnedBackend } | ClaudeTarget;
+export type SkillAgent = { readonly backend?: 'agy' } | PiTarget | ClaudeTarget;
 
 /**
  * What a skill's run may do. Only a web-reader is in reclaw's sandbox, so only it has file grants:
